@@ -318,6 +318,79 @@ namespace MyDmsVn.Desktop.Session.Tests
             }
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Product_update_requires_capability_before_dispatch_and_recovers_lost_ack(bool supported)
+        {
+            var options = new HttpDesktopOptions("https://master-write-" + Guid.NewGuid().ToString("N") + ".example");
+            var store = new WindowsHttpPendingWriteStore(options);
+            var sent = 0;
+            try
+            {
+                using (var first = new Fixture(store, (request, _) =>
+                {
+                    if (IsLogin(request)) return Task.FromResult(Login(7));
+                    Assert.Equal(MasterWriteProtocol.Version, Assert.Single(request.Headers.GetValues(MasterWriteProtocol.Header)));
+                    if (request.Method == HttpMethod.Get)
+                    {
+                        return Task.FromResult(supported
+                            ? Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+                            {
+                                ["deploymentEpoch"] = Epoch, ["actorUserId"] = 7,
+                                ["contractVersion"] = MasterWriteProtocol.Version,
+                                ["supportedKinds"] = new JArray(MasterWriteProtocol.ProductUpdate)
+                            } }.ToString(Formatting.None))
+                            : Context());
+                    }
+                    sent++;
+                    Assert.Equal(HttpMethod.Put, request.Method);
+                    Assert.Equal(store.Load()!.OperationId, Assert.Single(request.Headers.GetValues("Idempotency-Key")));
+                    throw new HttpRequestException("ACK lost after dispatch");
+                }, HttpDesktopOperationMode.MasterWriteV1))
+                {
+                    await first.SignIn();
+                    var client = new HttpProductApiClient(first.Transport, first.Operations);
+                    var result = await client.UpdateAsync(2, new SaveProductRequest("P", "Updated", "kg"), CancellationToken.None);
+                    Assert.Equal(supported ? "Operation.OutcomeUnknown" : "Operation.InvalidContext", result.Error!.Code);
+                }
+
+                Assert.Equal(supported ? 1 : 0, sent);
+                if (!supported)
+                {
+                    Assert.Null(store.Load());
+                    return;
+                }
+
+                var restartedStore = new WindowsHttpPendingWriteStore(options);
+                var record = restartedStore.Load()!;
+                Assert.Equal(MasterWriteProtocol.Version, record.Protocol);
+                using var restarted = new Fixture(restartedStore, (request, _) =>
+                {
+                    if (IsLogin(request)) return Task.FromResult(Login(7));
+                    Assert.Equal(HttpMethod.Get, request.Method);
+                    Assert.EndsWith(record.OperationId + "/resolution", request.RequestUri!.AbsolutePath);
+                    return Task.FromResult(Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+                    {
+                        ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
+                        ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
+                        ["operationKind"] = record.Kind, ["method"] = record.Method,
+                        ["routeScope"] = "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
+                        ["requestFingerprint"] = record.Fingerprint, ["state"] = "COMMITTED", ["resultId"] = 2
+                    } }.ToString(Formatting.None)));
+                });
+                await restarted.SignIn();
+                Assert.Equal("COMMITTED", (await restarted.Operations.CheckAsync(CancellationToken.None)).State);
+                Assert.Null(restartedStore.Load());
+                Assert.Equal(1, sent);
+            }
+            finally
+            {
+                var record = store.Load();
+                if (record != null) store.Clear(record);
+            }
+        }
+
         private static bool IsLogin(HttpRequestMessage request) =>
             request.RequestUri!.AbsolutePath == "/api/v1/auth/login";
 
@@ -349,13 +422,14 @@ namespace MyDmsVn.Desktop.Session.Tests
 
         private sealed class Fixture : IDisposable
         {
-            public Fixture(PendingStore store,
-                Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply)
+            public Fixture(IHttpPendingWriteStore store,
+                Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply,
+                HttpDesktopOperationMode mode = HttpDesktopOperationMode.Web5)
             {
                 Session = new HttpDesktopSession(DesktopSessionOptions.Default, new ZeroClock());
                 Transport = new HttpDesktopTransport(new HttpDesktopOptions(Origin), Session, new Handler(reply));
                 Operations = new HttpDesktopOperations(Transport, Session,
-                    new HttpDesktopOperationSettings(HttpDesktopOperationMode.Web5), store);
+                    new HttpDesktopOperationSettings(mode), store);
             }
             public HttpDesktopSession Session { get; }
             public HttpDesktopTransport Transport { get; }

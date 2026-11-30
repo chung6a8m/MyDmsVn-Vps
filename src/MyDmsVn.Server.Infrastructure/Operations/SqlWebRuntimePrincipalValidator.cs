@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Infrastructure.Persistence;
@@ -172,6 +172,24 @@ THEN 1 ELSE 0 END;";
         }
 
         var elevated = EffectiveElevatedPermissionSql(_requireResolution, _requireDesktopApi);
+        if (_requireResolution && _requireDesktopApi)
+        {
+            using var availability = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.MasterWriteJournal',N'U');");
+            if (await availability.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int)
+            {
+                elevated = elevated.Replace("N'WebOperationTerminalAudit'", "N'WebOperationTerminalAudit', N'MasterWriteJournal'");
+                elevated = ReplaceExactlyOnce(elevated, "N'ApplySecurityPermissionImport'))))",
+                    "N'ApplySecurityPermissionImport',N'CommitMasterWrite'))))");
+                using var permissions = SqlRead.Command(connection, null, @"
+SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(N'dbo.MasterWriteJournal',N'OBJECT',N'SELECT'),0)<>1
+OR EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.MasterWriteJournal')
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.MasterWriteJournal',N'OBJECT',N'SELECT',name,N'COLUMN'),0)<>1)
+OR ISNULL(HAS_PERMS_BY_NAME(N'dbo.CommitMasterWrite',N'OBJECT',N'EXECUTE'),0)<>1 THEN 1 ELSE 0 END;");
+                if (Convert.ToInt32(await permissions.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 0)
+                    throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
+                        "Master write journal requires restricted SQL grants.");
+            }
+        }
         using var command = SqlRead.Command(connection, null, elevated);
         var hasElevatedPermissions = await SqlRead.SingleAsync(command, reader => reader.GetInt32(0), cancellationToken).ConfigureAwait(false);
         if (hasElevatedPermissions == 1)

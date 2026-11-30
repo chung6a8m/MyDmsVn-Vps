@@ -1,4 +1,5 @@
 using System;
+using MyDmsVn.Contracts;
 
 namespace MyDmsVn.Desktop.Infrastructure.Http
 {
@@ -7,6 +8,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         LegacyWeb11,
         Web4,
         Web5,
+        MasterWriteV1,
     }
 
     /// <summary>Explicitly pinned to the server/SQL deployment. No guessed downgrade.</summary>
@@ -27,6 +29,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             {
                 case "legacy-web11": return new HttpDesktopOperationSettings(HttpDesktopOperationMode.LegacyWeb11);
                 case "web4": return new HttpDesktopOperationSettings(HttpDesktopOperationMode.Web4);
+                case MasterWriteProtocol.Version: return new HttpDesktopOperationSettings(HttpDesktopOperationMode.MasterWriteV1);
                 case "web5": return new HttpDesktopOperationSettings(HttpDesktopOperationMode.Web5);
                 default: throw new InvalidOperationException("Desktop.HttpOperationModeMissingOrInvalid");
             }

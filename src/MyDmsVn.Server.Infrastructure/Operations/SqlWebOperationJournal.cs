@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Data;
 using System.Globalization;
 using System.Linq;
@@ -107,8 +107,15 @@ public sealed class SqlWebOperationJournal : IWebOperationJournal
     internal static async Task AuthorizeOperationAsync(ISqlExecutionContext context, ICurrentUserAccessor current,
         IPermissionRegistry registry, SuperuserIdentityPolicy? superuser, int actorUserId, WebOperationKind kind, CancellationToken token)
     {
+        await AuthorizePermissionAsync(context, current, registry, superuser, actorUserId,
+            WebOperationContext.Permission(kind), token).ConfigureAwait(false);
+    }
+
+    internal static async Task AuthorizePermissionAsync(ISqlExecutionContext context, ICurrentUserAccessor current,
+        IPermissionRegistry registry, SuperuserIdentityPolicy? superuser, int actorUserId, string permission, CancellationToken token)
+    {
         var auth = new PermissionAuthorizationService(current, new TransactionPermissionStore(context), registry, superuser);
-        if (!await auth.IsAllowedAsync(actorUserId, WebOperationContext.Permission(kind), token).ConfigureAwait(false))
+        if (!await auth.IsAllowedAsync(actorUserId, permission, token).ConfigureAwait(false))
             throw new WebOperationException("Auth.Forbidden");
     }
 

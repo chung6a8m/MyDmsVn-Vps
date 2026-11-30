@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
+using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Operations;
 
 namespace MyDmsVn.Server.HttpHost.Features.Operations;
@@ -24,6 +25,16 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
     public Task<IActionResult> Context(CancellationToken token) => boundary.Run(boundary.Options.Web5Enabled, () =>
     {
         OperationRequest.Path(Request, "/api/v2/operations/context");
+        if (MasterWriteRequest.Selected(Request))
+            return boundary.Transaction(Request, async (unit, actor, session) =>
+            {
+                if (!boundary.Options.DesktopApiEnabled ||
+                    !await unit.Repository<IMasterWriteJournal>().IsAvailableAsync(token).ConfigureAwait(false))
+                    throw new WebOperationException("Operation.Unavailable");
+                return new MasterWriteContextResponse(MasterWriteProtocol.Version,
+                    (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor,
+                    new[] { MasterWriteProtocol.ProductUpdate });
+            }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
             new ResolutionContextResponse(OperationHttpMapper.ResolutionVersion,
                 (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor, false), token);
@@ -36,6 +47,19 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
         [FromHeader(Name = "X-MyDmsVn-Operation-Fingerprint")] string? fingerprint = null) => boundary.Run(boundary.Options.Web5Enabled, () =>
     {
         var key = OperationRequest.Key(Request, operationId, "/api/v2/operations/", "/resolution");
+        if (MasterWriteRequest.Selected(Request))
+            return boundary.Transaction(Request, async (unit, actor, session) =>
+            {
+                if (!boundary.Options.DesktopApiEnabled ||
+                    !await unit.Repository<IMasterWriteJournal>().IsAvailableAsync(token).ConfigureAwait(false))
+                    throw new WebOperationException("Operation.Unavailable");
+                var result = await unit.Repository<IMasterWriteJournal>().ReadAsync(key.OperationId, key.Epoch,
+                    key.Fingerprint, actor, session, token).ConfigureAwait(false);
+                return new MasterWriteResolutionResponse(MasterWriteProtocol.Version,
+                    key.OperationId.ToString("D"), key.Epoch.ToString("D"), actor, result.Kind, "PUT",
+                    "/api/v1/catalog/products/{id}", result.TargetId,
+                    Convert.ToHexStringLower(key.Fingerprint), "COMMITTED", result.ResultId);
+            }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
         {
             var result = await unit.Repository<IWebOperationResolutionRepository>().ReadResolutionAsync(actor, session,

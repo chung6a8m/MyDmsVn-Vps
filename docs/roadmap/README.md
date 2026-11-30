@@ -24,6 +24,10 @@
 
 **B: NOT REQUESTED.** The Windows package smoke is SQL-free; Linux SQL2022 CI does not establish Windows/SQL2017 or attended business acceptance. Issue #45 remains open: original incident cause, crash-persistent draft and broader upgrade/rollback and UNKNOWN recovery work are not established by these follow-ups. Next Owner-requested A work may address versioned Windows/Linux binary handoff and then lifecycle upgrades; these are not started or approved for deployment by this record.
 
+## Catalog and Security UNKNOWN recovery
+
+A increment under review. The first change adds the Product Update pilot and the schema14 journal. Catalog coverage, typed Security recovery and operator-certified negative outcomes are subsequent increments in the stack. See the [recovery runbook](../runbooks/master-write-recovery.md). B: NOT REQUESTED.
+
 ## Historical VPS-00..09 checkpoints
 
 The tables below preserve the recorded checkpoint states and evidence of earlier increments. Conditional review/merge text and physical blockers describe those checkpoints, not new standing prerequisites. The current work disposition above and OWN-VPS-06 govern subsequent work; linked PRs identify their exact final review, CI and merge receipts.

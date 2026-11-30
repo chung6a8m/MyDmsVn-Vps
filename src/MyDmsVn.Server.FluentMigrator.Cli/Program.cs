@@ -15,9 +15,9 @@ internal static class Program
         // Never accept a connection string in the process arguments, and never
         // infer a target from whatever migrations happen to be compiled.
         if (args.Length != 2 || args[0] != "migrate" ||
-            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13"))
+            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14"))
         {
-            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13.");
+            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14.");
             return 2;
         }
         if (Environment.GetEnvironmentVariable("VPS07B_OPERATOR_APPROVAL") !=

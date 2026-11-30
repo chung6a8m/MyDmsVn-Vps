@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -10,15 +10,18 @@ namespace MyDmsVn.Server.Infrastructure.Operations;
 public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChecker
 {
     public static readonly IReadOnlyList<string> Scripts = SqlWebSchemaCompatibilityChecker.Scripts.Concat(new[] { "013_WebOperationTerminalResolution.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> MasterWriteScripts = Scripts.Concat(new[] { "014_MasterWriteJournal.sql" }).ToArray();
     private readonly string _connectionString;
-    public SqlWeb5SchemaCompatibilityChecker(string connectionString) { _connectionString = connectionString; }
+    private readonly bool _acceptMasterWrites;
+    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false)
+    { _connectionString = connectionString; _acceptMasterWrites = acceptMasterWrites; }
     public async Task<SchemaCompatibilityResult> CheckAsync(CancellationToken cancellationToken)
     {
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites).ConfigureAwait(false);
     }
-    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken)
+    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false)
     {
         using var command = connection.CreateCommand(); command.CommandTimeout = 30;
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
@@ -34,18 +37,21 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
+        var allowed = acceptMasterWrites ? MasterWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
-            !scripts.Take(Scripts.Count).SequenceEqual(Scripts.Take(scripts.Count), StringComparer.Ordinal))
+            !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
-        if (scripts.Count > Scripts.Count) return Result(SchemaCompatibilityStatus.TooNew);
+        if (scripts.Count > allowed.Count) return Result(SchemaCompatibilityStatus.TooNew);
         if (scripts.Count < Scripts.Count)
         {
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
         }
+        var expectedFingerprint = scripts.Count == MasterWriteScripts.Count
+            ? SqlSchemaDefinitionFingerprint.Schema14 : SqlSchemaDefinitionFingerprint.Schema13;
         return string.Equals(await SqlSchemaDefinitionFingerprint.ReadAsync(connection, cancellationToken).ConfigureAwait(false),
-            SqlSchemaDefinitionFingerprint.Schema13, StringComparison.Ordinal) ? Result(SchemaCompatibilityStatus.Compatible) : Result(SchemaCompatibilityStatus.Partial);
+            expectedFingerprint, StringComparison.Ordinal) ? Result(SchemaCompatibilityStatus.Compatible) : Result(SchemaCompatibilityStatus.Partial);
     }
     private static SchemaCompatibilityResult Result(SchemaCompatibilityStatus status) => new SchemaCompatibilityResult(status,
-        "Schema." + status, status == SchemaCompatibilityStatus.Compatible ? "Web schema13 is compatible." : "Web schema13 admission refused: " + status + ".");
+        "Schema." + status, status == SchemaCompatibilityStatus.Compatible ? "The selected web schema is compatible." : "Web schema13 admission refused: " + status + ".");
 }

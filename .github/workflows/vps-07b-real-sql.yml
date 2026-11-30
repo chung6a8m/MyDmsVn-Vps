@@ -119,6 +119,39 @@ jobs:
           dotnet tests/MyDmsVn.Vps07b.SqlOracle/bin/Release/net10.0/MyDmsVn.Vps07b.SqlOracle.dll all | tee vps07b-sql-cases.txt
           grep -Fq 'VPS07B_REAL_SQL_PASS: discovered=58; executed=58; passed=58; failed=0; skipped=0;' vps07b-sql-cases.txt
           test "$(grep -c '^VPS07B_CASE_PASS:' vps07b-sql-cases.txt)" = 58
+      - name: Verify fresh and upgraded Master Write schema and real SQL journal behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh=MyDmsVnVps07bCiMasterWriteFresh
+          existing=MyDmsVnVps07bCiMasterWriteExisting
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          sql "CREATE DATABASE [$fresh] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          sql "CREATE DATABASE [$existing] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          export VPS07B_SQL_CONNECTION_STRING="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
+          dotnet "$VPS07B_CLI_DLL" migrate schema14
+          export VPS07B_SQL_CONNECTION_STRING="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
+          dotnet "$VPS07B_CLI_DLL" migrate schema13
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          dotnet "$VPS07B_CLI_DLL" migrate schema14
+          sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          export MYDMSVN_MASTER_WRITE_A_SQL="$VPS07B_SQL_CONNECTION_STRING"
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -c Release --filter FullyQualifiedName~MasterWriteSqlTests \
+            --logger "trx;LogFileName=master-write-sql.trx" --results-directory "$GITHUB_WORKSPACE"
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../master-write-sql.trx").find(".//{*}Counters"); assert int(c.attrib["total"]) > 0 and c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"]'
+      - name: Preserve master write SQL tests
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: master-write-sql
+          path: master-write-sql.trx
+          if-no-files-found: warn
       - name: Preserve exact real SQL case manifest
         if: always()
         uses: actions/upload-artifact@v6

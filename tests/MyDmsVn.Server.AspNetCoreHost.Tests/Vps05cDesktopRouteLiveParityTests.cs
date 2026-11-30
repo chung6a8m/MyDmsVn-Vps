@@ -879,7 +879,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public async Task<HttpResponseMessage> SendAsync(string method, string path, string? body,
             bool authenticated = true, bool withOrigin = false,
             string? operationKey = null, string? operationEpoch = null, string? operationFingerprint = null,
-            bool duplicateOperationKey = false)
+            bool duplicateOperationKey = false, string? masterWriteProtocol = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (authenticated)
@@ -897,6 +897,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             }
             if (operationEpoch != null) request.Headers.TryAddWithoutValidation("X-MyDmsVn-Deployment-Epoch", operationEpoch);
             if (operationFingerprint != null) request.Headers.TryAddWithoutValidation("X-MyDmsVn-Operation-Fingerprint", operationFingerprint);
+            if (masterWriteProtocol != null) request.Headers.TryAddWithoutValidation(MyDmsVn.Contracts.MasterWriteProtocol.Header, masterWriteProtocol);
             if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
             return await _client.SendAsync(request);
         }

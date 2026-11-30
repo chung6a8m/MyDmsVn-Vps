@@ -7,6 +7,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Newtonsoft.Json;
+using MyDmsVn.Contracts;
 
 namespace MyDmsVn.Desktop.Infrastructure.Http
 {
@@ -31,7 +32,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 !Guid.TryParseExact(OperationId, "D", out var key) ||
                 key.ToString("D") != OperationId ||
                 OperationId[14] != '4' || "89ab".IndexOf(OperationId[19]) < 0 ||
-                !(Protocol == "web4" || Protocol == "web5" || Protocol == "legacy" || Protocol == "readback") ||
+                !(Protocol == "web4" || Protocol == "web5" || Protocol == "legacy" || Protocol == "readback" || Protocol == MasterWriteProtocol.Version) ||
                 string.IsNullOrEmpty(Kind) || Kind.Length > 64 ||
                 Kind.Any(c => !(char.IsLetterOrDigit(c) || c == '.')) ||
                 !(Method == "POST" || Method == "PUT" || Method == "DELETE") ||
@@ -55,6 +56,14 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     throw new InvalidOperationException("Desktop.PendingIntentInvalid");
                 var create = Kind == "Sales.Create" || Kind == "Receipt.Create";
                 if (create == TargetId.HasValue)
+                    throw new InvalidOperationException("Desktop.PendingIntentInvalid");
+            }
+            else if (Protocol == MasterWriteProtocol.Version)
+            {
+                if (!Guid.TryParseExact(DeploymentEpoch, "D", out var epoch) || epoch == Guid.Empty ||
+                    DeploymentEpoch != epoch.ToString("D") || Kind != MasterWriteProtocol.ProductUpdate ||
+                    !TargetId.HasValue || TargetId.Value > int.MaxValue || Method != "PUT" ||
+                    Route != "/api/v1/catalog/products/" + TargetId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
                     throw new InvalidOperationException("Desktop.PendingIntentInvalid");
             }
             else if (DeploymentEpoch != null)

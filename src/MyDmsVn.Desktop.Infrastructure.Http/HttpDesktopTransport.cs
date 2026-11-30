@@ -322,7 +322,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     {
                         if (header.Key != "Idempotency-Key" &&
                             header.Key != "X-MyDmsVn-Deployment-Epoch" &&
-                            header.Key != "X-MyDmsVn-Operation-Fingerprint")
+                            header.Key != "X-MyDmsVn-Operation-Fingerprint" &&
+                            header.Key != MasterWriteProtocol.Header)
                             throw new InvalidOperationException("Unsupported operation header.");
                         if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value))
                             throw new InvalidOperationException("Invalid operation header.");

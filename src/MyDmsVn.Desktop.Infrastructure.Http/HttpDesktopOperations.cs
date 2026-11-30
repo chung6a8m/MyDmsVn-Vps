@@ -20,7 +20,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
     /// One Windows-owner-scoped durable write fence. No send or same-key replay can occur
     /// while a prior write is unresolved; even a process crash cannot release the fence.
     /// </summary>
-    public sealed class HttpDesktopOperations : IDesktopWriteRecovery
+    public sealed partial class HttpDesktopOperations : IDesktopWriteRecovery
     {
         private readonly HttpDesktopTransport _transport;
         private readonly HttpDesktopSession _session;
@@ -82,7 +82,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 if (actor <= 0 || !_session.IsCurrent(generation))
                     return HttpDesktopTransport.SessionChanged<T>();
 
-                var protocol = _settings.Mode == HttpDesktopOperationMode.Web5 ? "web5" :
+                var protocol = (_settings.Mode == HttpDesktopOperationMode.Web5 || _settings.Mode == HttpDesktopOperationMode.MasterWriteV1) ? "web5" :
                     _settings.Mode == HttpDesktopOperationMode.Web4 ? "web4" : "legacy";
                 string? epoch = null;
                 string fingerprint;
@@ -259,6 +259,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (snapshot.Protocol == "legacy")
                 return new DesktopWriteRecoveryResult("UNKNOWN",
                     "Legacy writes have no journal. Authorized operator reconciliation is required.");
+
+            if (snapshot.Protocol == MasterWriteProtocol.Version)
+                return await CheckMasterWriteAsync(snapshot, cancellationToken).ConfigureAwait(false);
 
             var resolved = await ResolvePendingAsync<JObject>(cancellationToken).ConfigureAwait(false);
             if (resolved.IsSuccess)

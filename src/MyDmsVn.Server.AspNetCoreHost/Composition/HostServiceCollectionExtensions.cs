@@ -55,7 +55,7 @@ internal static class HostServiceCollectionExtensions
         services.AddSqlPersistence(deployment.ConnectionString);
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
-                ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString)
+                ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

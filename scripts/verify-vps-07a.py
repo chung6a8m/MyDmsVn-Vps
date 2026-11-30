@@ -34,7 +34,8 @@ def main() -> None:
         digest, path = line.split(maxsplit=1)
         rows[Path(path).name] = digest
     assert sorted(rows) == sorted(EXPECTED), "Historical migration inventory drift"
-    assert sorted(p.name for p in SOURCE.glob("*.sql")) == sorted(EXPECTED), "SQL file inventory drift"
+    additions = ["014_MasterWriteJournal.sql"]
+    assert sorted(p.name for p in SOURCE.glob("*.sql")) == sorted(EXPECTED + additions), "SQL file inventory drift"
 
     total = 0
     for index, name in enumerate(EXPECTED):
@@ -55,8 +56,8 @@ def main() -> None:
 
     code = (MIGRATIONS / "HistoricalSqlMigrations.cs").read_text(encoding="utf-8")
     attributes = re.findall(r'\[Migration\((\d+), "([^"]+)"\)\]', code)
-    assert attributes == [(str(i + 1), x) for i, x in enumerate(EXPECTED)]
-    assert code.count("protected override string ScriptName =>") == len(EXPECTED)
+    assert attributes == [(str(i + 1), x) for i, x in enumerate(EXPECTED + additions)]
+    assert code.count("protected override string ScriptName =>") == len(EXPECTED + additions)
     assert "sealed override void Down()" in code and "NotSupportedException" in code
     project = (MIGRATIONS / "MyDmsVn.Server.FluentMigrator.csproj").read_text()
     assert 'EmbeddedResource Include="../MyDmsVn.Server.DbMigrator/Scripts/*.sql"' in project
