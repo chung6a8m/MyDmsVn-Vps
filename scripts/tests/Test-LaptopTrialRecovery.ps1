@@ -55,6 +55,8 @@ function Test-LaptopTrialRecovery($Module, [string] $PackageRoot, [string] $Scra
             $script:fixtureOriginalCleanup = (Get-Command Stop-LaptopTrialCreatedProcess).ScriptBlock
             $script:fixtureOriginalObservation = (Get-Command Get-LaptopTrialObservedProcess).ScriptBlock
             $script:fixtureOriginalPublish = (Get-Command Publish-LaptopTrialInitialState).ScriptBlock
+            $script:fixtureOriginalPreparationPublish = (Get-Command Publish-LaptopTrialPreparation).ScriptBlock
+            $script:fixtureStageLock = $null
             $script:fixtureLaunches = [Collections.Generic.List[object]]::new()
             $script:fixtureFault = ''
             $script:fixtureUnavailable = $false
@@ -97,7 +99,8 @@ function Test-LaptopTrialRecovery($Module, [string] $PackageRoot, [string] $Scra
             }
             function script:Write-LaptopTrialProtectedJson([string] $Path, $Value, [switch] $CreateOnly) {
                 $isReceipt = $Value.PSObject.Properties['launchIntent'] -and $null -eq $Value.launchIntent
-                if (($script:fixtureFault -eq 'initialize' -and (Split-Path -Leaf $Path) -eq 'state.bin') -or
+                if (($script:fixtureFault -eq 'first-receipt' -and (Split-Path -Leaf $Path) -eq 'initialize.bin') -or
+                    ($script:fixtureFault -eq 'initialize' -and (Split-Path -Leaf $Path) -eq 'state.bin') -or
                     ($script:fixtureFault -eq 'reservation' -and (Split-Path -Leaf (Split-Path -Parent $Path)) -eq 'LaptopTrialOrigins') -or
                     ($script:fixtureFault -eq 'desktop' -and $isReceipt -and $null -ne $Value.desktopProcess) -or
                     ($script:fixtureFault -eq 'host' -and $isReceipt -and $null -ne $Value.hostProcess)) {
@@ -105,12 +108,94 @@ function Test-LaptopTrialRecovery($Module, [string] $PackageRoot, [string] $Scra
                 }
                 & $script:fixtureOriginalWrite $Path $Value -CreateOnly:$CreateOnly
             }
+            function script:Publish-LaptopTrialPreparation($StagingRoot, $StateRoot) {
+                if ($script:fixtureFault -in @('before-publish', 'publication-collision')) {
+                    $script:fixtureStaged = Read-LaptopTrialProtectedJson (Join-Path $StagingRoot 'initialize.bin')
+                    $script:fixtureStagingRoot = $StagingRoot
+                }
+                if ($script:fixtureFault -eq 'before-publish') {
+                    [IO.File]::WriteAllText((Join-Path $StagingRoot 'unexpected.txt'), 'leave unexpected content alone')
+                    # Hold the valid receipt open without delete sharing to
+                    # leave the same inert sibling a hard interruption can leave.
+                    $script:fixtureStageLock = [IO.FileStream]::new((Join-Path $StagingRoot 'initialize.bin'), 'Open', 'Read', 'Read')
+                    throw [IO.IOException]::new('Injected directory publication failure')
+                }
+                if ($script:fixtureFault -eq 'publication-collision') {
+                    New-LaptopTrialPrivateDirectory $StateRoot
+                    [IO.File]::WriteAllText((Join-Path $StateRoot 'unowned.txt'), 'preserve the competing directory')
+                }
+                & $script:fixtureOriginalPreparationPublish $StagingRoot $StateRoot
+            }
             function script:Publish-LaptopTrialInitialState($PendingPath, $StatePath) {
                 if ($script:fixtureFault -eq 'initialize') { Refuse-LaptopTrial 'InjectedWriteFailure' }
                 & $script:fixtureOriginalPublish $PendingPath $StatePath
             }
         } $exe $childScript
 
+        # Test the first durable admission separately from the subsequent
+        # reservation and state-file promotion edges.
+        $blockedParent = Join-Path $ScratchRoot 'blocked-parent'
+        [IO.File]::WriteAllText($blockedParent, 'fixture blocks directory creation')
+        $firstRoot = Join-Path $blockedParent 'profile'
+        $config.origin = 'https://localhost:50445'
+        [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
+        $firstOrigin = & $Module { param($origin) Get-LaptopTrialOriginPath $origin } $config.origin
+        Refuses-LaptopTrialRecovery { Initialize-LaptopTrial $PackageRoot $firstRoot $configPath } 'InitializationAdmissionFailed' 'a real directory creation failure is reported before admission'
+        Check (-not (Test-Path -LiteralPath $firstRoot) -and -not (Test-Path -LiteralPath $firstOrigin)) 'directory creation failure leaves no profile or reservation'
+        [IO.File]::Move($blockedParent, $blockedParent + '.fixture')
+        $result = Initialize-LaptopTrial $PackageRoot $firstRoot $configPath
+        Check ($result.status -ceq 'PREPARED') 'Initialize retries the same path after fixing directory creation'
+
+        $firstRoot = Join-Path $ScratchRoot 'first-receipt'
+        $config.origin = 'https://localhost:50446'
+        [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
+        $firstOrigin = & $Module { param($origin) Get-LaptopTrialOriginPath $origin } $config.origin
+        & $Module { $script:fixtureFault = 'first-receipt' }
+        foreach ($attempt in 1, 2) {
+            Refuses-LaptopTrialRecovery { Initialize-LaptopTrial $PackageRoot $firstRoot $configPath } 'InitializationAdmissionFailed' ('first receipt write failure is reported on attempt ' + $attempt)
+            Check (-not (Test-Path -LiteralPath $firstRoot) -and -not (Test-Path -LiteralPath $firstOrigin)) 'first receipt write failure leaves no profile or reservation'
+        }
+        Check (@(Get-ChildItem -LiteralPath $ScratchRoot -Filter '.mydmsvn-initialize-*' -Directory -Force).Count -eq 0) 'failed first receipt leaves no owned staging files after normal cleanup'
+        & $Module { $script:fixtureFault = '' }
+        $result = Initialize-LaptopTrial $PackageRoot $firstRoot $configPath
+        Check ($result.status -ceq 'PREPARED') 'Initialize retries the same path after first receipt writes recover'
+
+        $firstRoot = Join-Path $ScratchRoot 'before-publication'
+        $config.origin = 'https://localhost:50447'
+        [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
+        $firstOrigin = & $Module { param($origin) Get-LaptopTrialOriginPath $origin } $config.origin
+        & $Module { $script:fixtureFault = 'before-publish' }
+        Refuses-LaptopTrialRecovery { Initialize-LaptopTrial $PackageRoot $firstRoot $configPath } 'InitializationAdmissionFailed' 'profile publication failure after the first durable write is reported'
+        $staged = & $Module { $script:fixtureStaged }
+        $stagedRoot = & $Module { $script:fixtureStagingRoot }
+        Check ($staged.stateRoot -ceq $firstRoot -and -not (Test-Path -LiteralPath $firstRoot) -and -not (Test-Path -LiteralPath $firstOrigin)) 'a readable staged receipt is bound to the chosen root and leaves the profile and reservation unpublished'
+        $unexpected = Join-Path $stagedRoot 'unexpected.txt'
+        $stagedReceipt = Join-Path $stagedRoot 'initialize.bin'
+        $stagedHash = (Get-FileHash -LiteralPath $stagedReceipt).Hash
+        Check ([IO.File]::ReadAllText($unexpected) -ceq 'leave unexpected content alone') 'staging cleanup preserves an unexpected child'
+        & $Module { $script:fixtureFault = ''; $script:fixtureStageLock.Dispose(); $script:fixtureStageLock = $null }
+        $result = Initialize-LaptopTrial $PackageRoot $firstRoot $configPath
+        $newReceipt = Read-LaptopTrialProtectedJson (Join-Path $firstRoot 'state.bin')
+        Check ($result.status -ceq 'PREPARED' -and $newReceipt.instanceId -cne $staged.instanceId -and
+            (Get-FileHash -LiteralPath $stagedReceipt).Hash -ceq $stagedHash -and (Test-Path -LiteralPath $unexpected)) 'retry ignores the original unpublished receipt and preserves the sibling'
+
+        $firstRoot = Join-Path $ScratchRoot 'publication-collision'
+        $config.origin = 'https://localhost:50448'
+        [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
+        $firstOrigin = & $Module { param($origin) Get-LaptopTrialOriginPath $origin } $config.origin
+        & $Module { $script:fixtureFault = 'publication-collision' }
+        Refuses-LaptopTrialRecovery { Initialize-LaptopTrial $PackageRoot $firstRoot $configPath } 'InitializationAdmissionFailed' 'directory publication refuses a destination created by a competing operation'
+        $unowned = Join-Path $firstRoot 'unowned.txt'
+        Check ([IO.File]::ReadAllText($unowned) -ceq 'preserve the competing directory' -and -not (Test-Path -LiteralPath $firstOrigin) -and
+            -not (Test-Path -LiteralPath (Join-Path $firstRoot 'state.bin')) -and -not (Test-Path -LiteralPath (Join-Path $firstRoot 'initialize.bin'))) 'the competing directory is untouched and cannot become a runnable profile'
+        & $Module { $script:fixtureFault = '' }
+        Refuses-LaptopTrialRecovery { Initialize-LaptopTrial $PackageRoot $firstRoot $configPath } 'InitializationOwnershipUnproven' 'retry refuses the unproven competing directory'
+        [IO.Directory]::Move($firstRoot, $firstRoot + '.fixture')
+        $result = Initialize-LaptopTrial $PackageRoot $firstRoot $configPath
+        Check ($result.status -ceq 'PREPARED' -and (Test-Path -LiteralPath (Join-Path ($firstRoot + '.fixture') 'unowned.txt'))) 'retry works once the test-owned competing directory is moved aside intact'
+
+        $config.origin = $Configuration.origin
+        [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
         $stateRoot = Join-Path $ScratchRoot 'retry-initialize'
         $pendingPath = Join-Path $stateRoot 'initialize.bin'
         $statePath = Join-Path $stateRoot 'state.bin'
@@ -232,6 +317,9 @@ function Test-LaptopTrialRecovery($Module, [string] $PackageRoot, [string] $Scra
             } finally { $unrelated.Dispose() }
         }
         & $Module {
+            if ($null -ne (Get-Variable -Name fixtureStageLock -Scope Script -ErrorAction SilentlyContinue) -and $null -ne $script:fixtureStageLock) {
+                $script:fixtureStageLock.Dispose()
+            }
             if ($null -ne (Get-Variable -Name fixtureLaunches -Scope Script -ErrorAction SilentlyContinue)) {
                 $children = @($script:fixtureLaunches | ForEach-Object process) + $script:fixtureRejectedChildren.ToArray()
                 foreach ($child in $children) {

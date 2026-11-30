@@ -555,6 +555,40 @@ function Read-LaptopTrialServerCertificate($Configuration) {
     } finally { if ($null -ne $certificate) { $certificate.Dispose() } }
 }
 
+function Publish-LaptopTrialPreparation([string] $StagingRoot, [string] $StateRoot) {
+    # A same-parent directory move publishes the private directory and its
+    # durable receipt together. A competing destination is never replaced.
+    [IO.Directory]::Move($StagingRoot, $StateRoot)
+}
+
+function Write-LaptopTrialPreparation([string] $StateRoot, $State) {
+    $stagingRoot = Join-Path (Split-Path -Parent $StateRoot) ('.mydmsvn-initialize-' + [Guid]::NewGuid().ToString('N'))
+    $stagingReceipt = Join-Path $stagingRoot 'initialize.bin'
+    $owned = $false
+    try {
+        New-LaptopTrialPrivateDirectory $stagingRoot
+        $owned = $true
+        Write-LaptopTrialProtectedJson $stagingReceipt $State -CreateOnly
+        Publish-LaptopTrialPreparation $stagingRoot $StateRoot
+        $owned = $false
+    } catch {
+        Refuse-LaptopTrial 'InitializationAdmissionFailed'
+    } finally {
+        if ($owned) {
+            # Remove only our staging receipt and an empty private directory.
+            # An interrupted run can leave an inert sibling with a unique name.
+            try {
+                Assert-LaptopTrialPrivatePath $stagingRoot
+                if (Test-Path -LiteralPath $stagingReceipt) {
+                    Assert-LaptopTrialPrivatePath $stagingReceipt
+                    [IO.File]::Delete($stagingReceipt)
+                }
+                [IO.Directory]::Delete($stagingRoot)
+            } catch { }
+        }
+    }
+}
+
 function Publish-LaptopTrialInitialState([string] $PendingPath, [string] $StatePath) {
     # Same directory and volume. The private receipt becomes the final state
     # without regenerating signing material or overwriting an existing state.
@@ -610,11 +644,10 @@ function Initialize-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, 
             $state = $pending
         } else {
             if (Test-Path -LiteralPath $originPath) { Refuse-LaptopTrial 'OriginAlreadyReserved' }
-            New-LaptopTrialPrivateDirectory $root
             $state.configuration.certificatePath = $pfx; $state.certificateHash = $pfxHash
             $random = [Security.Cryptography.RandomNumberGenerator]::Create(); $bytes = New-Object byte[] 32
             try { $random.GetBytes($bytes); $state.jwtKey = [Convert]::ToBase64String($bytes) } finally { $random.Dispose(); [Array]::Clear($bytes, 0, $bytes.Length) }
-            Write-LaptopTrialProtectedJson $pendingPath $state -CreateOnly
+            Write-LaptopTrialPreparation $root $state
         }
         $hasReservation = Test-Path -LiteralPath $originPath
         if ($hasReservation) {
