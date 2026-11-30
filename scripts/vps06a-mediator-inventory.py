@@ -13,7 +13,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 patterns = {
     "handler_symbols": re.compile(r"\bIRequestHandler\s*<"),
-    "request_derivations": re.compile(r"\b(?:ApplicationRequest|AuthorizedActorApplicationRequest)\s*<"),
+    "request_derivations": re.compile(r"\b(?:ApplicationRequest|AuthorizedActorApplicationRequest|CatalogWriteCommand)\s*<"),
     "pipeline_behaviors": re.compile(r"\bIPipelineBehavior\s*<"),
     "sender_interfaces": re.compile(r"\b(?:ISender|IMediator)\b"),
     "sender_calls": re.compile(r"\.Send\s*\("),
@@ -90,13 +90,13 @@ for path in sources:
 counts = {k: len(entries) for k, entries in results.items()}
 # Frozen at VPS-06A baseline main ba1c0049; intentional production handler
 # changes require a reviewed inventory rebaseline, not silent drift.
-# Master-write pilot adds one native sender dispatch, typed SQL test sender and repository registration.
+# Catalog write commands include the shared CatalogWriteCommand base and its concrete derivatives.
 expected = {
     "handler_symbols": 139,
-    "request_derivations": 62,
+    "request_derivations": 65,
     "pipeline_behaviors": 3,
-    "sender_interfaces": 172,
-    "sender_calls": 496,
+    "sender_interfaces": 174,
+    "sender_calls": 501,
     "registration_calls": 100,
 }
 assert counts == expected, f"MediatR source inventory drift: expected {expected}; actual {counts}"

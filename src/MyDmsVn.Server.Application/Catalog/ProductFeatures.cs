@@ -17,7 +17,7 @@ using MyDmsVn.Server.Domain.Catalog;
 
 namespace MyDmsVn.Server.Application.Catalog;
 
-public sealed class CreateProductCommand : AuthorizedActorApplicationRequest<ProductDto>
+public sealed class CreateProductCommand : CatalogWriteCommand<ProductDto>
 {
     public CreateProductCommand(SaveProductRequest request) =>
         Request = request ?? throw new ArgumentNullException(nameof(request));
@@ -37,7 +37,7 @@ public sealed class ListProductsQuery : ApplicationRequest<PagedResult<ProductDt
     public string PermissionKey => PermissionKeys.CatalogProductsRead;
 }
 
-public sealed class UpdateProductCommand : AuthorizedActorApplicationRequest<ProductDto>
+public sealed class UpdateProductCommand : CatalogWriteCommand<ProductDto>
 {
     public UpdateProductCommand(int id, SaveProductRequest request)
     {
@@ -47,11 +47,10 @@ public sealed class UpdateProductCommand : AuthorizedActorApplicationRequest<Pro
 
     public int Id { get; }
     public SaveProductRequest Request { get; }
-    public MasterWriteIntent? Operation { get; set; }
     public override string PermissionKey => PermissionKeys.CatalogProductsWrite;
 }
 
-public sealed class SetProductActiveCommand : AuthorizedActorApplicationRequest<UnitResponse>
+public sealed class SetProductActiveCommand : CatalogWriteCommand<UnitResponse>
 {
     public SetProductActiveCommand(int id, bool isActive)
     {
@@ -207,9 +206,11 @@ internal sealed class CreateProductCommandHandler
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             product.Id = await unitOfWork.Repository<ICatalogWriteRepository>()
                 .InsertProductAsync(product, cancellationToken)
                 .ConfigureAwait(false);
+            await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, product.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
         }
         catch (CatalogWriteConflictException exception)
@@ -334,6 +335,7 @@ internal sealed class SetProductActiveCommandHandler
         var authorizedUserId = command.AuthorizedUserId;
         using var unitOfWork = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
         unitOfWork.BeginTransaction();
+        await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
         var found = await unitOfWork.Repository<ICatalogWriteRepository>()
             .SetProductActiveAsync(
                 command.Id,
@@ -347,6 +349,7 @@ internal sealed class SetProductActiveCommandHandler
             return Error.NotFound("Product.NotFound", "The product was not found.");
         }
 
+        await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         unitOfWork.Commit();
         return UnitResponse.Value;
     }

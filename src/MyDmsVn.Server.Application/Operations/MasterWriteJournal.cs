@@ -41,7 +41,10 @@ public static class MasterWriteJournal
 {
     public static string Permission(string kind) => kind switch
     {
-        MasterWriteProtocol.ProductUpdate => PermissionKeys.CatalogProductsWrite,
+        "Catalog.products.Create" or MasterWriteProtocol.ProductUpdate or "Catalog.products.SetActive" => PermissionKeys.CatalogProductsWrite,
+        "Catalog.warehouses.Create" or "Catalog.warehouses.Update" or "Catalog.warehouses.SetActive" => PermissionKeys.CatalogWarehousesWrite,
+        "Catalog.employees.Create" or "Catalog.employees.Update" or "Catalog.employees.SetActive" => PermissionKeys.CatalogEmployeesWrite,
+        "Catalog.customers.Create" or "Catalog.customers.Update" or "Catalog.customers.SetActive" => PermissionKeys.CatalogCustomersWrite,
         _ => throw new WebOperationException("Operation.ResultUnavailable")
     };
 

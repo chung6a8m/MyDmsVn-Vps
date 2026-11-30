@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Mvc;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Catalog;
-using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost.Features.Catalog;
 
@@ -35,33 +34,32 @@ public sealed class ProductsController(IMediator mediator, IRequestCorrelationAc
             value => value, correlation.CorrelationId!);
 
     [HttpPost]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<ProductDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Create([FromBody] ProductSaveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new CreateProductCommand(request.ToApplication()), cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+    public Task<IActionResult> Create([FromBody] ProductSaveBody request, CancellationToken cancellationToken)
+    {
+        var intent = request.ToApplication();
+        return CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!,
+            new CreateProductCommand(intent), "Catalog.products.Create", null, intent, cancellationToken);
+    }
 
     [HttpPut("{id:int}")]
     [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<ProductDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Update([FromRoute] int id, [FromBody] ProductSaveBody request, CancellationToken cancellationToken)
+    public Task<IActionResult> Update([FromRoute] int id, [FromBody] ProductSaveBody request, CancellationToken cancellationToken)
     {
-        var command = new UpdateProductCommand(id, request.ToApplication());
-        try
-        {
-            command.Operation = MasterWriteRequest.Catalog(HttpContext, MasterWriteProtocol.ProductUpdate, id,
-                request.Code, request.Name, request.Unit);
-        }
-        catch (V1BindingException) { return V1ApiResults.Invalid(null, correlation.CorrelationId!); }
-        return V1ApiResults.Map(await mediator.Send(command, cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+        var intent = request.ToApplication();
+        return CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!,
+            new UpdateProductCommand(id, intent), MasterWriteProtocol.ProductUpdate, id, intent, cancellationToken);
     }
 
     [HttpPut("{id:int}/active")]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<UnitResponse>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> SetActive([FromRoute] int id, [FromBody] CatalogActiveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new SetProductActiveCommand(id, request.IsActive), cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+    public Task<IActionResult> SetActive([FromRoute] int id, [FromBody] CatalogActiveBody request, CancellationToken cancellationToken) =>
+        CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!, new SetProductActiveCommand(id, request.IsActive),
+            "Catalog.products.SetActive", id, request.IsActive, cancellationToken);
 }

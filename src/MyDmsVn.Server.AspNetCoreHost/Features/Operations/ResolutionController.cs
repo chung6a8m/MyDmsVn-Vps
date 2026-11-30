@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
@@ -33,7 +34,7 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                     throw new WebOperationException("Operation.Unavailable");
                 return new MasterWriteContextResponse(MasterWriteProtocol.Version,
                     (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor,
-                    new[] { MasterWriteProtocol.ProductUpdate });
+                    MasterWriteProtocol.CatalogKinds.ToArray());
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
             new ResolutionContextResponse(OperationHttpMapper.ResolutionVersion,
@@ -55,9 +56,10 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                     throw new WebOperationException("Operation.Unavailable");
                 var result = await unit.Repository<IMasterWriteJournal>().ReadAsync(key.OperationId, key.Epoch,
                     key.Fingerprint, actor, session, token).ConfigureAwait(false);
+                var scope = MasterWriteProtocol.Scope(result.Kind) ?? throw new WebOperationException("Operation.ResultUnavailable");
                 return new MasterWriteResolutionResponse(MasterWriteProtocol.Version,
-                    key.OperationId.ToString("D"), key.Epoch.ToString("D"), actor, result.Kind, "PUT",
-                    "/api/v1/catalog/products/{id}", result.TargetId,
+                    key.OperationId.ToString("D"), key.Epoch.ToString("D"), actor, result.Kind, scope.Method,
+                    scope.Route, result.TargetId,
                     Convert.ToHexStringLower(key.Fingerprint), "COMMITTED", result.ResultId);
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>

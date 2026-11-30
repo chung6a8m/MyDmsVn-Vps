@@ -517,9 +517,27 @@ namespace MyDmsVn.Desktop.WinForms
         private void ShowWriteRecovery()
         {
             if (_writeRecovery == null || IsDisposed || Disposing) return;
-            using (var dialog = new DesktopWriteRecoveryDialog(_writeRecovery))
-                dialog.ShowDialog(this);
+            using var dialog = new DesktopWriteRecoveryDialog(_writeRecovery);
+            dialog.ShowDialog(this);
             UpdateRecoveryIndicator();
+            if (dialog.RecoveredWrite?.ResultId is int id &&
+                RecoveredCatalog(dialog.RecoveredWrite.OperationKind) is CatalogKind kind &&
+                WorkspaceContent(OpenCatalog(kind)) is CatalogControl catalog)
+                _ = catalog.ReloadRecoveredResultAsync(id);
+        }
+
+        private static CatalogKind? RecoveredCatalog(string? operationKind)
+        {
+            var parts = operationKind?.Split('.');
+            if (parts == null || parts.Length != 3 || parts[0] != "Catalog") return null;
+            return parts[1] switch
+            {
+                "products" => CatalogKind.Product,
+                "warehouses" => CatalogKind.Warehouse,
+                "employees" => CatalogKind.Employee,
+                "customers" => CatalogKind.Customer,
+                _ => null
+            };
         }
 
         protected override void OnHandleCreated(EventArgs eventArgs)

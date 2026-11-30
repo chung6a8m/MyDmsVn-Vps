@@ -7,14 +7,14 @@ using MyDmsVn.Server.Application.Security;
 
 namespace MyDmsVn.Server.Application.Catalog;
 
-public sealed class UpdateWarehouseCommand : AuthorizedActorApplicationRequest<WarehouseDto>
+public sealed class UpdateWarehouseCommand : CatalogWriteCommand<WarehouseDto>
 {
     public UpdateWarehouseCommand(int id, SaveWarehouseRequest request) { Id = id; Request = request ?? throw new ArgumentNullException(nameof(request)); }
     public int Id { get; }
     public SaveWarehouseRequest Request { get; }
     public override string PermissionKey => PermissionKeys.CatalogWarehousesWrite;
 }
-public sealed class SetWarehouseActiveCommand : AuthorizedActorApplicationRequest<UnitResponse>
+public sealed class SetWarehouseActiveCommand : CatalogWriteCommand<UnitResponse>
 {
     public SetWarehouseActiveCommand(int id, bool isActive) { Id = id; IsActive = isActive; }
     public int Id { get; }
@@ -34,14 +34,14 @@ public sealed class GetWarehouseByIdQuery : ApplicationRequest<WarehouseDto>, IA
     public string PermissionKey => PermissionKeys.CatalogWarehousesRead;
 }
 
-public sealed class UpdateEmployeeCommand : AuthorizedActorApplicationRequest<EmployeeDto>
+public sealed class UpdateEmployeeCommand : CatalogWriteCommand<EmployeeDto>
 {
     public UpdateEmployeeCommand(int id, SaveEmployeeRequest request) { Id = id; Request = request ?? throw new ArgumentNullException(nameof(request)); }
     public int Id { get; }
     public SaveEmployeeRequest Request { get; }
     public override string PermissionKey => PermissionKeys.CatalogEmployeesWrite;
 }
-public sealed class SetEmployeeActiveCommand : AuthorizedActorApplicationRequest<UnitResponse>
+public sealed class SetEmployeeActiveCommand : CatalogWriteCommand<UnitResponse>
 {
     public SetEmployeeActiveCommand(int id, bool isActive) { Id = id; IsActive = isActive; }
     public int Id { get; }
@@ -61,14 +61,14 @@ public sealed class GetEmployeeByIdQuery : ApplicationRequest<EmployeeDto>, IAut
     public string PermissionKey => PermissionKeys.CatalogEmployeesRead;
 }
 
-public sealed class UpdateCustomerCommand : AuthorizedActorApplicationRequest<CustomerDto>
+public sealed class UpdateCustomerCommand : CatalogWriteCommand<CustomerDto>
 {
     public UpdateCustomerCommand(int id, SaveCustomerRequest request) { Id = id; Request = request ?? throw new ArgumentNullException(nameof(request)); }
     public int Id { get; }
     public SaveCustomerRequest Request { get; }
     public override string PermissionKey => PermissionKeys.CatalogCustomersWrite;
 }
-public sealed class SetCustomerActiveCommand : AuthorizedActorApplicationRequest<UnitResponse>
+public sealed class SetCustomerActiveCommand : CatalogWriteCommand<UnitResponse>
 {
     public SetCustomerActiveCommand(int id, bool isActive) { Id = id; IsActive = isActive; }
     public int Id { get; }

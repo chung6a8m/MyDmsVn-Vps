@@ -34,18 +34,18 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 id.ToString(CultureInfo.InvariantCulture), null, token);
 
         protected Task<ApiResponse<TDto>> Create(TSave request, CancellationToken token) =>
-            _operations.SendUnjournaledAsync<TDto>(_kind + ".Create", null,
-                HttpMethod.Post, _route, request!, null, token);
+            _operations.SendCatalogAsync<TDto>(_kind + ".Create", null,
+                HttpMethod.Post, _route, request!, request!, token);
 
         protected Task<ApiResponse<TDto>> Update(int id, TSave request, CancellationToken token) =>
-            _operations.SendCatalogUpdateAsync<TDto>(_kind + ".Update", id,
+            _operations.SendCatalogAsync<TDto>(_kind + ".Update", id,
                 HttpMethod.Put, _route + "/" + id.ToString(CultureInfo.InvariantCulture),
-                request!, null, token);
+                request!, request!, token);
 
         protected Task<ApiResponse<UnitResponse>> SetActive(int id, bool isActive, CancellationToken token) =>
-            _operations.SendUnjournaledAsync<UnitResponse>(_kind + ".SetActive", id,
+            _operations.SendCatalogAsync<UnitResponse>(_kind + ".SetActive", id,
                 HttpMethod.Put, _route + "/" + id.ToString(CultureInfo.InvariantCulture) + "/active",
-                new { isActive }, null, token);
+                new { isActive }, isActive, token);
 
         protected Task<ApiResponse<IReadOnlyList<CatalogLookupDto>>> Lookup(CatalogLookupRequest request, CancellationToken token) =>
             _transport.SendAsync<IReadOnlyList<CatalogLookupDto>>(HttpMethod.Get,

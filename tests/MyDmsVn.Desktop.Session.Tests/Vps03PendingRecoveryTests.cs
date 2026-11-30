@@ -319,10 +319,13 @@ namespace MyDmsVn.Desktop.Session.Tests
         }
 
         [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task Product_update_requires_capability_before_dispatch_and_recovers_lost_ack(bool supported)
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        public async Task Product_write_requires_capability_before_dispatch_and_recovers_lost_ack(bool supported, bool create)
         {
+            var kind = create ? "Catalog.products.Create" : MasterWriteProtocol.ProductUpdate;
             var options = new HttpDesktopOptions("https://master-write-" + Guid.NewGuid().ToString("N") + ".example");
             var store = new WindowsHttpPendingWriteStore(options);
             var sent = 0;
@@ -339,19 +342,21 @@ namespace MyDmsVn.Desktop.Session.Tests
                             {
                                 ["deploymentEpoch"] = Epoch, ["actorUserId"] = 7,
                                 ["contractVersion"] = MasterWriteProtocol.Version,
-                                ["supportedKinds"] = new JArray(MasterWriteProtocol.ProductUpdate)
+                                ["supportedKinds"] = new JArray(kind)
                             } }.ToString(Formatting.None))
                             : Context());
                     }
                     sent++;
-                    Assert.Equal(HttpMethod.Put, request.Method);
+                    Assert.Equal(create ? HttpMethod.Post : HttpMethod.Put, request.Method);
                     Assert.Equal(store.Load()!.OperationId, Assert.Single(request.Headers.GetValues("Idempotency-Key")));
                     throw new HttpRequestException("ACK lost after dispatch");
                 }, HttpDesktopOperationMode.MasterWriteV1))
                 {
                     await first.SignIn();
                     var client = new HttpProductApiClient(first.Transport, first.Operations);
-                    var result = await client.UpdateAsync(2, new SaveProductRequest("P", "Updated", "kg"), CancellationToken.None);
+                    var body = new SaveProductRequest("P", "Updated", "kg");
+                    var result = create ? await client.CreateAsync(body, CancellationToken.None) :
+                        await client.UpdateAsync(2, body, CancellationToken.None);
                     Assert.Equal(supported ? "Operation.OutcomeUnknown" : "Operation.InvalidContext", result.Error!.Code);
                 }
 
@@ -365,22 +370,31 @@ namespace MyDmsVn.Desktop.Session.Tests
                 var restartedStore = new WindowsHttpPendingWriteStore(options);
                 var record = restartedStore.Load()!;
                 Assert.Equal(MasterWriteProtocol.Version, record.Protocol);
+                var reads = 0;
+                var resultId = create ? 19 : 2;
                 using var restarted = new Fixture(restartedStore, (request, _) =>
                 {
                     if (IsLogin(request)) return Task.FromResult(Login(7));
                     Assert.Equal(HttpMethod.Get, request.Method);
                     Assert.EndsWith(record.OperationId + "/resolution", request.RequestUri!.AbsolutePath);
+                    reads++;
                     return Task.FromResult(Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
                     {
                         ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
                         ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
                         ["operationKind"] = record.Kind, ["method"] = record.Method,
-                        ["routeScope"] = "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
-                        ["requestFingerprint"] = record.Fingerprint, ["state"] = "COMMITTED", ["resultId"] = 2
+                        ["routeScope"] = create ? "/api/v1/catalog/products" : "/api/v1/catalog/products/{id}",
+                        ["requestTargetId"] = create ? JValue.CreateNull() : new JValue(2),
+                        ["requestFingerprint"] = reads == 1 ? new string('a', 64) : record.Fingerprint,
+                        ["state"] = "COMMITTED", ["resultId"] = resultId
                     } }.ToString(Formatting.None)));
                 });
                 await restarted.SignIn();
-                Assert.Equal("COMMITTED", (await restarted.Operations.CheckAsync(CancellationToken.None)).State);
+                Assert.Equal("UNKNOWN", (await restarted.Operations.CheckAsync(CancellationToken.None)).State);
+                Assert.Equal(record.OperationId, restartedStore.Load()!.OperationId);
+                var recovered = await restarted.Operations.CheckAsync(CancellationToken.None);
+                Assert.Equal("COMMITTED", recovered.State);
+                Assert.Equal(resultId, recovered.ResultId);
                 Assert.Null(restartedStore.Load());
                 Assert.Equal(1, sent);
             }

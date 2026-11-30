@@ -280,6 +280,23 @@ namespace MyDmsVn.Desktop.WinForms
             return LastOperation;
         }
 
+        internal Task ReloadRecoveredResultAsync(int id)
+        {
+            LastOperation = ReloadAsync();
+            return LastOperation;
+
+            async Task ReloadAsync()
+            {
+                var before = ((IWorkspaceCloseParticipant)this).CaptureCloseState();
+                await _binding.RefreshAsync(CancellationToken.None);
+                if (IsDisposed || Disposing) return;
+                var after = ((IWorkspaceCloseParticipant)this).CaptureCloseState();
+                if (!before.IsDirty && !after.IsDirty && after.CanSave &&
+                    before.EditorIdentity == after.EditorIdentity && before.Revision == after.Revision)
+                    await _binding.SelectAsync(id, CancellationToken.None);
+            }
+        }
+
         public string GetFieldError(string field)
         {
             // A control used before handle creation cannot BeginInvoke an async error event.

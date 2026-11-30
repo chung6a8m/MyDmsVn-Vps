@@ -16,6 +16,7 @@ namespace MyDmsVn.Desktop.WinForms
         private readonly Label _status;
         private readonly Button _check;
         private readonly Button _accept;
+        private bool _checking;
 
         public DesktopWriteRecoveryDialog(IDesktopWriteRecovery recovery)
         {
@@ -79,6 +80,8 @@ namespace MyDmsVn.Desktop.WinForms
             RefreshIdentity();
         }
 
+        public DesktopWriteRecoveryResult? RecoveredWrite { get; private set; }
+
         private void RefreshIdentity()
         {
             var pending = _recovery.Pending;
@@ -105,6 +108,7 @@ namespace MyDmsVn.Desktop.WinForms
 
         private async System.Threading.Tasks.Task CheckAsync()
         {
+            _checking = true;
             _check.Enabled = false;
             _accept.Enabled = false;
             try
@@ -113,6 +117,7 @@ namespace MyDmsVn.Desktop.WinForms
                 if (IsDisposed) return;
                 _status.Text = result.State + ": " + result.Explanation +
                     (result.CaseId == null ? "" : Environment.NewLine + "Operator case: " + result.CaseId);
+                if (result.FenceReleased && result.OperationKind != null) RecoveredWrite = result;
                 _accept.Enabled = result.State == "NOT_EXECUTED" && !result.FenceReleased &&
                     !string.IsNullOrEmpty(result.CaseId);
                 RefreshIdentity();
@@ -123,7 +128,17 @@ namespace MyDmsVn.Desktop.WinForms
                 if (!IsDisposed)
                     _status.Text = "UNKNOWN: Status read failed. The durable fence remains active.";
             }
-            finally { if (!IsDisposed) _check.Enabled = _recovery.Pending != null; }
+            finally
+            {
+                _checking = false;
+                if (!IsDisposed) _check.Enabled = _recovery.Pending != null;
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (_checking && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
         }
 
         private async System.Threading.Tasks.Task AcceptAsync()
