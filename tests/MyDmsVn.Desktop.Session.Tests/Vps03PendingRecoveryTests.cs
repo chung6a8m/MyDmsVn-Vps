@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Contracts;
+using MyDmsVn.Contracts.Security;
 using MyDmsVn.Desktop.Application;
 using MyDmsVn.Desktop.Infrastructure.Http;
 using Newtonsoft.Json;
@@ -403,6 +404,41 @@ namespace MyDmsVn.Desktop.Session.Tests
                 var record = store.Load();
                 if (record != null) store.Clear(record);
             }
+        }
+
+        [Fact]
+        public async Task Security_password_pending_contains_random_proof_and_no_secret()
+        {
+            var request = new SecurityAdministrationMutationRequest(SecurityAdministrationTargetDto.User,
+                SecurityAdministrationOperationDto.SetPassword, targetId: 2, password: "synthetic-test-password", expectedRevision: 7);
+            var proofs = new System.Collections.Generic.List<string>();
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var store = new PendingStore();
+                using var fixture = new Fixture(store, (message, _) =>
+                {
+                    if (IsLogin(message)) return Task.FromResult(Login(7));
+                    if (message.Method == HttpMethod.Get)
+                        return Task.FromResult(Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+                        {
+                            ["deploymentEpoch"] = Epoch, ["actorUserId"] = 7,
+                            ["contractVersion"] = MasterWriteProtocol.Version,
+                            ["supportedKinds"] = new JArray("Security.User.SetPassword")
+                        } }.ToString(Formatting.None)));
+                    var pending = store.Load()!;
+                    Assert.Equal("Security.User.SetPassword", pending.Kind);
+                    Assert.Equal(2, pending.TargetId);
+                    Assert.DoesNotContain(request.Password!, JsonConvert.SerializeObject(pending));
+                    Assert.Equal(pending.Fingerprint, Assert.Single(message.Headers.GetValues("X-MyDmsVn-Operation-Fingerprint")));
+                    proofs.Add(pending.Fingerprint);
+                    throw new HttpRequestException("Security ACK lost");
+                }, HttpDesktopOperationMode.MasterWriteV1);
+                await fixture.SignIn();
+                var client = new HttpSecurityAdministrationApiClient(fixture.Transport, fixture.Operations);
+                Assert.Equal("Operation.OutcomeUnknown", (await client.MutateAsync(request, CancellationToken.None)).Error!.Code);
+            }
+            Assert.Equal(2, proofs.Count);
+            Assert.NotEqual(proofs[0], proofs[1]);
         }
 
         private static bool IsLogin(HttpRequestMessage request) =>

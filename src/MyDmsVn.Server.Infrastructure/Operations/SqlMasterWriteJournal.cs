@@ -1,6 +1,8 @@
 using System;
 using System.Data;
 using System.Linq;
+using Microsoft.Data.SqlClient;
+using MyDmsVn.Contracts;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Application.Identity;
@@ -16,11 +18,19 @@ public sealed class SqlMasterWriteJournal(
 {
     private MasterWriteIntent? _admitted;
     private int _actor;
+    private byte[]? _intentDigest;
 
     public async Task<bool> IsAvailableAsync(CancellationToken token)
     {
         using var command = SqlRead.Command(context.Connection, context.Transaction,
             "SELECT OBJECT_ID(N'dbo.CommitMasterWrite',N'P');");
+        return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is int;
+    }
+
+    public async Task<bool> IsSecurityAvailableAsync(CancellationToken token)
+    {
+        using var command = SqlRead.Command(context.Connection, context.Transaction,
+            "SELECT OBJECT_ID(N'dbo.CommitMasterWriteSecurity',N'P');");
         return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is int;
     }
 
@@ -30,14 +40,35 @@ public sealed class SqlMasterWriteJournal(
         var identity = intent.Identity;
         if (!await IsAvailableAsync(token).ConfigureAwait(false))
             throw new WebOperationException("Operation.Unavailable");
-        await FenceAndAuthorizeSessionAsync(identity.OperationId, identity.Epoch, actor, intent.SessionId, token).ConfigureAwait(false);
-        await AuthorizeAsync(actor, identity.Kind, token).ConfigureAwait(false);
+        var secure = SecurityWriteProtocol.Scope(identity.Kind) != null;
+        await FenceAndAuthorizeSessionAsync(identity.OperationId, identity.Epoch, actor, intent.SessionId, token, secure).ConfigureAwait(false);
+        // Security's stored procedures recheck grants in this same transaction.
+        // Leave the grant lock order to them, especially when editing a granting role.
+        if (!secure) await AuthorizeAsync(actor, identity.Kind, token).ConfigureAwait(false);
+        if (secure)
+        {
+            if (!await IsSecurityAvailableAsync(token).ConfigureAwait(false))
+                throw new WebOperationException("Operation.Unavailable");
+            _intentDigest = intent.ServerDigest is { Length: 32 } digest ? digest :
+                throw new WebOperationException("Operation.Unavailable");
+        }
         var row = await FindAsync(identity.OperationId, token).ConfigureAwait(false);
         if (row != null)
         {
             if (row.Actor != actor || row.Epoch != identity.Epoch || row.Kind != identity.Kind ||
                 row.Target != identity.TargetId || !row.Proof.SequenceEqual(identity.Proof))
                 throw new WebOperationException("Idempotency.KeyConflict");
+            if (secure)
+            {
+                using var command = SqlRead.Command(context.Connection, context.Transaction,
+                    "SELECT IntentDigest FROM dbo.MasterWriteSecurityResult WHERE OperationId=@operation;",
+                    SqlRead.P("@operation", SqlDbType.UniqueIdentifier, identity.OperationId));
+                var digest = await command.ExecuteScalarAsync(token).ConfigureAwait(false) as byte[];
+                if (digest == null || !SameDigest(digest, _intentDigest!))
+                    throw new WebOperationException("Idempotency.KeyConflict");
+                // Use the same response as a collision to avoid reporting a secret match.
+                throw new WebOperationException("Idempotency.KeyConflict");
+            }
             // The recovery endpoint is the only way to read retained outcomes.
             throw new WebOperationException(row.Expired ? "Operation.ResultExpired" : "Idempotency.KeyConflict");
         }
@@ -47,21 +78,57 @@ public sealed class SqlMasterWriteJournal(
 
     public async Task CompleteAsync(MasterWriteIntent intent, int actor, int resultId, CancellationToken token)
     {
+        if (_intentDigest != null) throw new WebOperationException("Operation.ResultUnavailable");
+        using var command = SqlRead.Command(context.Connection, context.Transaction,
+            "EXEC dbo.CommitMasterWrite @operation,@epoch,@actor,@kind,@target,@proof,@result;",
+            CompletionParameters(intent, actor, resultId));
+        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        _admitted = null;
+    }
+
+    public async Task CompleteSecurityAsync(MasterWriteIntent intent, int actor, int resultId, MasterWriteSecurityResult result, CancellationToken token)
+    {
+        if (_intentDigest == null) throw new WebOperationException("Operation.ResultUnavailable");
+        var parameters = CompletionParameters(intent, actor, resultId).Concat(new[]
+        {
+            SqlRead.P("@digest", SqlDbType.Binary, _intentDigest),
+            SqlRead.P("@revision", SqlDbType.BigInt, result.Revision),
+            SqlRead.P("@relatedRevision", SqlDbType.BigInt, result.RelatedRevision),
+            SqlRead.P("@changed", SqlDbType.Bit, result.Changed),
+            SqlRead.P("@addedCount", SqlDbType.Int, result.AddedCount)
+        }).ToArray();
+        using var command = SqlRead.Command(context.Connection, context.Transaction,
+            "EXEC dbo.CommitMasterWriteSecurity @operation,@epoch,@actor,@kind,@target,@proof,@result,@digest,@revision,@relatedRevision,@changed,@addedCount;",
+            parameters);
+        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        _admitted = null;
+        _intentDigest = null;
+    }
+
+    private SqlParameter[] CompletionParameters(MasterWriteIntent intent, int actor, int resultId)
+    {
         if (!ReferenceEquals(_admitted, intent) || _actor != actor || resultId <= 0 ||
             (intent.Identity.TargetId is int target && target != resultId))
             throw new WebOperationException("Operation.ResultUnavailable");
         var identity = intent.Identity;
-        using var command = SqlRead.Command(context.Connection, context.Transaction,
-            "EXEC dbo.CommitMasterWrite @operation,@epoch,@actor,@kind,@target,@proof,@result;",
+        return new[]
+        {
             SqlRead.P("@operation", SqlDbType.UniqueIdentifier, identity.OperationId),
             SqlRead.P("@epoch", SqlDbType.UniqueIdentifier, identity.Epoch),
             SqlRead.P("@actor", SqlDbType.Int, actor),
             SqlRead.Text("@kind", identity.Kind),
             SqlRead.P("@target", SqlDbType.Int, (object?)identity.TargetId ?? DBNull.Value),
             SqlRead.P("@proof", SqlDbType.Binary, identity.Proof),
-            SqlRead.P("@result", SqlDbType.Int, resultId));
-        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-        _admitted = null;
+            SqlRead.P("@result", SqlDbType.Int, resultId)
+        };
+    }
+
+    private static bool SameDigest(byte[] left, byte[] right)
+    {
+        if (left.Length != 32 || right.Length != 32) return false;
+        var difference = 0;
+        for (var i = 0; i < 32; i++) difference |= left[i] ^ right[i];
+        return difference == 0;
     }
 
     public async Task<MasterWriteResult> ReadAsync(Guid operationId, Guid epoch, byte[] proof, int actor, Guid session, CancellationToken token)
@@ -72,10 +139,22 @@ public sealed class SqlMasterWriteJournal(
             throw new WebOperationException("Operation.NotObserved");
         await AuthorizeAsync(actor, row.Kind, token).ConfigureAwait(false);
         if (row.Expired) throw new WebOperationException("Operation.ResultExpired");
-        return new MasterWriteResult(row.Kind, row.Target, row.ResultId);
+        var security = SecurityWriteProtocol.Scope(row.Kind) == null ? null :
+            await ReadSecurityResultAsync(operationId, token).ConfigureAwait(false);
+        return new MasterWriteResult(row.Kind, row.Target, row.ResultId, security);
     }
 
-    private async Task FenceAndAuthorizeSessionAsync(Guid id, Guid epoch, int actor, Guid session, CancellationToken token)
+    private async Task<MasterWriteSecurityResult> ReadSecurityResultAsync(Guid id, CancellationToken token)
+    {
+        using var command = SqlRead.Command(context.Connection, context.Transaction, @"
+SELECT AssignmentRevision,RelatedRevision,Changed,AddedCount FROM dbo.MasterWriteSecurityResult WHERE OperationId=@operation;",
+            SqlRead.P("@operation", SqlDbType.UniqueIdentifier, id));
+        return await SqlRead.SingleOrDefaultAsync(command, r => new MasterWriteSecurityResult(r.GetInt64(0),
+            r.IsDBNull(1) ? (long?)null : r.GetInt64(1), r.GetBoolean(2), r.IsDBNull(3) ? (int?)null : r.GetInt32(3)),
+            token).ConfigureAwait(false) ?? throw new WebOperationException("Operation.ResultUnavailable");
+    }
+
+    private async Task FenceAndAuthorizeSessionAsync(Guid id, Guid epoch, int actor, Guid session, CancellationToken token, bool lockSecurityWriter = false)
     {
         SqlWebOperationJournal.RequireCurrentActor(current, actor);
         if (context.Transaction == null)
@@ -89,7 +168,7 @@ public sealed class SqlMasterWriteJournal(
             SqlRead.Text("@key", "MyDmsVn.MasterWrite:" + id.ToString("D"))))
             if (Convert.ToInt32(await command.ExecuteScalarAsync(token).ConfigureAwait(false)) < 0)
                 throw new WebOperationException("Operation.Unavailable");
-        await SqlWebOperationJournal.AuthorizeSessionAsync(context, actor, session, token).ConfigureAwait(false);
+        await SqlWebOperationJournal.AuthorizeSessionAsync(context, actor, session, token, lockSecurityWriter).ConfigureAwait(false);
     }
 
     private Task AuthorizeAsync(int actor, string kind, CancellationToken token) =>

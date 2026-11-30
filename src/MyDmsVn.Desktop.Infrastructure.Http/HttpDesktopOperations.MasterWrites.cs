@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Contracts;
@@ -22,6 +23,26 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
             var proof = MasterWriteProtocol.CatalogRequestFingerprint(kind, target, intent);
             return SendMasterWriteAsync<T>(kind, target, method, route, body, proof, null, token);
+        }
+
+        internal Task<ApiResponse<T>> SendSecurityAsync<T>(string? kind, string legacyKind, int? target,
+            string route, object body, long? expectedVersion, CancellationToken token)
+        {
+            if (_settings.Mode != HttpDesktopOperationMode.MasterWriteV1)
+                return SendUnjournaledAsync<T>(legacyKind, legacyKind == "Security.Mutate" ? null : target,
+                    HttpMethod.Post, route, body, expectedVersion, token);
+            if (kind == null || SecurityWriteProtocol.Scope(kind) is not MasterWriteScope scope ||
+                target <= 0 || target.HasValue != scope.RequiresTarget)
+                return Task.FromResult(Fail<T>("Operation.InvalidRequest", "The Security operation identity is invalid."));
+            return SendMasterWriteAsync<T>(kind, target, HttpMethod.Post, route, body, RandomProof(), expectedVersion, token);
+        }
+
+        private static string RandomProof()
+        {
+            var bytes = new byte[32];
+            using var random = RandomNumberGenerator.Create();
+            random.GetBytes(bytes);
+            return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
         }
 
         private async Task<ApiResponse<T>> SendMasterWriteAsync<T>(string kind, int? target, HttpMethod method,
@@ -106,14 +127,14 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     (string?)data["state"] != "COMMITTED" ||
                     data["resultId"]?.Type != JTokenType.Integer || (int?)data["resultId"] is not int resultId || resultId <= 0 ||
                     (record.TargetId.HasValue && resultId != record.TargetId.Value) ||
-                    !_session.IsCurrent(generation))
+                    !ValidMasterWriteOutcome(record.Kind, data["security"]) || !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
 
                 Clear(record);
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "JournalCommitted");
                 return new DesktopWriteRecoveryResult("COMMITTED",
                     "The server confirmed result ID " + resultId.ToString(CultureInfo.InvariantCulture) +
-                    ". Desktop will load the current catalog when you close this dialog.", true,
+                    ". Desktop will load current data when you close this dialog.", true,
                     operationKind: record.Kind, resultId: resultId);
             }
             catch (Exception error) when (error is JsonException || error is ArgumentException ||
@@ -122,6 +143,20 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 return MasterWriteUnknown();
             }
             finally { _gate.Release(); }
+        }
+
+        private static bool ValidMasterWriteOutcome(string kind, JToken? outcome)
+        {
+            if (SecurityWriteProtocol.Scope(kind) == null) return outcome == null || outcome.Type == JTokenType.Null;
+            if (!(outcome is JObject security) || security["revision"]?.Type != JTokenType.Integer ||
+                (long?)security["revision"] < 0 || security["changed"]?.Type != JTokenType.Boolean)
+                return false;
+            if (security["relatedRevision"] is JToken revision && revision.Type != JTokenType.Null &&
+                (revision.Type != JTokenType.Integer || (long?)revision < 0))
+                return false;
+            return kind.EndsWith(".Import", StringComparison.Ordinal)
+                ? security["addedCount"]?.Type == JTokenType.Integer && (int?)security["addedCount"] >= 0
+                : security["addedCount"] == null || security["addedCount"]!.Type == JTokenType.Null;
         }
 
         private static bool MatchesMasterWriteTarget(JToken? field, long? target) =>

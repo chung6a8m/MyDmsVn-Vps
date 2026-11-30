@@ -88,12 +88,13 @@ public sealed class SqlWebOperationJournal : IWebOperationJournal
             throw new WebOperationException("Auth.Unauthorized");
     }
 
-    internal static async Task AuthorizeSessionAsync(ISqlExecutionContext context, int actorUserId, Guid sessionId, CancellationToken token)
+    internal static async Task AuthorizeSessionAsync(ISqlExecutionContext context, int actorUserId, Guid sessionId, CancellationToken token, bool lockSecurityWriter = false)
     {
         // Users precedes session, matching account-disable and refresh lock order. HOLDLOCK retains
         // shared keys/ranges through the caller's commit, including absent grants and membership.
         using (var command = SqlRead.Command(context.Connection, context.Transaction,
-            "SELECT IsActive FROM dbo.Users WITH (HOLDLOCK) WHERE UserId=@actor;",
+            lockSecurityWriter ? "SELECT IsActive FROM dbo.Users WITH (UPDLOCK,HOLDLOCK) WHERE UserId=@actor;" :
+                "SELECT IsActive FROM dbo.Users WITH (HOLDLOCK) WHERE UserId=@actor;",
             SqlRead.P("@actor", SqlDbType.Int, actorUserId)))
             if (!Equals(await command.ExecuteScalarAsync(token).ConfigureAwait(false), true))
                 throw new WebOperationException("Auth.Unauthorized");

@@ -7,6 +7,7 @@ using MyDmsVn.Contracts;
 using MyDmsVn.Contracts.Security;
 using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Security;
+using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost.Features.Security;
 
@@ -50,12 +51,26 @@ public sealed class SecurityController(IMediator mediator, IRequestCorrelationAc
             value => value, correlation.CorrelationId!);
 
     [HttpPost("mutations")]
+    [MasterWriteSupported]
     [V1SecurityNoQuery]
     [ProducesResponseType(typeof(V1SuccessEnvelope<SecurityAdministrationResultDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Mutate([FromBody] SecurityMutationBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(request.ToCommand(), cancellationToken).ConfigureAwait(false),
+    public async Task<IActionResult> Mutate([FromBody] SecurityMutationBody request, CancellationToken cancellationToken)
+    {
+        var command = request.ToCommand();
+        try
+        {
+            var kind = SecurityWriteProtocol.MutationKind(request.Target, request.Operation);
+            command.JournalIntent = MasterWriteRequest.Security(HttpContext, kind,
+                request.Operation == 0 ? null : request.TargetId, request.TargetId ?? 0, request.RelatedId ?? 0,
+                request.Name, request.DisplayName, request.Email, request.IsActive, request.Password,
+                request.PermissionKey, request.Decision, request.ExpectedRevision, request.ExpectedRelatedRevision,
+                request.CorrelationId?.ToString("D"));
+        }
+        catch (V1BindingException) { return V1ApiResults.Invalid(null, correlation.CorrelationId!); }
+        return V1ApiResults.Map(await mediator.Send(command, cancellationToken).ConfigureAwait(false),
             value => value, correlation.CorrelationId!);
+    }
 
     [HttpPost("import/preview")]
     [V1SecurityNoQuery]
@@ -66,10 +81,20 @@ public sealed class SecurityController(IMediator mediator, IRequestCorrelationAc
             value => value, correlation.CorrelationId!);
 
     [HttpPost("import/apply")]
+    [MasterWriteSupported]
     [V1SecurityNoQuery]
     [ProducesResponseType(typeof(V1SuccessEnvelope<PermissionAssignmentImportResultDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> ApplyImport([FromBody] PermissionImportApplyBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(request.ToCommand(), cancellationToken).ConfigureAwait(false),
+    public async Task<IActionResult> ApplyImport([FromBody] PermissionImportApplyBody request, CancellationToken cancellationToken)
+    {
+        var command = request.ToCommand();
+        try
+        {
+            command.JournalIntent = MasterWriteRequest.Security(HttpContext, SecurityWriteProtocol.ImportKind(request.TargetType),
+                request.TargetId, request.Json, request.ExpectedTargetRevision, request.ExpectedCatalogDigest);
+        }
+        catch (V1BindingException) { return V1ApiResults.Invalid(null, correlation.CorrelationId!); }
+        return V1ApiResults.Map(await mediator.Send(command, cancellationToken).ConfigureAwait(false),
             value => value, correlation.CorrelationId!);
+    }
 }

@@ -7,6 +7,7 @@ using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure;
 using MyDmsVn.Server.Infrastructure.Operations;
+using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost;
 
@@ -23,6 +24,8 @@ internal static class HostServiceCollectionExtensions
         services.AddSingleton(deployment);
         services.AddSingleton(options);
         services.AddSingleton(deployment.Sessions);
+        if (MasterWriteProofKey.Load(configuration) is MasterWriteProofKey proofKey)
+            services.AddSingleton(proofKey);
         services.AddSingleton<AuthAttemptLimiter>();
         services.TryAddSingleton<Serilog.ILogger>(_ => new Serilog.LoggerConfiguration()
             .WriteTo.Sink(new NativeOperationDiagnostics.JournalSink()).CreateLogger());

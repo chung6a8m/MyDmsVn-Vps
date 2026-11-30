@@ -22,7 +22,7 @@ public static class MasterWriteProtocol
 
     public static MasterWriteScope? Scope(string kind)
     {
-        if (!CatalogKinds.Contains(kind, StringComparer.Ordinal)) return null;
+        if (!CatalogKinds.Contains(kind, StringComparer.Ordinal)) return SecurityWriteProtocol.Scope(kind);
         var parts = kind.Split('.');
         var route = "/api/v1/catalog/" + parts[1];
         return parts[2] switch
@@ -58,12 +58,16 @@ public static class MasterWriteProtocol
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, new UTF8Encoding(false, true));
-        writer.Write(Version);
-        writer.Write(kind);
-        WriteValue(writer, target);
-        foreach (var field in fields)
-            WriteValue(writer, field);
-        return stream.ToArray();
+        try
+        {
+            writer.Write(Version);
+            writer.Write(kind);
+            WriteValue(writer, target);
+            foreach (var field in fields)
+                WriteValue(writer, field);
+            return stream.ToArray();
+        }
+        finally { Array.Clear(stream.GetBuffer(), 0, (int)stream.Length); }
     }
 
     private static void WriteValue(BinaryWriter writer, object? value)

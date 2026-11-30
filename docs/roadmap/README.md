@@ -26,7 +26,7 @@
 
 ## Catalog and Security UNKNOWN recovery
 
-A increment under review. The [Product Update pilot](https://github.com/chung6a8m/MyDmsVn-Vps/pull/57) adds the schema14 journal. The next stacked change covers all twelve Catalog mutations. Typed Security recovery and operator-certified negative outcomes are subsequent increments. See the [recovery runbook](../runbooks/master-write-recovery.md). B: NOT REQUESTED.
+A increment under review. The [Product Update pilot](https://github.com/chung6a8m/MyDmsVn-Vps/pull/57) adds the schema14 journal. [Catalog coverage](https://github.com/chung6a8m/MyDmsVn-Vps/pull/58) adds all twelve Catalog mutations. The next change covers typed Security writes with schema15. Operator-certified negative outcomes are a subsequent increment. See the [recovery runbook](../runbooks/master-write-recovery.md). B: NOT REQUESTED.
 
 ## Historical VPS-00..09 checkpoints
 

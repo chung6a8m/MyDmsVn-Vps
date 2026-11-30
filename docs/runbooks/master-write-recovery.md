@@ -21,9 +21,30 @@ For each family the operation kinds are `Catalog.<family>.Create`, `Catalog.<fam
 
 Catalog commands have no optimistic concurrency token. Updates retain the existing authorization and behavior when an object changes later. Status recovers the original affected ID, and Desktop loads current data from Catalog. Editor data and request bodies are excluded from the journal.
 
-Use the native Host with Desktop API and WEB5 enabled and an explicitly prepared schema14 database. Use the shipped FluentMigrator CLI with `migrate schema14`, following the existing verified TLS, backup, principal and writer-drain procedure. Apply the Desktop endpoint grants with the maintained grant script. A fresh schema14 database also needs the usual Web runtime provisioning and superuser binding. The native Desktop API Host also admits schema13 for legacy traffic. Use the same package generation across all Host instances for the origin.
+Use the native Host with Desktop API and WEB5 enabled and an explicitly prepared schema15 database for Catalog and Security. Schema14 offers Catalog capability only. Use the shipped FluentMigrator CLI with `migrate schema15`, following the existing verified TLS, backup, principal and writer-drain procedure. Apply the Desktop endpoint grants with the maintained grant script. A fresh schema15 database also needs the usual Web runtime provisioning and superuser binding. The native Desktop API Host also admits schema13 for legacy traffic. Use the same package generation across all Host instances for the origin.
 
-For coordinated Desktop operation, set `MYDMSVN_DESKTOP_OPERATION_MODE=master-write-v1`. Each protected write checks capability before creating a pending slot or sending the write. Existing Desktop modes preserve the legacy routes and recovery rules. Security writes in this increment use historical readback.
+For coordinated Desktop operation, set `MYDMSVN_DESKTOP_OPERATION_MODE=master-write-v1`. Each protected write checks capability before creating a pending slot or sending the write. Existing Desktop modes preserve the legacy routes and recovery rules.
+
+## Security coverage
+
+The existing Security administration SQL transaction performs the business write, revision checks and changed-row audit in `SecurityAuditEvents`. The outer unit of work adds the journal before committing. The original HTTP result contains assignment revision, optional related revision and changed status. The journal additionally retains the affected ID. Apply Import retains the target revision, added count and changed status.
+
+| Kind | POST route | Target and concurrency | Permission and intent |
+| --- | --- | --- | --- |
+| `Security.User.Create` | `/api/v1/security/mutations` | New user; no request target or revision | Users.Manage; name, display name, optional email/active status, password |
+| `Security.User.Update` | same | User ID and expected revision | Users.Manage; name, display name, optional email |
+| `Security.User.SetActive` | same | User ID and expected revision | Users.Manage; active flag |
+| `Security.User.SetPassword` | same | User ID and expected revision | Users.Manage; password |
+| `Security.User.SetMembership` | same | User ID, related role ID, both expected revisions | Users.Manage; membership flag and existing role/business checks |
+| `Security.User.SetPermission` | same | User ID and expected revision | Users.Manage; canonical permission and Allow/Deny/Inherit |
+| `Security.Role.Create` | same | New role; no request target or revision | Roles.Manage; name and optional active status |
+| `Security.Role.Update` | same | Role ID and expected revision | Roles.Manage; name |
+| `Security.Role.SetActive` | same | Role ID and expected revision | Roles.Manage; active flag |
+| `Security.Role.SetPermission` | same | Role ID and expected revision | Roles.Manage; canonical permission and assignment flag |
+| `Security.User.Import` | `/api/v1/security/import/apply` | User ID, expected target revision and catalog digest | Users.Manage; exact import field text is part of the intent |
+| `Security.Role.Import` | `/api/v1/security/import/apply` | Role ID, expected target revision and catalog digest | Roles.Manage; exact import field text is part of the intent |
+
+Permissions above have the `Security.` prefix. Import Preview has no mutation or journal. The Desktop proof for Security is an independent 256-bit random value. The Host verifies typed identity and separately uses HMAC-SHA256 with the protected Host key, version, deployment and UUID to bind all typed fields, including password. Set `MYDMSVN_MASTER_WRITE_HMAC_KEY` to a canonical base64-encoded random 32-byte key through the Host's protected configuration. Use the same value across restarts and all Host instances serving the deployment. Store its backup separately from the SQL database. Without the key, Host advertises Catalog capability only. The Desktop, status payload and logs receive no digest or key. The journal excludes passwords, personal detail values and import bodies. Duplicate responses do not disclose whether a supplied secret matched. A new record using legacy Security readback also uses a random proof.
 
 ## Checking an UNKNOWN result
 
@@ -33,7 +54,7 @@ Keep the pending record if the result is missing, mismatched, unauthorized, expi
 
 ## HTTP and database contract
 
-Authenticate as usual. For the existing WEB5 context and resolution GETs, send `X-MyDmsVn-Master-Write: master-write-v1` to select this contract. The context returns the deployment epoch, actor and exact supported operation kinds. The mutation uses the same protocol header, UUIDv4 `Idempotency-Key`, deployment epoch and lowercase intent fingerprint. The Host derives the actor, command kind and target independently and recomputes the typed fingerprint. The fields are encoded as length-prefixed strict UTF-8 or tagged little-endian primitives, including explicit null. Input JSON field ordering and escaping are irrelevant once bound. Spelling and whitespace in text values remain significant.
+Authenticate as usual. For the existing WEB5 context and resolution GETs, send `X-MyDmsVn-Master-Write: master-write-v1` to select this contract. The context returns the deployment epoch, actor and exact supported operation kinds. The mutation uses the same protocol header, UUIDv4 `Idempotency-Key`, deployment epoch and a lowercase 64-character proof. The Host derives actor, command kind and target independently. It recomputes the Catalog fingerprint and binds Security intent through the separate server HMAC. The fields are encoded as length-prefixed strict UTF-8 or tagged little-endian primitives, including explicit null. Input JSON field ordering and escaping are irrelevant once bound. Spelling and whitespace in text values remain significant.
 
 Status uses the WEB5 epoch/fingerprint headers and returns its own contract version, actor, operation ID, epoch, kind, method, route scope, request target, fingerprint, state and result ID. Original WEB5 responses are still available without the selector. SQL serializes any use of the UUID with an exclusive transaction-owned lock and a database primary key. The mutation and the journal insert commit together. A duplicate or a collision cannot run the update again. Expired results keep their UUID reservation.
 

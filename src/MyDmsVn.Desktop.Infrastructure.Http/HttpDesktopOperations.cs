@@ -152,7 +152,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     return HttpDesktopTransport.SessionChanged<T>();
                 var actor = _session.CurrentUser?.UserId ?? 0;
                 if (actor <= 0) return HttpDesktopTransport.SessionChanged<T>();
-                var fingerprint = RequestFingerprint(method, route, body);
+                var fingerprint = kind.StartsWith("Security.", StringComparison.Ordinal) ? RandomProof() : RequestFingerprint(method, route, body);
                 var record = NewRecord(actor, "readback", kind, method, route, target, null, fingerprint);
                 if (!Persist(record)) return Fail<T>("Operation.PersistenceUnavailable",
                     "The pending intent could not be preserved; the write was not dispatched.");
