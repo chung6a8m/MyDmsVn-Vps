@@ -19,10 +19,10 @@ public sealed class SalesDraftRecovery : IDisposable
 
     public bool HasDraft { get { lock (_sync) return _saved.HasValue; } }
 
-    internal void Preserve(CurrentUserDto owner, SalesReceiptDto draft)
+    internal void Preserve(CurrentUserDto owner, long ownerVersion, SalesReceiptDto draft)
     {
         lock (_sync)
-            if (!_disposed && _session.State == DesktopSessionState.Expired)
+            if (!_disposed && _session.State == DesktopSessionState.Expired && _session.Version == ownerVersion + 1)
                 _saved = (owner, draft);
     }
 

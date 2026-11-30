@@ -442,7 +442,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
                 CustomerDisplayName, CustomerIsActive, WarehouseDisplayName, WarehouseIsActive,
                 EmployeeDisplayName, EmployeeIsActive);
             return recovery.SaveDraftAsync(draft.SaleId, draft.Version, request,
-                () => store.Preserve(owner, draft), token);
+                () => store.Preserve(owner, _sessionVersion, draft), token);
         }
         return SaleId == 0
             ? _api.CreateDraftAsync(request, token)
@@ -596,8 +596,11 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         {
             lock (_sync)
             {
-                if (!SessionCurrent || _operation != operation.Id || _document != operation.Document) return;
-                _busy = 0; _active = null; Notify();
+                if (!ReferenceEquals(_active, operation.Cancellation)) return;
+                // The session may have expired before its notification arrives.
+                // Detach before disposing so that notification cannot cancel a disposed source.
+                _active = null; _busy = 0;
+                if (SessionCurrent && _operation == operation.Id && _document == operation.Document) Notify();
             }
         }, CancellationToken.None).ConfigureAwait(false);
         operation.Cancellation.Dispose();

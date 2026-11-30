@@ -1,6 +1,6 @@
 # On-demand laptop product trial — B
 
-**Authority:** [OWN-VPS-06](../decisions/OWN-VPS-06.md). Use the published native Windows package and the commands below for a requested B session. The [roadmap](../roadmap/README.md) owns live implementation status; the implementation [PR #53](https://github.com/chung6a8m/MyDmsVn-Vps/pull/53) records actual A validation and package artifacts.
+**Authority:** [OWN-VPS-06](../decisions/OWN-VPS-06.md). Use the published native Windows package and the commands below for a requested B session. The [roadmap](../roadmap/README.md) owns live implementation status; the implementation [PR #53](https://github.com/chung6a8m/MyDmsVn-Vps/pull/53) and follow-up [PRs #55](https://github.com/chung6a8m/MyDmsVn-Vps/pull/55), [#56](https://github.com/chung6a8m/MyDmsVn-Vps/pull/56) and [#54](https://github.com/chung6a8m/MyDmsVn-Vps/pull/54) record scoped A validation and package artifacts.
 
 ## When to use B
 
@@ -61,3 +61,9 @@ Record one concise session result: package/source/manifest identity, Windows and
 A later package does not inherit this result, and publishing it does not automatically schedule another B session. Actual Windows audit tests, PowerShell safety tests and source-free binary smoke are A evidence. Linux SQL2022 tests do not establish Windows/SQL2017 operation. A requested scenario that was not run remains NOT RUN.
 
 On failure, retain the selected database, state and relevant logs and return a concrete defect or investigation to A. For manual customer handoff and customer-originated feedback, use the [handoff guide](product-handoff.md).
+
+## Recover a Sales draft after signing in
+
+If a session refresh fails before a Sales Save is sent, keep Desktop running and sign in again as the same application user. This also covers a refresh that another request starts while Sales is checking the operation context or waiting to save. Open Sales after Desktop checks the current permissions. If you still have Sales read and write access, the editor can show **Draft restored** and **Unsaved changes**. Review the draft and click **Save** once when you are ready to submit it. Desktop keeps this draft in memory during reauthentication and a restart discards it.
+
+If Desktop shows **UNKNOWN** or a pending write blocks Save, keep the pending intent and follow the [UNKNOWN write recovery runbook](issue-7-unknown-write-recovery.md). An error or cancellation after a Sales request may have reached the Host leaves its outcome unresolved. Keep the package identity, refresh result and available correlation IDs when reporting the failure. The cause of the original incident remains under investigation. [Issue #45](https://github.com/chung6a8m/MyDmsVn-Vps/issues/45).

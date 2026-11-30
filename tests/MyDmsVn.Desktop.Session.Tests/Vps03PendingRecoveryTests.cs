@@ -228,6 +228,15 @@ namespace MyDmsVn.Desktop.Session.Tests
             var second = new WindowsHttpPendingWriteStore(options);
             Assert.Equal(record.OperationId, second.Load()!.OperationId);
             Assert.Throws<InvalidOperationException>(() => first.Save(PendingStore.Record()));
+            // A matching operation ID and fingerprint do not establish the original actor or deployment.
+            var wrongActor = second.Load()!;
+            wrongActor.ActorUserId++;
+            var wrongEpoch = second.Load()!;
+            wrongEpoch.DeploymentEpoch = Guid.NewGuid().ToString("D");
+            Assert.Throws<InvalidOperationException>(() => second.Clear(wrongActor));
+            Assert.Throws<InvalidOperationException>(() => second.Clear(wrongEpoch));
+            Assert.Equal(record.ActorUserId, second.Load()!.ActorUserId);
+            Assert.Equal(record.DeploymentEpoch, second.Load()!.DeploymentEpoch);
             second.Clear(record);
             Assert.Null(first.Load());
         }

@@ -20,7 +20,7 @@ namespace MyDmsVn.Desktop.Application
 
     public interface ISalesDraftSaveRecovery
     {
-        // Invoked only on a refresh connection failure before the sales mutation is sent.
+        // Invoked on refresh-driven reauthentication while the Sales save is still local.
         Task<ApiResponse<SalesReceiptDto>> SaveDraftAsync(long saleId, string version,
             SaveSalesReceiptRequest request, System.Action preserveDraft, CancellationToken cancellationToken);
     }

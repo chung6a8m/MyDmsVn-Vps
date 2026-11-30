@@ -64,6 +64,13 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             string kind, long? target, HttpMethod method, string route,
             object body, long? expectedVersion, CancellationToken cancellationToken, Action? preserveDraft)
         {
+            // Cover the operation semaphore and the read-only context GET. This
+            // observer can keep the draft in memory while another request reauthenticates.
+            if (preserveDraft != null)
+                expectedVersion ??= _session.Version;
+            using var preflight = preserveDraft != null && expectedVersion is long originalGeneration
+                ? _session.ObserveRefreshExpiry(originalGeneration, preserveDraft)
+                : null;
             cancellationToken.ThrowIfCancellationRequested();
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -72,7 +79,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 if (!_session.TryCapture(expectedVersion, out var generation, out _, out _))
                     return HttpDesktopTransport.SessionChanged<T>();
                 var actor = _session.CurrentUser?.UserId ?? 0;
-                if (actor <= 0)
+                if (actor <= 0 || !_session.IsCurrent(generation))
                     return HttpDesktopTransport.SessionChanged<T>();
 
                 var protocol = _settings.Mode == HttpDesktopOperationMode.Web5 ? "web5" :
@@ -85,7 +92,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     var web5 = protocol == "web5";
                     var context = await _transport.SendAsync<JObject>(HttpMethod.Get,
                         web5 ? "/api/v2/operations/context" : "/api/v1/operations/context",
-                        null, cancellationToken, generation, null, preserveDraft).ConfigureAwait(false);
+                        null, cancellationToken, generation).ConfigureAwait(false);
                     if (!context.IsSuccess) return ApiResponse<T>.Failure(context.Error!);
                     epoch = (string?)context.Data!["deploymentEpoch"];
                     var contract = (string?)context.Data["contractVersion"];
@@ -108,6 +115,10 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 else
                     fingerprint = RequestFingerprint(method, route, body);
 
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_session.IsCurrent(generation))
+                    return HttpDesktopTransport.SessionChanged<T>();
+
                 var record = NewRecord(actor, protocol, kind, method, route, target, epoch, fingerprint);
                 if (!Persist(record)) return Fail<T>("Operation.PersistenceUnavailable",
                     "The pending intent could not be preserved; the write was not dispatched.");
@@ -117,6 +128,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                         ["Idempotency-Key"] = record.OperationId,
                         ["X-MyDmsVn-Deployment-Epoch"] = epoch!,
                     };
+                preflight?.Dispose();
                 return await DispatchAsync<T>(record, method, route, body, generation, headers, cancellationToken, preserveDraft)
                     .ConfigureAwait(false);
             }
@@ -183,8 +195,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "Unknown");
-                throw; // commit could have happened before cancellation
+                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId,
+                    notDispatched ? "NotDispatched" : "Unknown");
+                throw; // Cancellation after dispatch cannot determine the outcome.
             }
 
             if (notDispatched)
