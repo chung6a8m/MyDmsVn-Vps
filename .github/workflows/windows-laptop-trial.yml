@@ -77,8 +77,10 @@ jobs:
         shell: powershell
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Laptop.PowerShellMismatch' }
-          & ./scripts/tests/Test-LaptopTrial.ps1 -Windows
+          $result = & ./scripts/tests/Test-LaptopTrial.ps1 -Windows
           if (-not $?) { throw 'Laptop.LauncherTestsFailed' }
+          $result | Write-Output
+          if (@($result | Where-Object { $_ -cmatch '^LAPTOP_TRIAL_TESTS_PASS: passed=[1-9][0-9]*; windows=True$' }).Count -ne 1) { throw 'Laptop.LauncherTestsNotExecuted' }
       - name: Publish and package all four actual components from exact HEAD
         shell: pwsh
         run: |

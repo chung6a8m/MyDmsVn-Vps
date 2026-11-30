@@ -1,6 +1,9 @@
 # Runtime-only Windows launcher. Database preparation is a separate, explicit operator action.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell does not eagerly load the framework assembly containing DPAPI.
+# Loading an installed runtime assembly does not compile a helper or require an SDK.
+if ($PSVersionTable.PSEdition -eq 'Desktop') { Add-Type -AssemblyName System.Security }
 $script:ManifestName = 'package-manifest.json'
 $script:Entropy = [Text.Encoding]::UTF8.GetBytes('MyDmsVn.LaptopTrial.State.v1')
 
@@ -132,7 +135,8 @@ function New-LaptopTrialProcessStartInfo {
     $quoted = @($Arguments | ForEach-Object { '"' + ([regex]::Replace([regex]::Replace($_, '(\\*)"', '${1}${1}\"'), '(\\+)$', '$1$1')) + '"' })
     $info.Arguments = $quoted -join ' '
     foreach ($key in @($info.EnvironmentVariables.Keys)) {
-        if ($key -imatch '^(MYDMSVN_|ASPNETCORE_|DOTNET_|VPS07B_|VPS04A_|Security__|CORECLR_|COR_|COMPLUS_)') { $info.EnvironmentVariables.Remove($key) }
+        if ($key -imatch '^(MYDMSVN_|ASPNETCORE_|DOTNET_|VPS07B_|VPS04A_|Security__|CORECLR_|COR_|COMPLUS_|Kestrel(?::|__))' -or
+            $key -iin @('URLS', 'HTTP_PORTS', 'HTTPS_PORTS')) { $info.EnvironmentVariables.Remove($key) }
     }
     foreach ($key in $Settings.Keys) { $info.EnvironmentVariables[$key] = [string] $Settings[$key] }
     return $info
@@ -151,10 +155,10 @@ function Assert-LaptopTrialBindingMatch($Expected, $Actual) {
 }
 function Assert-LaptopTrialListenerOwner([object[]] $Connections, [string] $Origin, [int] $HostProcessId) {
     $port = ([Uri] $Origin).Port
-    $listeners = @($Connections | Where-Object { $_.LocalPort -eq $port -and [string] $_.State -eq 'Listen' })
-    if ($listeners.Count -eq 0) { Refuse-LaptopTrial 'HostListenerNotOwned' }
+    $listeners = @($Connections | Where-Object { [string] $_.State -eq 'Listen' -and ($_.LocalPort -eq $port -or [int] $_.OwningProcess -eq $HostProcessId) })
+    if (@($listeners | Where-Object LocalPort -eq $port).Count -eq 0) { Refuse-LaptopTrial 'HostListenerNotOwned' }
     foreach ($listener in $listeners) {
-        if ([int] $listener.OwningProcess -ne $HostProcessId -or $listener.LocalAddress -notin @('127.0.0.1', '::1')) { Refuse-LaptopTrial 'HostListenerNotOwned' }
+        if ([int] $listener.OwningProcess -ne $HostProcessId -or $listener.LocalPort -ne $port -or $listener.LocalAddress -notin @('127.0.0.1', '::1')) { Refuse-LaptopTrial 'HostListenerNotOwned' }
     }
 }
 
@@ -284,7 +288,16 @@ function Start-LaptopTrialProcess($Info, [string] $PackageHash, [string] $LogPre
         if ($Info.Arguments) { $arguments.ArgumentList = $Info.Arguments }
         if ($LogPrefix) { $arguments.RedirectStandardOutput = $LogPrefix + '.stdout.log'; $arguments.RedirectStandardError = $LogPrefix + '.stderr.log' }
         $started = Start-Process @arguments
-        try { $observed = Get-LaptopTrialObservedProcess $started.Id $PackageHash } finally { $started.Dispose() }
+        try {
+            [void] $started.Handle
+            try { $observed = Get-LaptopTrialObservedProcess $started.Id $PackageHash }
+            catch {
+                # This is the original handle returned by our own CreateProcess,
+                # not a later lookup of an unverified PID. Preserve the log files.
+                if ($LogPrefix -and -not $started.HasExited) { $started.Kill(); [void] $started.WaitForExit(5000) }
+                throw
+            }
+        } finally { $started.Dispose() }
         if ($null -eq $observed) { Refuse-LaptopTrial 'ProcessExitedBeforeAdmission' }
         try { return ($observed | Select-Object pid, startTimeUtcTicks, ownerSid, executablePath, commandLine, packageHash) }
         finally { $observed.process.Dispose() }
@@ -308,17 +321,22 @@ function Stop-LaptopTrialOwnedProcesses([object[]] $Processes, [string] $Package
         } finally { $observed.process.Dispose() }
     }
 }
+function Stop-LaptopTrialFailedStart([bool] $CreatedHere, $Identity, [string] $PackageHash) {
+    if ($CreatedHere) {
+        Stop-LaptopTrialOwnedProcesses -Processes @([pscustomobject]@{ kind = 'host'; identity = $Identity }) -PackageHash $PackageHash
+    }
+}
 function Assert-LaptopTrialHealth($State) {
     $hostProcess = Get-LaptopTrialOwnedProcess $State.hostProcess $State.packageHash
     if ($null -eq $hostProcess) { Refuse-LaptopTrial 'HostNotRunning' }
     try {
-        $connections = @(Get-NetTCPConnection -State Listen -LocalPort ([Uri] $State.configuration.origin).Port -ErrorAction SilentlyContinue)
+        $connections = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)
         Assert-LaptopTrialListenerOwner $connections $State.configuration.origin ([int] $hostProcess.pid)
         # Normal Windows TLS chain/name validation remains enabled. No custom callback.
         $response = Invoke-WebRequest -UseBasicParsing -Uri ($State.configuration.origin + '/api/v1/health') -TimeoutSec 5
         $body = $response.Content | ConvertFrom-Json
         if ([int] $response.StatusCode -ne 200 -or $body.data.status -cne 'ok' -or $hostProcess.process.HasExited) { Refuse-LaptopTrial 'HealthNotReady' }
-        $connections = @(Get-NetTCPConnection -State Listen -LocalPort ([Uri] $State.configuration.origin).Port -ErrorAction SilentlyContinue)
+        $connections = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)
         Assert-LaptopTrialListenerOwner $connections $State.configuration.origin ([int] $hostProcess.pid)
     } catch {
         if ($_.Exception.Message -match '^LaptopTrial\.[A-Za-z0-9]+$') { throw }
@@ -371,6 +389,8 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
     Assert-LaptopTrialPrivatePath $state.configuration.certificatePath
     if ((Get-LaptopTrialHash $state.configuration.certificatePath) -cne $state.certificateHash) { Refuse-LaptopTrial 'CertificateChanged' }
     foreach ($path in @((Join-Path $StateRoot 'audit'), (Join-Path $StateRoot 'audit\security.jsonl'), (Join-Path $StateRoot 'logs'))) { Assert-LaptopTrialPrivatePath $path }
+    $createdHere = $false
+    try {
     $existing = Get-LaptopTrialOwnedProcess $state.hostProcess $state.packageHash
     if ($null -ne $existing) { $existing.process.Dispose() } else {
         $settings = @{
@@ -388,6 +408,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
         $info = New-LaptopTrialProcessStartInfo $dotnet @((Join-Path $state.packageRoot 'host\MyDmsVn.Server.AspNetCoreHost.dll')) (Join-Path $state.packageRoot 'host') $settings
         $log = Join-Path $StateRoot ('logs\host-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff') + '-' + [Guid]::NewGuid().ToString('N'))
         $state.hostProcess = Start-LaptopTrialProcess $info $state.packageHash $log
+        $createdHere = $true
         Write-LaptopTrialProtectedJson (Join-Path $StateRoot 'state.bin') $state
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -403,6 +424,18 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
         }
     }
     return [ordered]@{ action = 'Start'; status = 'READY'; sourceSha = $state.sourceSha; origin = $state.configuration.origin; desktopStarted = -not $NoDesktop; sqlVersion = $state.database.version }
+    } catch {
+        $failure = $_
+        try { Stop-LaptopTrialFailedStart $createdHere $state.hostProcess $state.packageHash }
+        catch { Refuse-LaptopTrial 'FailedStartCleanupRefused' }
+        if ($createdHere) {
+            $state.hostProcess = $null
+            # A disk/ACL failure can also prevent this receipt update. The
+            # previous receipt/logs remain, and the stopped PID is never trusted.
+            try { Write-LaptopTrialProtectedJson (Join-Path $StateRoot 'state.bin') $state } catch { }
+        }
+        throw $failure
+    }
 }
 function Stop-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot) {
     $state = Read-LaptopTrialState $PackageRoot $StateRoot

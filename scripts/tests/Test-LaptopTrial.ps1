@@ -117,6 +117,9 @@ try {
     $env:MYDMSVN_WEB_SQL_CONNECTION_STRING = 'must-not-leak'
     $env:MYDMSVN_WEB_JWT_KEYS = 'must-not-leak'
     $env:ASPNETCORE_Kestrel__Certificates__Default__Password = 'must-not-leak'
+    $env:Kestrel__Endpoints__Unexpected__Url = 'https://0.0.0.0:50443'
+    [Environment]::SetEnvironmentVariable('Kestrel:Endpoints:Public:Url', 'https://0.0.0.0:50444', 'Process')
+    $env:URLS = 'https://0.0.0.0:50443'
     try {
         $desktopInfo = New-LaptopTrialProcessStartInfo -Executable (Join-Path $package $required[3]) -Arguments @('--smoke-test') -WorkingDirectory $package -Settings @{
             MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:50443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
@@ -124,9 +127,13 @@ try {
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_SQL_CONNECTION_STRING')) 'Desktop child excludes inherited SQL secret'
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_JWT_KEYS')) 'Desktop child excludes inherited JWT secret'
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('ASPNETCORE_Kestrel__Certificates__Default__Password')) 'Desktop child excludes inherited certificate secret'
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('Kestrel__Endpoints__Unexpected__Url')) 'inherited general Kestrel configuration cannot override loopback binding'
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('Kestrel:Endpoints:Public:Url')) 'colon-separated inherited Kestrel configuration cannot add a public listener'
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('URLS')) 'inherited general URL configuration cannot override loopback binding'
         Check ($desktopInfo.EnvironmentVariables['MYDMSVN_DESKTOP_OPERATION_MODE'] -ceq 'web5') 'Desktop gets explicit operation mode'
     } finally {
-        Remove-Item Env:MYDMSVN_WEB_SQL_CONNECTION_STRING, Env:MYDMSVN_WEB_JWT_KEYS, Env:ASPNETCORE_Kestrel__Certificates__Default__Password -ErrorAction SilentlyContinue
+        Remove-Item Env:MYDMSVN_WEB_SQL_CONNECTION_STRING, Env:MYDMSVN_WEB_JWT_KEYS, Env:ASPNETCORE_Kestrel__Certificates__Default__Password, Env:Kestrel__Endpoints__Unexpected__Url, Env:URLS -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable('Kestrel:Endpoints:Public:Url', $null, 'Process')
     }
 
     $identity = [pscustomobject]@{ pid = 42; startTimeUtcTicks = '638000000000000000'; ownerSid = 'S-1-5-21-test'; executablePath = 'C:\dotnet\dotnet.exe'; commandLine = '"C:\dotnet\dotnet.exe" "C:\package\host.dll"'; packageHash = ('a' * 64) }
@@ -150,6 +157,11 @@ try {
     Refuses { Assert-LaptopTrialListenerOwner -Connections @($listener) -Origin 'https://localhost:50443' -HostProcessId 99 } 'unrelated healthy process cannot satisfy Host readiness'
     $listener.LocalAddress = '0.0.0.0'
     Refuses { Assert-LaptopTrialListenerOwner -Connections @($listener) -Origin 'https://localhost:50443' -HostProcessId 42 } 'wildcard listener cannot satisfy loopback trial'
+    $listener.LocalAddress = '127.0.0.1'
+    foreach ($address in @('0.0.0.0', '127.0.0.1')) {
+        $extra = [pscustomobject]@{ LocalAddress = $address; LocalPort = 50444; OwningProcess = 42; State = 'Listen' }
+        Refuses { Assert-LaptopTrialListenerOwner -Connections @($listener, $extra) -Origin 'https://localhost:50443' -HostProcessId 42 } 'Host cannot expose an additional listener on another port'
+    }
 
     if ($Windows) {
         if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows test mode requires Windows; it is not skipped.' }
@@ -197,6 +209,8 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
                 Refuses { Stop-LaptopTrialOwnedProcesses -Processes @([pscustomobject]@{ kind = 'host'; identity = $wrong }) -PackageHash $hash } ('real child is not terminated for wrong ' + $field)
                 Check (-not $owned.HasExited) 'unmatched live process remains alive'
             }
+            & $module { param($i,$h) Stop-LaptopTrialFailedStart $false $i $h } $child $hash
+            Check (-not $owned.HasExited) 'failed readiness never stops a preexisting Host'
 
             $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $socket.Start(); $port = ([Net.IPEndPoint] $socket.LocalEndpoint).Port; $socket.Stop()
@@ -221,6 +235,20 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
             $retained.configuration.origin = 'https://localhost:50443'
             Write-LaptopTrialProtectedJson -Path (Join-Path $state 'state.bin') -Value $retained
             Refuses { Stop-LaptopTrial -PackageRoot $package -StateRoot $state } 'changed saved origin cannot acquire a different reservation'
+
+            $failedLog = Join-Path $state 'failed-start'
+            $failedInfo = New-LaptopTrialProcessStartInfo -Executable $executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "[Console]::WriteLine('failed-start-log'); Start-Sleep -Seconds 90") -WorkingDirectory $state -Settings @{}
+            $failedIdentity = & $module { param($i,$h,$l) Start-LaptopTrialProcess $i $h $l } $failedInfo $hash $failedLog
+            $failedProcess = [Diagnostics.Process]::GetProcessById([int] $failedIdentity.pid)
+            [void] $failedProcess.Handle
+            try {
+                & $module { param($i,$h) Stop-LaptopTrialFailedStart $true $i $h } $failedIdentity $hash
+                Check ($failedProcess.WaitForExit(1000)) 'failed start stops only its freshly created verified Host'
+                Check (Test-Path -LiteralPath ($failedLog + '.stdout.log')) 'failed-start cleanup retains diagnostic logs'
+            } finally {
+                if (-not $failedProcess.HasExited) { $failedProcess.Kill(); [void] $failedProcess.WaitForExit(5000) }
+                $failedProcess.Dispose()
+            }
         } finally {
             if (-not $owned.HasExited) { $owned.Kill(); [void] $owned.WaitForExit(5000) }
             $owned.Dispose()
