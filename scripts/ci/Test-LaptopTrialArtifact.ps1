@@ -23,6 +23,24 @@ if ($admitted.SourceSha -cne $ExpectedSourceSha) { throw 'LaptopArtifact.SourceM
 $checks = [Collections.Generic.List[string]]::new()
 $checks.Add('Exact source and complete extracted inventory')
 
+# Shared net48 projects must be rebuilt for each component's architecture.
+# A clean Git checkout alone does not isolate MSBuild's shared obj/bin caches.
+$architectureCounts = [ordered]@{}
+foreach ($component in @('desktop', 'security-admin')) {
+    $expectedArchitecture = if ($component -eq 'desktop') { 'X86' } else { 'MSIL' }
+    $managedFiles = @(Get-ChildItem -LiteralPath (Join-Path $package $component) -Filter 'MyDmsVn.*' -File | Where-Object Extension -in @('.exe', '.dll'))
+    if ($managedFiles.Count -lt 3) { throw 'LaptopArtifact.ManagedComponentsMissing' }
+    foreach ($file in $managedFiles) {
+        $architecture = [Reflection.AssemblyName]::GetAssemblyName($file.FullName).ProcessorArchitecture.ToString()
+        if ($architecture -cne $expectedArchitecture) {
+            Write-Output ('LAPTOP_PE_MISMATCH: component=' + $component + '; file=' + $file.Name + '; expected=' + $expectedArchitecture + '; actual=' + $architecture)
+            throw 'LaptopArtifact.ManagedArchitectureMismatch'
+        }
+    }
+    $architectureCounts[$component] = $managedFiles.Count
+}
+$checks.Add('Actual managed PE headers: Desktop X86, security admin and dependencies MSIL')
+
 function Run-Product([string] $Executable, [string[]] $Arguments, [hashtable] $Settings, [int] $TimeoutSeconds = 60) {
     $info = New-LaptopTrialProcessStartInfo -Executable $Executable -Arguments $Arguments -WorkingDirectory $scratch -Settings $Settings
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -117,6 +135,7 @@ $checks.Add('Changed binary refused; deliverable inventory remains unchanged')
 $report = [ordered]@{
     status = 'PASS'; sourceSha = $admitted.SourceSha; manifestSha256 = $admitted.ManifestHash
     files = $admitted.FileCount; powershell = $PSVersionTable.PSVersion.ToString(); windows = [Environment]::OSVersion.VersionString
+    architectureCheckedFiles = $architectureCounts
     runtimeInventory = @($runtimeInventory.Out.Trim() -split '\r?\n'); checks = $checks.ToArray()
     limitations = @('SQL-free component smoke; not a Windows/SQL2017 lifecycle or business test.', 'Unattended GUI smoke; not attended Windows behavior.', 'B is NOT REQUESTED.')
 }

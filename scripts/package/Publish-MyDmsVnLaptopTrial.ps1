@@ -26,6 +26,10 @@ function Publish-Component([string] $Project, [string] $WorkingDirectory, [strin
     try {
         & dotnet restore $Project @Properties --locked-mode -v minimal
         if ($LASTEXITCODE -ne 0) { throw 'LaptopTrial.ComponentRestoreFailed' }
+        # PlatformTarget changes do not invalidate every shared net48 compiler
+        # cache. Clean this component's graph before publishing its actual bits.
+        & dotnet clean $Project @Properties -c Release -f $Framework -v minimal
+        if ($LASTEXITCODE -ne 0) { throw 'LaptopTrial.ComponentCleanFailed' }
         & dotnet publish $Project @Properties -c Release -f $Framework --no-restore -warnaserror -o $Destination
         if ($LASTEXITCODE -ne 0) { throw 'LaptopTrial.ComponentPublishFailed' }
     } finally { Pop-Location }
