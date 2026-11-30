@@ -66,13 +66,18 @@ $checks.Add('NETCore and ASP.NET Core 10 runtimes, zero installed SDKs')
 
 $routesResult = Run-Product $dotnet @((Join-Path $package 'host\MyDmsVn.Server.AspNetCoreHost.dll'), '--list-routes') $runtimeEnvironment
 if ($routesResult.ExitCode -ne 0) { throw 'LaptopArtifact.HostInventoryFailed' }
-$routes = @($routesResult.Out | ConvertFrom-Json)
+# Windows PowerShell 5.1 emits the JSON array as one pipeline object. Assign it
+# directly so @(...pipeline...) does not add an extra array dimension.
+$routes = ConvertFrom-Json -InputObject $routesResult.Out
+if ($routes -isnot [Array]) { throw 'LaptopArtifact.RouteInventoryNotArray' }
 $expected = (Get-Content -LiteralPath (Join-Path $repo 'docs\contracts\vps-10-route-migration.json') -Raw | ConvertFrom-Json).routes
 $actualIds = @($routes | ForEach-Object { $_.httpMethod + ' ' + $_.path } | Sort-Object -Unique)
 $expectedIds = @($expected | ForEach-Object { $_.httpMethod + ' ' + $_.path } | Sort-Object -Unique)
+$routeDifferences = @(Compare-Object -ReferenceObject $expectedIds -DifferenceObject $actualIds -CaseSensitive)
+Write-Output ('LAPTOP_ROUTE_COUNTS: total=' + $routes.Count + '; actual_unique=' + $actualIds.Count + '; expected_unique=' + $expectedIds.Count + '; differences=' + $routeDifferences.Count)
 if ($routes.Count -ne 57 -or $actualIds.Count -ne 57 -or $expectedIds.Count -ne 57 -or
     @($routes | Where-Object activeOwner -cne 'native').Count -ne 0 -or
-    @(Compare-Object -ReferenceObject $expectedIds -DifferenceObject $actualIds -CaseSensitive).Count -ne 0) { throw 'LaptopArtifact.RouteDrift' }
+    $routeDifferences.Count -ne 0) { throw 'LaptopArtifact.RouteDrift' }
 $checks.Add('Actual native Host: all 57 frozen routes, runtime-only')
 
 $migrator = Run-Product $dotnet @((Join-Path $package 'migrator\MyDmsVn.Server.FluentMigrator.Cli.dll'), 'migrate', 'schema13') $runtimeEnvironment

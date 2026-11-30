@@ -20,6 +20,11 @@ function Refuses([scriptblock] $Action, [string] $Name) {
     }
     Check $refused $Name
 }
+function Read-ActiveLog([string] $Path) {
+    $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $reader = [IO.StreamReader]::new($stream)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
 function Write-FixtureManifest([string] $Root) {
     $entries = @(Get-ChildItem -LiteralPath $Root -File -Recurse | Where-Object Name -ne 'package-manifest.json' | ForEach-Object {
         [ordered]@{
@@ -225,8 +230,8 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
             Check (-not $owned.HasExited) 'real child outlives the separate Windows launcher'
             [IO.File]::WriteAllText($launcherExitedSignal, 'launcher exited')
             $deadline = [DateTime]::UtcNow.AddSeconds(10)
-            while ([DateTime]::UtcNow -lt $deadline -and -not ([IO.File]::ReadAllText($logPrefix + '.stdout.log')).Contains('after-launcher-exit')) { Start-Sleep -Milliseconds 100 }
-            Check ([IO.File]::ReadAllText($logPrefix + '.stdout.log').Contains('after-launcher-exit')) 'redirected log stays usable after the launcher exits'
+            while ([DateTime]::UtcNow -lt $deadline -and -not (Read-ActiveLog ($logPrefix + '.stdout.log')).Contains('after-launcher-exit')) { Start-Sleep -Milliseconds 100 }
+            Check ((Read-ActiveLog ($logPrefix + '.stdout.log')).Contains('after-launcher-exit')) 'redirected log stays usable after the launcher exits'
             foreach ($field in @('startTimeUtcTicks', 'commandLine')) {
                 $wrong = $child | ConvertTo-Json | ConvertFrom-Json; $wrong.$field = 'wrong'
                 Refuses { Stop-LaptopTrialOwnedProcesses -Processes @([pscustomobject]@{ kind = 'host'; identity = $wrong }) -PackageHash $hash } ('real child is not terminated for wrong ' + $field)
