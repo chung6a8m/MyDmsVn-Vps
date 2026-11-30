@@ -6,7 +6,7 @@
 
 For a published product, identify its actual binary assets, version/source, supported runtime/schema assumptions, configuration names and entry points. Include the migration/helpers needed by the documented procedure, installation/upgrade/recovery guidance, and known limitations. Document only files and commands actually delivered by that package.
 
-The native-Windows protected-audit implementation and complete source-free B package are follow-up A work. The [laptop trial contract](laptop-product-trial.md) states those gaps. This page does not claim a new binary package or SQL Server 2017 execution.
+For the native Windows product package, use the [laptop trial runbook](laptop-product-trial.md) and [database preparation](prepare-trial-database.md). The package contains Desktop, Host, migration/security tools and instructions. Its manifest identifies one source and exact payload; keep the scoped CI report and any requested B result with it. Windows A audit/component checks do not establish SQL Server 2017 or customer execution.
 
 B observations, if any, identify the package, engine and scenarios actually tested. If B has not been requested, say so; do not make it an automatic publication prerequisite. A/CI evidence and B observations describe their own scope, not a customer's future installation.
 

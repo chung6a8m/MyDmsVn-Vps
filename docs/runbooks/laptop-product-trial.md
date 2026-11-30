@@ -1,35 +1,53 @@
 # On-demand laptop product trial — B
 
-**Authority:** [OWN-VPS-06](../decisions/OWN-VPS-06.md). **This page defines the B contract; it is not an executable runbook for a capability already completed.** Current implementation/follow-up is tracked only in the [roadmap](../roadmap/README.md).
+**Authority:** [OWN-VPS-06](../decisions/OWN-VPS-06.md). Use the published native Windows package and the commands below for a requested B session. The [roadmap](../roadmap/README.md) owns live implementation status; the implementation [PR #53](https://github.com/chung6a8m/MyDmsVn-Vps/pull/53) records actual A validation and package artifacts.
 
 ## When to use B
 
-Run B when the Owner requests a trial of an identified released package and a concrete set of scenarios. An ordinary PR, merge, CI run or publication does not create a B request. With no request, B is **NOT REQUESTED**, which does not block A.
+Run B when the Owner requests an identified package and concrete scenarios. A PR, merge, CI run or publication does not create a B request. Without that request, B is **NOT REQUESTED**, which does not block A.
 
-The intended environment is the existing Windows laptop and its real **SQL Server 2017 Developer** instance. Use a designated non-production trial database; existing data needed for repeat trials should survive ordinary stop/start. Database initialization, migration and cleanup must identify their owned database explicitly. No default destructive reset or silent use of a customer database.
+The intended environment is the existing Windows laptop and real **SQL Server 2017 Developer**, using a designated non-production database. Start, Stop and Resume retain that database, audit, signing identity and Desktop pending operations. Customer databases and the shared SQL service are not managed by the launcher.
 
-B consumes the binary assets from A with declared runtime prerequisites. It must not require source checkout, an SDK to rebuild helpers, Docker, WSL, Nginx or systemd as its default laptop path. Transport/authentication requirements of the application still apply; this is not authorization to disable certificate validation or product checks.
+The package contains Desktop `net48/x86`, native Host `net10.0`, the FluentMigrator CLI, the existing security administration executable, principal SQL scripts and instructions. B requires declared runtimes, Windows PowerShell and a prepared database/certificate; it does not build from source or require an SDK, Docker, WSL, Nginx or systemd. The [Docker/WSL simulation](local-fullstack-simulation.md) remains optional A tooling.
 
-## Current gaps — follow-up implementation in A
+## Select and prepare once
 
-1. `HostServiceCollectionExtensions` and `PortableProtectedSecurityAuditSink` currently reject protected audit on non-Linux systems. A Windows implementation must preserve the required audit and WEB6 behavior before full native-Windows B can be claimed. Turning off WEB6/audit is not an equivalent trial.
-2. The [existing simulation](local-fullstack-simulation.md) uses SQL2022 in Docker and Host/Nginx/systemd in WSL. Even the prebuilt pair path builds SQL tooling and depends on its owning checkout. It remains optional A tooling, not the B implementation described here.
-3. A complete package must include the compatible Desktop, Host, migrator/helpers actually needed, configuration examples and instructions, with declared runtime and schema support. The exact packaging command/entry point is follow-up work; this document invents no runnable command.
-4. Existing SQL2022 CI results and historical schema-13 observations are not SQL Server 2017 execution evidence. Record that engine/version when a requested B run actually uses it.
+1. Download the `mydmsvn-laptop-product-<source SHA>` artifact from the selected successful [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml). Extract the inner `mydmsvn-laptop-<source SHA>.zip` into a new local directory. Keep the source SHA, manifest and scoped CI report with the chosen product.
+2. Install .NET Framework 4.8 and both x64 .NET 10 shared runtimes: `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App`. Use 64-bit Windows PowerShell 5.1 or supported PowerShell on Windows. The runtime launcher checks these prerequisites without calling an SDK.
+3. Follow [database and private configuration preparation](prepare-trial-database.md). It covers a fresh named database or supported existing schema, distinct migration/runtime principals, the actual packaged migration and bootstrap commands, verified SQL TLS, a trusted localhost PFX and private configuration ACLs. Initialize requires a prepared schema13 database; it does not migrate or provision one.
+4. Select a new absolute local state directory outside the package, for example `C:\private\trial-state`. Each trial database/profile uses its own HTTPS authority/port. Initialization persists an origin/database reservation because Desktop pending-operation storage is scoped to the Windows user and HTTPS authority.
 
-These gaps can be implemented and tested as A work. They do not require a B session after each implementation change. A requested scenario that depends on an unimplemented gap is recorded accurately for that scope.
+The manifest detects changed, missing, extra and unsafe payload paths, and saved state pins its exact hash. Obtain the initial package from the selected trusted CI artifact; a hash manifest alone is not a publisher signature. Leave the package unchanged and keep secrets in private files outside it.
 
-## Contract for a future requested trial
+## Runtime commands
 
-| Step | Expected behavior |
+From the extracted package directory:
+
+```powershell
+.\Invoke-MyDmsVnLaptopTrial.ps1 -Action Initialize -ConfigurationPath C:\private\trial.json -StateRoot C:\private\trial-state
+.\Invoke-MyDmsVnLaptopTrial.ps1 -Action Start -StateRoot C:\private\trial-state
+.\Invoke-MyDmsVnLaptopTrial.ps1 -Action Verify -StateRoot C:\private\trial-state
+.\Invoke-MyDmsVnLaptopTrial.ps1 -Action Stop -StateRoot C:\private\trial-state
+.\Invoke-MyDmsVnLaptopTrial.ps1 -Action Resume -StateRoot C:\private\trial-state
+```
+
+| Action | Behavior |
 | --- | --- |
-| Select product | Identify the published package/version and requested scenarios. Use the same package throughout the trial. |
-| Configure | Read the user-designated SQL instance/database and package settings. Keep secrets outside source and logs. |
-| Prepare | Use the packaged migration/configuration tools for the selected fresh or supported existing trial database; preserve data outside the owned scope. |
-| Run | Start the packaged native Host and Desktop on Windows. Ordinary stop/start retains the chosen trial data. |
-| Verify | Execute the requested workflows and related automated checks against the real database; observe the actual result. |
-| Report | Record package identity, Windows/SQL engine, scenarios, PASS/FAIL/NOT RUN and useful sanitized logs or correlation IDs. |
+| Initialize | Validate package, runtimes, private configuration, trusted PFX and actual SQL identity; create new private ACL/DPAPI state and reserve the origin/database binding. Refuse existing state. |
+| Start / Resume | Revalidate the saved package/configuration/database; run the Host's schema, restricted-principal, superuser and protected-audit admission before listening. Require verified HTTPS health on a loopback port owned by that Host, then launch Desktop. |
+| Verify | Check package, process ownership, database identity and HTTPS/audit readiness. Return the actual SQL version and bounded result; it does not exercise business workflows. |
+| Stop | Ask the owned Desktop to close, then stop the owned Host. Retain database, configuration, audit and pending operations. Refuse a process identity mismatch. |
 
-The report is one record of this requested session. It need not reproduce all CI output, old deployment receipts or a signed operational packet. A later package does not inherit the result, and publishing it does not automatically schedule another B session.
+`Start`/`Resume -NoDesktop` runs only the Host for a selected automated check. `Verify -DesktopSmoke` additionally opens and closes the login form; it is not an attended GUI, login or business test. Commands for the same state are serialized. If Desktop has an open confirmation/dialog, close it normally and retry Stop.
 
-If a failure occurs, preserve the data/logs needed for the selected investigation and return a concrete defect or investigation request to A. Recovery, pending operations, permissions and transaction correctness remain product responsibilities. For handoff and customer-originated feedback, use the [product handoff guide](product-handoff.md).
+There is no automatic migration, seed, credential reset, cleanup or database deletion in these actions. Resume keeps the same package, database identity/epoch, origin and signing identity. Replacing a package or switching a database in place is refused; an upgrade/recovery exercise requires its own explicit preparation and requested scenarios.
+
+## Requested scenarios and useful results
+
+After Start, sign in with the prepared application account and run the requested workflows. Retain existing transaction, permissions, idempotency and pending-operation recovery behavior. Stopping a Host during an HTTP operation can leave an UNKNOWN outcome; keep the normal pending state and resolve it through the application rather than deleting it or the origin reservation.
+
+Record one concise session result: package/source/manifest identity, Windows and SQL engine/version, requested scenarios, PASS/FAIL/NOT RUN and useful sanitized logs or correlation IDs. Logs are under the private state's `logs` directory; protected audit is `audit\security.jsonl`. Do not include connection strings, passwords or signing keys in a report.
+
+A later package does not inherit this result, and publishing it does not automatically schedule another B session. Actual Windows audit tests, PowerShell safety tests and source-free binary smoke are A evidence. Linux SQL2022 tests do not establish Windows/SQL2017 operation. A requested scenario that was not run remains NOT RUN.
+
+On failure, retain the selected database, state and relevant logs and return a concrete defect or investigation to A. For manual customer handoff and customer-originated feedback, use the [handoff guide](product-handoff.md).

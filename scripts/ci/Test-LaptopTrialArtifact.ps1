@@ -1,0 +1,113 @@
+# A-only verification of the real extracted product. No SQL or attended B claim.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $PackageRoot,
+    [Parameter(Mandatory)] [string] $ExpectedSourceSha,
+    [Parameter(Mandatory)] [string] $ScratchRoot,
+    [Parameter(Mandatory)] [string] $OutputReport
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitProcess) { throw 'LaptopArtifact.WindowsX64Required' }
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'LaptopArtifact.WindowsPowerShell51Required' }
+$package = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
+$scratch = [IO.Path]::GetFullPath($ScratchRoot).TrimEnd('\')
+$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if ($package.StartsWith($repo.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or $package -ieq $repo -or
+    (Test-Path -LiteralPath $scratch) -or $scratch.StartsWith($package + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'LaptopArtifact.IsolatedPathsRequired' }
+[IO.Directory]::CreateDirectory($scratch) | Out-Null
+Import-Module (Join-Path $package 'LaptopTrial.Runtime.psm1') -Force
+$admitted = Test-LaptopTrialPackage -PackageRoot $package
+if ($admitted.SourceSha -cne $ExpectedSourceSha) { throw 'LaptopArtifact.SourceMismatch' }
+$checks = [Collections.Generic.List[string]]::new()
+$checks.Add('Exact source and complete extracted inventory')
+
+function Run-Product([string] $Executable, [string[]] $Arguments, [hashtable] $Settings, [int] $TimeoutSeconds = 60) {
+    $info = New-LaptopTrialProcessStartInfo -Executable $Executable -Arguments $Arguments -WorkingDirectory $scratch -Settings $Settings
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync(); $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            $process.Kill(); $process.WaitForExit()
+            throw 'LaptopArtifact.ProcessTimedOut'
+        }
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Out = $stdout.GetAwaiter().GetResult(); Error = $stderr.GetAwaiter().GetResult() }
+    } finally { $process.Dispose() }
+}
+
+# Copy only the native host and 10.0 shared frameworks. The child has no SDK,
+# current directory or DOTNET_ROOT pointing at the checkout/build installation.
+$installedDotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+$installedRoot = Split-Path -Parent $installedDotnet
+$runtime = Join-Path $scratch 'runtime-only'
+[IO.Directory]::CreateDirectory($runtime) | Out-Null
+Copy-Item -LiteralPath $installedDotnet -Destination (Join-Path $runtime 'dotnet.exe')
+$fxr = @(Get-ChildItem -LiteralPath (Join-Path $installedRoot 'host\fxr') -Directory | Where-Object Name -match '^10\.0\.[0-9]+$' | Sort-Object { [version] $_.Name } -Descending)
+if ($fxr.Count -eq 0) { throw 'LaptopArtifact.RuntimeMissing' }
+[IO.Directory]::CreateDirectory((Join-Path $runtime 'host\fxr')) | Out-Null
+Copy-Item -LiteralPath $fxr[0].FullName -Destination (Join-Path $runtime 'host\fxr') -Recurse
+foreach ($framework in @('Microsoft.NETCore.App', 'Microsoft.AspNetCore.App')) {
+    $versions = @(Get-ChildItem -LiteralPath (Join-Path $installedRoot ('shared\' + $framework)) -Directory | Where-Object Name -match '^10\.0\.[0-9]+$' | Sort-Object { [version] $_.Name } -Descending)
+    if ($versions.Count -eq 0) { throw 'LaptopArtifact.RuntimeMissing' }
+    $destination = Join-Path $runtime ('shared\' + $framework)
+    [IO.Directory]::CreateDirectory($destination) | Out-Null
+    Copy-Item -LiteralPath $versions[0].FullName -Destination $destination -Recurse
+}
+$dotnet = Join-Path $runtime 'dotnet.exe'
+$runtimeEnvironment = @{ DOTNET_ROOT = $runtime; DOTNET_MULTILEVEL_LOOKUP = '0'; DOTNET_NOLOGO = '1' }
+$sdkInventory = Run-Product $dotnet @('--list-sdks') $runtimeEnvironment
+if ($sdkInventory.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($sdkInventory.Out) -or (Test-Path -LiteralPath (Join-Path $runtime 'sdk'))) { throw 'LaptopArtifact.SdkLeakedIntoRuntime' }
+$runtimeInventory = Run-Product $dotnet @('--list-runtimes') $runtimeEnvironment
+if ($runtimeInventory.ExitCode -ne 0) { throw 'LaptopArtifact.RuntimeInventoryFailed' }
+Assert-LaptopTrialRuntimeInventory -Lines ($runtimeInventory.Out -split '\r?\n')
+$checks.Add('NETCore and ASP.NET Core 10 runtimes, zero installed SDKs')
+
+$routesResult = Run-Product $dotnet @((Join-Path $package 'host\MyDmsVn.Server.AspNetCoreHost.dll'), '--list-routes') $runtimeEnvironment
+if ($routesResult.ExitCode -ne 0) { throw 'LaptopArtifact.HostInventoryFailed' }
+$routes = @($routesResult.Out | ConvertFrom-Json)
+$expected = (Get-Content -LiteralPath (Join-Path $repo 'docs\contracts\vps-10-route-migration.json') -Raw | ConvertFrom-Json).routes
+$actualIds = @($routes | ForEach-Object { $_.httpMethod + ' ' + $_.path } | Sort-Object -Unique)
+$expectedIds = @($expected | ForEach-Object { $_.httpMethod + ' ' + $_.path } | Sort-Object -Unique)
+if ($routes.Count -ne 57 -or $actualIds.Count -ne 57 -or $expectedIds.Count -ne 57 -or
+    @($routes | Where-Object activeOwner -cne 'native').Count -ne 0 -or
+    @(Compare-Object -ReferenceObject $expectedIds -DifferenceObject $actualIds -CaseSensitive).Count -ne 0) { throw 'LaptopArtifact.RouteDrift' }
+$checks.Add('Actual native Host: all 57 frozen routes, runtime-only')
+
+$migrator = Run-Product $dotnet @((Join-Path $package 'migrator\MyDmsVn.Server.FluentMigrator.Cli.dll'), 'migrate', 'schema13') $runtimeEnvironment
+if ($migrator.ExitCode -ne 2 -or $migrator.Error -notmatch '^Migration\.OperatorApprovalRequired:') { throw 'LaptopArtifact.MigrationGuardFailed' }
+$checks.Add('Actual FluentMigrator: refuses missing operator approval before SQL')
+$catalogResult = Run-Product (Join-Path $package 'security-admin\MyDmsVn.Server.DbMigrator.exe') @('permissions', 'list', '--format', 'json') @{}
+if ($catalogResult.ExitCode -ne 0) { throw 'LaptopArtifact.SecurityAdminFailed' }
+$catalog = $catalogResult.Out | ConvertFrom-Json
+if ($catalog.catalogDigest -cnotmatch '^[0-9a-f]{64}$' -or @($catalog.items).Count -eq 0) { throw 'LaptopArtifact.PermissionCatalogEmpty' }
+$checks.Add('Actual net48 security admin: nonempty permission catalog')
+
+$desktop = Run-Product (Join-Path $package 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test') @{
+    MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:59443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
+}
+if ($desktop.ExitCode -ne 0) { throw 'LaptopArtifact.DesktopSmokeFailed' }
+$checks.Add('Actual net48 x86 Desktop: login-form smoke and clean exit')
+
+# Mutate a copy, preserving the deliverable. This executes the shipped validator.
+$tampered = Join-Path $scratch 'tampered-package'
+Copy-Item -LiteralPath $package -Destination $tampered -Recurse
+[IO.File]::AppendAllText((Join-Path $tampered 'host\MyDmsVn.Server.AspNetCoreHost.dll'), 'artifact-negative-control')
+$refused = $false
+try { Test-LaptopTrialPackage -PackageRoot $tampered | Out-Null } catch {
+    if ($_.Exception.Message -cne 'LaptopTrial.ManifestHashMismatch') { throw }
+    $refused = $true
+}
+if (-not $refused) { throw 'LaptopArtifact.TamperedBinaryAccepted' }
+Test-LaptopTrialPackage -PackageRoot $package -ExpectedManifestHash $admitted.ManifestHash | Out-Null
+$checks.Add('Changed binary refused; deliverable inventory remains unchanged')
+
+$report = [ordered]@{
+    status = 'PASS'; sourceSha = $admitted.SourceSha; manifestSha256 = $admitted.ManifestHash
+    files = $admitted.FileCount; powershell = $PSVersionTable.PSVersion.ToString(); windows = [Environment]::OSVersion.VersionString
+    runtimeInventory = @($runtimeInventory.Out.Trim() -split '\r?\n'); checks = $checks.ToArray()
+    limitations = @('SQL-free component smoke; not a Windows/SQL2017 lifecycle or business test.', 'Unattended GUI smoke; not attended Windows behavior.', 'B is NOT REQUESTED.')
+}
+$report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $OutputReport -Encoding UTF8
+Write-Output ('LAPTOP_ARTIFACT_PASS: source_sha=' + $admitted.SourceSha + '; files=' + $admitted.FileCount + '; checks=' + $checks.Count + '; sdk_count=0; routes=57; sql=NOT_RUN; B=NOT_REQUESTED')

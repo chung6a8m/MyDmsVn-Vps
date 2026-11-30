@@ -41,7 +41,7 @@
 
 **Files:** scripts/package/Publish-MyDmsVnLaptopTrial.ps1; scripts/laptop-trial/{Invoke-MyDmsVnLaptopTrial.ps1,LaptopTrial.Runtime.psm1,trial.example.json}; scripts/tests/Test-LaptopTrial.ps1; docs/runbooks/prepare-trial-database.md.
 
-**Interface:** Builder accepts OutputDirectory/SourceSha and optionally four prepublished component directories. Runtime exposes Initialize/Start/Stop/Resume/Verify with StateRoot; Initialize additionally accepts ConfigurationPath. Start/Resume may use NoDesktop for A smoke; Verify may use DesktopSmoke.
+**Interface:** Builder accepts OutputDirectory/SourceSha and publishes all four components sequentially from the clean identified checkout. Caller-supplied prepublished directories are not admitted, so a source SHA cannot simply relabel unrelated payloads. Runtime exposes Initialize/Start/Stop/Resume/Verify with StateRoot; Initialize additionally accepts ConfigurationPath. Start/Resume may use NoDesktop for A smoke; Verify may use DesktopSmoke.
 
 - [ ] Write behavioral manifest/configuration/refusal/state tests and observe failure before implementation.
 - [ ] Implement exact inventory validation, private current-user state, child environment isolation, runtime checks, verified HTTPS startup and strict process ownership.

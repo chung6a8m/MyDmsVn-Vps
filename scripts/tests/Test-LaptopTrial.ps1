@@ -1,0 +1,238 @@
+[CmdletBinding()]
+param([switch] $Windows)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$modulePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'laptop-trial/LaptopTrial.Runtime.psm1'
+if (-not (Test-Path -LiteralPath $modulePath)) { throw 'TEST FAIL: binary trial package validation is not implemented.' }
+Import-Module $modulePath -Force
+$script:passed = 0
+
+function Check([bool] $Condition, [string] $Name) {
+    if (-not $Condition) { throw ('TEST FAIL: ' + $Name) }
+    $script:passed++
+}
+function Refuses([scriptblock] $Action, [string] $Name) {
+    $refused = $false
+    try { & $Action | Out-Null } catch {
+        if ($_.Exception.Message -notmatch '^LaptopTrial\.[A-Za-z0-9]+$') { throw }
+        $refused = $true
+    }
+    Check $refused $Name
+}
+function Write-FixtureManifest([string] $Root) {
+    $entries = @(Get-ChildItem -LiteralPath $Root -File -Recurse | Where-Object Name -ne 'package-manifest.json' | ForEach-Object {
+        [ordered]@{
+            path = $_.FullName.Substring($Root.Length + 1).Replace('\', '/')
+            length = $_.Length.ToString([Globalization.CultureInfo]::InvariantCulture)
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+    [ordered]@{
+        schemaVersion = 1; packageKind = 'MyDmsVn.LaptopTrial'; sourceSha = ('a' * 40)
+        desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 13
+        files = $entries
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Root 'package-manifest.json') -Encoding UTF8
+}
+function Edit-FixtureManifest([string] $Root, [scriptblock] $Edit) {
+    $manifest = Get-Content -LiteralPath (Join-Path $Root 'package-manifest.json') -Raw | ConvertFrom-Json
+    & $Edit $manifest
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Root 'package-manifest.json') -Encoding UTF8
+}
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('MyDmsVnLaptopTrialTests-' + [Guid]::NewGuid().ToString('N'))
+$package = Join-Path $scratch 'package'
+[IO.Directory]::CreateDirectory($package) | Out-Null
+try {
+    # A missing component, unlisted file or changed byte must invalidate the actual inventory.
+    $required = @(
+        'Invoke-MyDmsVnLaptopTrial.ps1', 'LaptopTrial.Runtime.psm1', 'config/trial.example.json',
+        'desktop/MyDmsVn.Desktop.App.exe', 'host/MyDmsVn.Server.AspNetCoreHost.dll',
+        'host/MyDmsVn.Server.AspNetCoreHost.deps.json', 'host/MyDmsVn.Server.AspNetCoreHost.runtimeconfig.json',
+        'migrator/MyDmsVn.Server.FluentMigrator.Cli.dll', 'migrator/MyDmsVn.Server.FluentMigrator.Cli.deps.json',
+        'migrator/MyDmsVn.Server.FluentMigrator.Cli.runtimeconfig.json',
+        'security-admin/MyDmsVn.Server.DbMigrator.exe',
+        'sql/Provision-MyDmsVnWebPrincipals.sql', 'sql/Provision-MyDmsVnDesktopApiGrants.sql',
+        'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md'
+    )
+    foreach ($relative in $required) {
+        $file = Join-Path $package $relative
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $file)) | Out-Null
+        [IO.File]::WriteAllText($file, 'fixture payload; never executed')
+    }
+    Write-FixtureManifest $package
+    $admitted = Test-LaptopTrialPackage -PackageRoot $package
+    Check ($admitted.SourceSha -ceq ('a' * 40)) 'complete manifest is admitted'
+    [IO.File]::AppendAllText((Join-Path $package $required[3]), 'tampered')
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'modified binary is refused'
+    [IO.File]::WriteAllText((Join-Path $package $required[3]), 'fixture payload; never executed')
+    [IO.File]::WriteAllText((Join-Path $package 'unlisted.dll'), 'unexpected')
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'unlisted payload is refused'
+    Remove-Item -LiteralPath (Join-Path $package 'unlisted.dll')
+    Remove-Item -LiteralPath (Join-Path $package $required[3])
+    Write-FixtureManifest $package
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'incomplete package cannot bless a new manifest'
+    [IO.File]::WriteAllText((Join-Path $package $required[3]), 'fixture payload; never executed')
+    Write-FixtureManifest $package
+    foreach ($path in @('../escape.dll', '/absolute.dll', 'host/../escape.dll', 'host\\alias.dll', 'host/file.dll:stream', 'host/CON.txt', 'host/file.')) {
+        Edit-FixtureManifest $package { param($m) $m.files[0].path = $path }
+        Refuses { Test-LaptopTrialPackage -PackageRoot $package } ('unsafe manifest path refused: ' + $path)
+        Write-FixtureManifest $package
+    }
+    Edit-FixtureManifest $package { param($m) $m.files += [pscustomobject]@{ path = $m.files[0].path.ToUpperInvariant(); length = $m.files[0].length; sha256 = $m.files[0].sha256 } }
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'Windows case alias is refused on every builder OS'
+    Write-FixtureManifest $package
+    Edit-FixtureManifest $package { param($m) $m.files[0].length = '1.5' }
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'noninteger manifest length is refused'
+    Write-FixtureManifest $package
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package -ExpectedManifestHash ('0' * 64) } 'state remains pinned to its package manifest'
+
+    $valid = [pscustomobject]@{
+        schemaVersion = 1; origin = 'https://localhost:50443'; superuserUsername = 'trial_owner'
+        sqlConnectionString = 'Server=localhost;Initial Catalog=MyDmsVnTrial;User ID=trial_runtime;Password=private-example;Encrypt=True;TrustServerCertificate=False'
+        certificatePath = (Join-Path $scratch 'host.pfx'); certificatePassword = 'private-example'
+    }
+    Assert-LaptopTrialConfiguration -Configuration $valid
+    Check $true 'canonical loopback HTTPS and verified SQL configuration admitted'
+    foreach ($origin in @('http://localhost:50443', 'https://customer.example', 'https://localhost:50443/', 'https://localhost:50443/path', 'https://user:secret@localhost:50443', 'https://localhost:443')) {
+        $copy = $valid | ConvertTo-Json | ConvertFrom-Json; $copy.origin = $origin
+        Refuses { Assert-LaptopTrialConfiguration -Configuration $copy } ('unsafe origin refused: ' + $origin)
+    }
+    foreach ($connection in @(
+        'Server=localhost;Initial Catalog=master;Encrypt=True;TrustServerCertificate=False',
+        'Server=localhost;Initial Catalog=MyDmsVnTrial;Encrypt=False;TrustServerCertificate=False',
+        'Server=localhost;Initial Catalog=MyDmsVnTrial;Encrypt=True;TrustServerCertificate=True',
+        'Server=localhost;Initial Catalog=MyDmsVnTrial;AttachDbFilename=C:\data.mdf;Encrypt=True;TrustServerCertificate=False'
+    )) {
+        $copy = $valid | ConvertTo-Json | ConvertFrom-Json; $copy.sqlConnectionString = $connection
+        Refuses { Assert-LaptopTrialConfiguration -Configuration $copy } 'unsafe SQL transport or database is refused'
+    }
+
+    Assert-LaptopTrialRuntimeInventory -Lines @('Microsoft.NETCore.App 10.0.13 [runtime]', 'Microsoft.AspNetCore.App 10.0.13 [runtime]')
+    Check $true 'runtime-only installation admitted without SDK inventory'
+    Refuses { Assert-LaptopTrialRuntimeInventory -Lines @('Microsoft.NETCore.App 10.0.13 [runtime]') } 'missing ASP.NET shared framework refused'
+    Refuses { Assert-LaptopTrialRuntimeInventory -Lines @('Microsoft.AspNetCore.App 10.0.13 [runtime]') } 'missing core shared framework refused'
+    Refuses { Assert-LaptopTrialRuntimeInventory -Lines @('Microsoft.NETCore.App 10.0.0-preview.1 [runtime]', 'Microsoft.AspNetCore.App 10.0.0-preview.1 [runtime]') } 'preview runtime cannot satisfy stable prerequisite'
+
+    $env:MYDMSVN_WEB_SQL_CONNECTION_STRING = 'must-not-leak'
+    $env:MYDMSVN_WEB_JWT_KEYS = 'must-not-leak'
+    $env:ASPNETCORE_Kestrel__Certificates__Default__Password = 'must-not-leak'
+    try {
+        $desktopInfo = New-LaptopTrialProcessStartInfo -Executable (Join-Path $package $required[3]) -Arguments @('--smoke-test') -WorkingDirectory $package -Settings @{
+            MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:50443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
+        }
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_SQL_CONNECTION_STRING')) 'Desktop child excludes inherited SQL secret'
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_JWT_KEYS')) 'Desktop child excludes inherited JWT secret'
+        Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('ASPNETCORE_Kestrel__Certificates__Default__Password')) 'Desktop child excludes inherited certificate secret'
+        Check ($desktopInfo.EnvironmentVariables['MYDMSVN_DESKTOP_OPERATION_MODE'] -ceq 'web5') 'Desktop gets explicit operation mode'
+    } finally {
+        Remove-Item Env:MYDMSVN_WEB_SQL_CONNECTION_STRING, Env:MYDMSVN_WEB_JWT_KEYS, Env:ASPNETCORE_Kestrel__Certificates__Default__Password -ErrorAction SilentlyContinue
+    }
+
+    $identity = [pscustomobject]@{ pid = 42; startTimeUtcTicks = '638000000000000000'; ownerSid = 'S-1-5-21-test'; executablePath = 'C:\dotnet\dotnet.exe'; commandLine = '"C:\dotnet\dotnet.exe" "C:\package\host.dll"'; packageHash = ('a' * 64) }
+    Check (Test-LaptopTrialProcessIdentity -Recorded $identity -Observed $identity) 'exact owned process identity matches'
+    foreach ($property in @('pid', 'startTimeUtcTicks', 'ownerSid', 'executablePath', 'commandLine', 'packageHash')) {
+        $other = $identity | ConvertTo-Json | ConvertFrom-Json
+        $other.$property = 'different'
+        Check (-not (Test-LaptopTrialProcessIdentity -Recorded $identity -Observed $other)) ('process ownership mismatch rejected: ' + $property)
+    }
+
+    $binding = [pscustomobject]@{ stateRoot = 'C:\private\trial'; ownerSid = 'S-1-5-21-test'; origin = 'https://localhost:50443'; packageHash = ('a' * 64); server = 'LAPTOP'; database = 'TrialOne'; databaseId = '7'; created = '2026-11-30T01:00:00'; deploymentEpoch = '8d0e0d8f-ced6-4efb-ae0e-7be6b7bba79e' }
+    Assert-LaptopTrialBindingMatch -Expected $binding -Actual $binding
+    Check $true 'the same origin and database binding can resume'
+    foreach ($property in @('stateRoot', 'origin', 'server', 'database', 'deploymentEpoch', 'packageHash')) {
+        $other = $binding | ConvertTo-Json | ConvertFrom-Json; $other.$property = 'changed'
+        Refuses { Assert-LaptopTrialBindingMatch -Expected $binding -Actual $other } ('persistent origin binding rejects changed ' + $property)
+    }
+    $listener = [pscustomobject]@{ LocalAddress = '127.0.0.1'; LocalPort = 50443; OwningProcess = 42; State = 'Listen' }
+    Assert-LaptopTrialListenerOwner -Connections @($listener) -Origin 'https://localhost:50443' -HostProcessId 42
+    Check $true 'the spawned Host owns the loopback listener'
+    Refuses { Assert-LaptopTrialListenerOwner -Connections @($listener) -Origin 'https://localhost:50443' -HostProcessId 99 } 'unrelated healthy process cannot satisfy Host readiness'
+    $listener.LocalAddress = '0.0.0.0'
+    Refuses { Assert-LaptopTrialListenerOwner -Connections @($listener) -Origin 'https://localhost:50443' -HostProcessId 42 } 'wildcard listener cannot satisfy loopback trial'
+
+    if ($Windows) {
+        if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows test mode requires Windows; it is not skipped.' }
+        $state = Join-Path $scratch 'private-state'
+        New-LaptopTrialPrivateDirectory -Path $state
+        $secretPath = Join-Path $state 'protected.bin'
+        Write-LaptopTrialProtectedJson -Path $secretPath -Value @{ privateValue = 'not-plaintext'; schemaVersion = 1 }
+        Check ((Read-LaptopTrialProtectedJson -Path $secretPath).privateValue -ceq 'not-plaintext') 'actual Windows DPAPI round trip'
+        Check (-not ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($secretPath))).Contains('not-plaintext')) 'private state is not plaintext'
+        Assert-LaptopTrialPrivatePath -Path $state
+        Assert-LaptopTrialPrivatePath -Path $secretPath
+        $before = (Get-FileHash -LiteralPath $secretPath).Hash
+        Stop-LaptopTrialOwnedProcesses -Processes @() -PackageHash ('a' * 64)
+        Check ((Get-FileHash -LiteralPath $secretPath).Hash -ceq $before) 'stopping no owned processes retains private state'
+
+        # A real child outlives the PowerShell launcher, then Stop validates its
+        # actual Windows SID/PID/start time/path/command line before termination.
+        $module = Get-Module LaptopTrial.Runtime
+        $hash = (Test-LaptopTrialPackage $package).ManifestHash
+        $executable = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $launcher = Join-Path $scratch 'launch-child.ps1'
+        $record = Join-Path $state 'child.json'
+        $logPrefix = Join-Path $state 'child'
+        @'
+param($ModulePath, $Executable, $Directory, $LogPrefix, $Record, $Hash)
+$ErrorActionPreference = 'Stop'
+Import-Module $ModulePath -Force
+$info = New-LaptopTrialProcessStartInfo -Executable $Executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "Start-Sleep -Milliseconds 700; [Console]::WriteLine('after-launcher-exit'); Start-Sleep -Seconds 90") -WorkingDirectory $Directory -Settings @{}
+$identity = & (Get-Module LaptopTrial.Runtime) { param($i,$h,$l) Start-LaptopTrialProcess $i $h $l } $info $Hash $LogPrefix
+$identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
+'@ | Set-Content -LiteralPath $launcher -Encoding UTF8
+        & $executable -NoLogo -NoProfile -NonInteractive -File $launcher $modulePath $executable $state $logPrefix $record $hash
+        Check ($LASTEXITCODE -eq 0) 'separate Windows launcher exits successfully'
+        $child = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+        $owned = [Diagnostics.Process]::GetProcessById([int] $child.pid)
+        [void] $owned.Handle
+        $originFile = $null
+        $originCreated = $false
+        try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while ([DateTime]::UtcNow -lt $deadline -and -not ([IO.File]::ReadAllText($logPrefix + '.stdout.log')).Contains('after-launcher-exit')) { Start-Sleep -Milliseconds 100 }
+            Check ([IO.File]::ReadAllText($logPrefix + '.stdout.log').Contains('after-launcher-exit')) 'redirected log stays usable after the launcher exits'
+            foreach ($field in @('startTimeUtcTicks', 'commandLine')) {
+                $wrong = $child | ConvertTo-Json | ConvertFrom-Json; $wrong.$field = 'wrong'
+                Refuses { Stop-LaptopTrialOwnedProcesses -Processes @([pscustomobject]@{ kind = 'host'; identity = $wrong }) -PackageHash $hash } ('real child is not terminated for wrong ' + $field)
+                Check (-not $owned.HasExited) 'unmatched live process remains alive'
+            }
+
+            $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $socket.Start(); $port = ([Net.IPEndPoint] $socket.LocalEndpoint).Port; $socket.Stop()
+            $configuration = $valid | ConvertTo-Json | ConvertFrom-Json
+            $configuration.origin = 'https://127.0.0.1:' + $port
+            $database = [pscustomobject]@{ server = 'TEST-INSTANCE'; version = '14.test'; edition = 'test fixture'; database = 'TEST-DATABASE'; databaseId = '7'; created = '2026-11-30T01:00:00'; deploymentEpoch = [Guid]::NewGuid().ToString('D') }
+            $saved = [pscustomobject]@{ schemaVersion = 1; stateRoot = $state; packageRoot = $package; packageHash = $hash; sourceSha = ('a' * 40); ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; configuration = $configuration; database = $database; hostProcess = $child; desktopProcess = $null }
+            $reserved = & $module { param($s,$d) Get-LaptopTrialBinding $s $d } $saved $database
+            $originFile = & $module { param($o) Get-LaptopTrialOriginPath $o } $configuration.origin
+            if (Test-Path -LiteralPath $originFile) { throw 'Test origin is already reserved; do not overwrite it.' }
+            Write-LaptopTrialProtectedJson -Path $originFile -Value $reserved -CreateOnly
+            $originCreated = $true
+            Write-LaptopTrialProtectedJson -Path (Join-Path $state 'state.bin') -Value $saved -CreateOnly
+            $reservedHash = (Get-FileHash -LiteralPath $originFile).Hash
+            $stopped = Stop-LaptopTrial -PackageRoot $package -StateRoot $state
+            Check ($stopped.status -ceq 'STOPPED' -and $owned.WaitForExit(1000)) 'actual Stop terminates the exactly owned process'
+            $retained = Read-LaptopTrialProtectedJson (Join-Path $state 'state.bin')
+            Check ($null -eq $retained.hostProcess -and $retained.database.deploymentEpoch -ceq $database.deploymentEpoch) 'Stop retains database identity and clears only process receipt'
+            Check ((Get-FileHash -LiteralPath $originFile).Hash -ceq $reservedHash) 'Stop retains its origin reservation'
+            Check ((Get-FileHash -LiteralPath $secretPath).Hash -ceq $before) 'Stop retains preexisting private recovery data'
+            Check ([IO.File]::ReadAllText($logPrefix + '.stdout.log').Contains('after-launcher-exit')) 'Stop retains process logs'
+            $retained.configuration.origin = 'https://localhost:50443'
+            Write-LaptopTrialProtectedJson -Path (Join-Path $state 'state.bin') -Value $retained
+            Refuses { Stop-LaptopTrial -PackageRoot $package -StateRoot $state } 'changed saved origin cannot acquire a different reservation'
+        } finally {
+            if (-not $owned.HasExited) { $owned.Kill(); [void] $owned.WaitForExit(5000) }
+            $owned.Dispose()
+            if ($originCreated) { Remove-Item -LiteralPath $originFile -Force }
+        }
+        $acl = Get-Acl -LiteralPath $secretPath
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'), [Security.AccessControl.FileSystemRights]::Read, [Security.AccessControl.AccessControlType]::Allow))
+        Set-Acl -LiteralPath $secretPath -AclObject $acl
+        Refuses { Read-LaptopTrialProtectedJson -Path $secretPath } 'broad private-state ACL refused before decryption'
+    }
+
+    Write-Output ('LAPTOP_TRIAL_TESTS_PASS: passed=' + $script:passed + '; windows=' + $Windows.IsPresent)
+} finally {
+    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+}

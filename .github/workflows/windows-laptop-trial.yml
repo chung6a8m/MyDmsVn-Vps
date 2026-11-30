@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-laptop-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   LAPTOP_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -54,3 +58,44 @@ jobs:
           name: windows-audit-${{ env.LAPTOP_SOURCE_SHA }}
           path: ${{ runner.temp }}/windows-laptop-trx/*.trx
           if-no-files-found: warn
+
+  windows-product:
+    name: Source-free Windows product and launcher (A verification)
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.LAPTOP_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.400
+            10.0.404
+      - name: Execute Windows PowerShell 5.1 state and process safety tests
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Laptop.PowerShellMismatch' }
+          & ./scripts/tests/Test-LaptopTrial.ps1 -Windows
+          if (-not $?) { throw 'Laptop.LauncherTestsFailed' }
+      - name: Publish and package all four actual components from exact HEAD
+        shell: pwsh
+        run: |
+          & ./scripts/package/Publish-MyDmsVnLaptopTrial.ps1 -OutputDirectory "$env:RUNNER_TEMP/product" -SourceSha $env:LAPTOP_SOURCE_SHA
+          if (-not $?) { throw 'Laptop.PackageFailed' }
+          Compress-Archive -Path "$env:RUNNER_TEMP/product/*" -DestinationPath "$env:RUNNER_TEMP/mydmsvn-laptop-$env:LAPTOP_SOURCE_SHA.zip" -CompressionLevel Optimal
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/mydmsvn-laptop-$env:LAPTOP_SOURCE_SHA.zip" -DestinationPath "$env:RUNNER_TEMP/extracted-product"
+      - name: Exercise extracted product outside source with runtime-only dotnet
+        shell: powershell
+        run: |
+          & ./scripts/ci/Test-LaptopTrialArtifact.ps1 -PackageRoot "$env:RUNNER_TEMP/extracted-product" -ExpectedSourceSha $env:LAPTOP_SOURCE_SHA -ScratchRoot "$env:RUNNER_TEMP/runtime-smoke" -OutputReport "$env:RUNNER_TEMP/laptop-artifact-report.json"
+          if (-not $?) { throw 'Laptop.ArtifactSmokeFailed' }
+      - name: Preserve verified source-pinned product and scoped smoke report
+        uses: actions/upload-artifact@v6
+        with:
+          name: mydmsvn-laptop-product-${{ env.LAPTOP_SOURCE_SHA }}
+          path: |
+            ${{ runner.temp }}/mydmsvn-laptop-${{ env.LAPTOP_SOURCE_SHA }}.zip
+            ${{ runner.temp }}/laptop-artifact-report.json
+          if-no-files-found: error

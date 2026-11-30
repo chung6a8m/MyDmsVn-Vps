@@ -190,6 +190,20 @@ public sealed class ProtectedAuditWindowsTests
         var security = destination.Security(target);
         security.SetSecurityDescriptorBinaryForm(bytes, AccessControlSections.Access | AccessControlSections.Owner);
         destination.SetSecurity(target, security);
+        using (var handle = CreateFile(destination.Target(target), 0x20080, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
+        {
+            Assert.False(handle.IsInvalid);
+            var descriptorPointer = IntPtr.Zero;
+            try
+            {
+                Assert.Equal(0u, GetSecurityInfo(handle, 1, 4, out _, out _, out var dacl, out _, out descriptorPointer));
+                Assert.Equal(IntPtr.Zero, dacl);
+            }
+            finally
+            {
+                if (descriptorPointer != IntPtr.Zero) _ = LocalFree(descriptorPointer);
+            }
+        }
         using var services = destination.Services();
         AssertStorageFailure(Assert.Throws<IOException>(() => services.GetRequiredService<ISecurityAuditSink>()));
     }
@@ -328,10 +342,19 @@ public sealed class ProtectedAuditWindowsTests
         using var guard = new NativeFileLock(destination.Path);
         using var cancellation = new CancellationTokenSource();
         var write = Task.Run(() => sink.WriteAsync(Entry(), cancellation.Token));
-        await WaitUntilPinned(destination.Path, write);
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write.WaitAsync(TimeSpan.FromSeconds(10)));
-        guard.Release();
+        try
+        {
+            await WaitUntilPinned(destination.Path, write);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            guard.Release();
+            try { await write.WaitAsync(TimeSpan.FromSeconds(15)); }
+            catch (OperationCanceledException) { }
+        }
         Assert.Empty(File.ReadAllBytes(destination.Path));
         await sink.WriteAsync(Entry("after_cancel"), CancellationToken.None);
         AssertCorrelations(destination.Path, new[] { "after_cancel" });
@@ -665,14 +688,17 @@ public sealed class ProtectedAuditWindowsTests
         {
             _file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             _locked = LockFileEx(_file.SafeFileHandle, 3, 0, uint.MaxValue, uint.MaxValue, ref _overlapped);
+            if (!_locked) _file.Dispose();
             Assert.True(_locked, "The real Windows cross-process-compatible file lock must be acquired.");
         }
 
         internal void Release()
         {
             if (!_locked) return;
-            Assert.True(UnlockFileEx(_file.SafeFileHandle, 0, uint.MaxValue, uint.MaxValue, ref _overlapped));
+            var unlocked = UnlockFileEx(_file.SafeFileHandle, 0, uint.MaxValue, uint.MaxValue, ref _overlapped);
             _locked = false;
+            _file.Dispose();
+            Assert.True(unlocked);
         }
 
         public void Dispose()
@@ -722,6 +748,13 @@ public sealed class ProtectedAuditWindowsTests
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string path, uint access, uint share,
         IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    private static extern uint GetSecurityInfo(SafeFileHandle handle, uint objectType, uint securityInformation,
+        out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
