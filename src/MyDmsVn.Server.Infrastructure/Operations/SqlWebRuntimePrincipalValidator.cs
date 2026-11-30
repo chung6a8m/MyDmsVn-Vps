@@ -188,6 +188,22 @@ OR ISNULL(HAS_PERMS_BY_NAME(N'dbo.CommitMasterWrite',N'OBJECT',N'EXECUTE'),0)<>1
                 if (Convert.ToInt32(await permissions.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 0)
                     throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
                         "Master write journal requires restricted SQL grants.");
+                using var secure = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.CommitMasterWriteSecurity',N'P');");
+                if (await secure.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int)
+                {
+                    elevated = elevated.Replace("N'MasterWriteJournal'", "N'MasterWriteJournal',N'MasterWriteSecurityResult'");
+                    elevated = ReplaceExactlyOnce(elevated, "N'CommitMasterWrite'))))",
+                        "N'CommitMasterWrite',N'CommitMasterWriteSecurity'))))");
+                    using var securityPermissions = SqlRead.Command(connection, null, @"
+SELECT CASE WHEN EXISTS(SELECT 1 FROM (VALUES(N'MasterWriteSecurityResult')) AS required(Name)
+WHERE ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.Name,N'OBJECT',N'SELECT'),0)<>1
+OR EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.'+required.Name)
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.Name,N'OBJECT',N'SELECT',name,N'COLUMN'),0)<>1))
+OR ISNULL(HAS_PERMS_BY_NAME(N'dbo.CommitMasterWriteSecurity',N'OBJECT',N'EXECUTE'),0)<>1 THEN 1 ELSE 0 END;");
+                    if (Convert.ToInt32(await securityPermissions.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 0)
+                        throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
+                            "Security journal requires restricted SQL grants.");
+                }
             }
         }
         using var command = SqlRead.Command(connection, null, elevated);

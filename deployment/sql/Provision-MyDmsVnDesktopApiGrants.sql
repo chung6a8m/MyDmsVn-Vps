@@ -1,5 +1,5 @@
 -- VPS-02: explicit opt-in, run with SQLCMD :setvar WebRuntimeUser "existing_runtime_user"
--- after Provision-MyDmsVnWebPrincipals.sql on an approved isolated exact11/12/13/14 schema.
+-- after Provision-MyDmsVnWebPrincipals.sql on an approved isolated exact11/12/13/14/15 schema.
 -- This script never creates a login/user, never grants schema-wide DML or security-table DML.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -29,5 +29,10 @@ IF OBJECT_ID(N'dbo.CommitMasterWrite',N'P') IS NOT NULL
 BEGIN
     GRANT SELECT ON OBJECT::dbo.MasterWriteJournal TO [MyDmsVnDesktopApiRuntimeRole];
     GRANT EXECUTE ON OBJECT::dbo.CommitMasterWrite TO [MyDmsVnDesktopApiRuntimeRole];
+END;
+IF OBJECT_ID(N'dbo.CommitMasterWriteSecurity',N'P') IS NOT NULL
+BEGIN
+    GRANT SELECT ON OBJECT::dbo.MasterWriteSecurityResult TO [MyDmsVnDesktopApiRuntimeRole];
+    GRANT EXECUTE ON OBJECT::dbo.CommitMasterWriteSecurity TO [MyDmsVnDesktopApiRuntimeRole];
 END;
 -- Startup with MYDMSVN_WEB_DESKTOP_API=enabled performs independent positive AND negative privilege checks.

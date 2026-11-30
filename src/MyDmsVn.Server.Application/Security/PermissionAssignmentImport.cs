@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -11,6 +11,7 @@ using Mediator;
 using MediatR;
 #endif
 using MyDmsVn.Contracts.Security;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Identity;
 
 namespace MyDmsVn.Server.Application.Security;
@@ -52,6 +53,13 @@ public interface IPermissionAssignmentImportStore
         long expectedTargetRevision,
         Guid correlationId,
         CancellationToken cancellationToken);
+}
+
+public interface IJournalledPermissionAssignmentImportStore : IPermissionAssignmentImportStore
+{
+    Task<ErrorOr<PermissionAssignmentImportResultDto>> ApplyJournalledAsync(
+        ParsedPermissionAssignmentImportDto import, int actorUserId, long expectedTargetRevision,
+        Guid correlationId, MasterWriteIntent journalIntent, CancellationToken cancellationToken);
 }
 
 public sealed class PreviewPermissionAssignmentImportQuery
@@ -102,6 +110,7 @@ public sealed class ApplyPermissionAssignmentImportCommand
     public long ExpectedTargetRevision { get; }
     public string? ExpectedCatalogDigest { get; }
     public Guid CorrelationId { get; }
+    public MasterWriteIntent? JournalIntent { get; set; }
     public override string PermissionKey => TargetType == PermissionImportTargetTypeDto.User
         ? PermissionKeys.SecurityUsersManage
         : TargetType == PermissionImportTargetTypeDto.Role
@@ -244,6 +253,13 @@ internal sealed class ApplyPermissionAssignmentImportHandler
                 "Security.ImportRevisionInvalid", "The preview revision is invalid."));
         }
 
+        if (request.JournalIntent is MasterWriteIntent intent)
+        {
+            if (_store is not IJournalledPermissionAssignmentImportStore journalled)
+                throw new WebOperationException("Operation.Unavailable");
+            return journalled.ApplyJournalledAsync(parsed.Value, request.AuthorizedUserId,
+                request.ExpectedTargetRevision, request.CorrelationId, intent, cancellationToken);
+        }
         return _store.ApplyAsync(
             parsed.Value,
             request.AuthorizedUserId,

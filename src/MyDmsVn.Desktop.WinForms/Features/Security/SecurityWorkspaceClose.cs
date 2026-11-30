@@ -1,4 +1,4 @@
-﻿using System.Threading;
+using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Desktop.Application;
 
@@ -28,6 +28,19 @@ public sealed partial class SecurityWorkspaceControl : IWorkspaceCloseParticipan
             ViewModel.EditorIdentity != editor || ViewModel.EditorRevision != revision) return false;
         return await ViewModel.ResolveDraftAsync(resolution.Value, CancellationToken.None);
     }
+    internal async Task ReloadAfterRecoveryAsync()
+    {
+        if (ViewModel.RequiresRecovery)
+        {
+            if (await ViewModel.ReloadForComparisonAsync(CancellationToken.None) && !IsDisposed)
+                ViewModel.ReviewRecoveryAndRebase();
+        }
+        else if (ViewModel.CanNavigate)
+        {
+            await ActivateAsync(CancellationToken.None);
+        }
+    }
+
     internal WorkspaceCloseState CaptureCloseState() => new(ViewModel.EditorIdentity, ViewModel.EditorRevision,
         ViewModel.HasDirtyEditor, ViewModel.IsBusy, ViewModel.RequiresRecovery, ViewModel.IsCurrent);
     WorkspaceCloseState IWorkspaceCloseParticipant.CaptureCloseState() => CaptureCloseState();

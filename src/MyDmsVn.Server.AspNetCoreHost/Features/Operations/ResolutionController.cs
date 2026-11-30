@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Operations;
 
@@ -32,9 +33,13 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                 if (!boundary.Options.DesktopApiEnabled ||
                     !await unit.Repository<IMasterWriteJournal>().IsAvailableAsync(token).ConfigureAwait(false))
                     throw new WebOperationException("Operation.Unavailable");
+                var kinds = MasterWriteProtocol.CatalogKinds;
+                if (HttpContext.RequestServices.GetService<MasterWriteProofKey>() != null &&
+                    await unit.Repository<IMasterWriteJournal>().IsSecurityAvailableAsync(token).ConfigureAwait(false))
+                    kinds = kinds.Concat(SecurityWriteProtocol.Kinds).ToArray();
                 return new MasterWriteContextResponse(MasterWriteProtocol.Version,
                     (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor,
-                    MasterWriteProtocol.CatalogKinds.ToArray());
+                    kinds.ToArray());
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
             new ResolutionContextResponse(OperationHttpMapper.ResolutionVersion,
@@ -60,7 +65,7 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                 return new MasterWriteResolutionResponse(MasterWriteProtocol.Version,
                     key.OperationId.ToString("D"), key.Epoch.ToString("D"), actor, result.Kind, scope.Method,
                     scope.Route, result.TargetId,
-                    Convert.ToHexStringLower(key.Fingerprint), "COMMITTED", result.ResultId);
+                    Convert.ToHexStringLower(key.Fingerprint), "COMMITTED", result.ResultId, result.Security);
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
         {

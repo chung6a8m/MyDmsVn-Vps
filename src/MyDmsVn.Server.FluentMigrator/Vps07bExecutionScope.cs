@@ -14,7 +14,7 @@ public static class Vps07bExecutionScope
         "008_Security_Administration.sql", "009_Security_Permission_Import.sql",
         "010_DirectSalesAndValuation.sql", "011_WebAuthSessions.sql",
         "012_WebOperationJournal.sql", "013_WebOperationTerminalResolution.sql",
-        "014_MasterWriteJournal.sql",
+        "014_MasterWriteJournal.sql", "015_MasterWriteSecurity.sql",
     };
     public static bool IsActive => State.Value != null;
     public static bool IsFresh => State.Value?.Fresh == true;

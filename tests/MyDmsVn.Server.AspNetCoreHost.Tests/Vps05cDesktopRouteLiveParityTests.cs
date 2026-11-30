@@ -778,7 +778,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             bool web6Failure = false, bool web6ContextFailure = false,
             bool web6ReceiptFailure = false, string? operationVariant = null,
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
-            string? requestCultureName = null, bool web3ReadEdgeCases = false)
+            string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null)
         {
             var clock = new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -811,6 +811,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             // differential corpus replace individual handlers with its oracles.
             builder.Services.AddProductionGeneratedMediator();
             builder.Services.AddSingleton(options);
+            if (masterWriteKey != null)
+                builder.Services.AddSingleton(new MyDmsVn.Server.HttpHost.Features.Operations.MasterWriteProofKey(masterWriteKey));
             builder.Services.AddSingleton<IUtcClock>(clock);
             builder.Services.AddSingleton<AuthAttemptLimiter>();
             builder.Services.AddScoped<CoreApiAdmissionMiddleware>();

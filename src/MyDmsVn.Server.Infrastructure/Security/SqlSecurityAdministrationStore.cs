@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -14,6 +14,7 @@ using Newtonsoft.Json;
 #endif
 using MyDmsVn.Contracts.Security;
 using MyDmsVn.Server.Application.Persistence;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Persistence;
 
@@ -21,6 +22,8 @@ namespace MyDmsVn.Server.Infrastructure.Security;
 
 public interface ISecurityAdministrationRepository
 {
+    Task<int> FindCreatedIdAsync(SecurityAdministrationMutation mutation, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<SecurityUserDto>> ListUsersAsync(CancellationToken cancellationToken);
 
     Task<IReadOnlyList<SecurityRoleDto>> ListRolesAsync(CancellationToken cancellationToken);
@@ -46,7 +49,7 @@ public interface IPermissionAssignmentImportRepository
         CancellationToken cancellationToken);
 }
 
-public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStore, IPermissionAssignmentImportStore
+public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStore, IJournalledPermissionAssignmentImportStore
 {
     private readonly IUnitOfWorkFactory _unitOfWorkFactory;
 
@@ -82,9 +85,19 @@ public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStor
         unitOfWork.BeginTransaction();
         try
         {
-            var result = await unitOfWork.Repository<ISecurityAdministrationRepository>()
-                .ApplyAsync(mutation, cancellationToken)
-                .ConfigureAwait(false);
+            var intent = mutation.JournalIntent;
+            await MasterWriteJournal.AdmitAsync(unitOfWork, intent, mutation.ActorUserId, cancellationToken).ConfigureAwait(false);
+            var repository = unitOfWork.Repository<ISecurityAdministrationRepository>();
+            var result = await repository.ApplyAsync(mutation, cancellationToken).ConfigureAwait(false);
+            if (intent != null)
+            {
+                var id = mutation.Operation == SecurityAdministrationOperation.Create
+                    ? await repository.FindCreatedIdAsync(mutation, cancellationToken).ConfigureAwait(false)
+                    : mutation.TargetId;
+                await unitOfWork.Repository<IMasterWriteJournal>().CompleteSecurityAsync(intent, mutation.ActorUserId, id,
+                    new MasterWriteSecurityResult(result.AssignmentRevision, result.RelatedAssignmentRevision, result.Changed, null),
+                    cancellationToken).ConfigureAwait(false);
+            }
             unitOfWork.Commit();
             return result;
         }
@@ -124,20 +137,35 @@ public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStor
         }
     }
 
-    public async Task<ErrorOr<PermissionAssignmentImportResultDto>> ApplyAsync(
+    public Task<ErrorOr<PermissionAssignmentImportResultDto>> ApplyAsync(
         ParsedPermissionAssignmentImportDto import,
         int actorUserId,
         long expectedTargetRevision,
         Guid correlationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ApplyImportAsync(import, actorUserId, expectedTargetRevision, correlationId, null, cancellationToken);
+
+    public Task<ErrorOr<PermissionAssignmentImportResultDto>> ApplyJournalledAsync(
+        ParsedPermissionAssignmentImportDto import, int actorUserId, long expectedTargetRevision,
+        Guid correlationId, MasterWriteIntent journalIntent, CancellationToken cancellationToken) =>
+        ApplyImportAsync(import, actorUserId, expectedTargetRevision, correlationId, journalIntent, cancellationToken);
+
+    private async Task<ErrorOr<PermissionAssignmentImportResultDto>> ApplyImportAsync(
+        ParsedPermissionAssignmentImportDto import, int actorUserId, long expectedTargetRevision,
+        Guid correlationId, MasterWriteIntent? journalIntent, CancellationToken cancellationToken)
     {
         using var unitOfWork = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, journalIntent, actorUserId, cancellationToken).ConfigureAwait(false);
             var result = await unitOfWork.Repository<IPermissionAssignmentImportRepository>()
                 .ApplyAsync(import, actorUserId, expectedTargetRevision, correlationId, cancellationToken)
                 .ConfigureAwait(false);
+            if (journalIntent != null)
+                await unitOfWork.Repository<IMasterWriteJournal>().CompleteSecurityAsync(journalIntent, actorUserId, import.TargetId,
+                    new MasterWriteSecurityResult(result.TargetRevision, null, result.Changed, result.AddedCount),
+                    cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
             return result;
         }
@@ -318,6 +346,15 @@ public sealed class SqlSecurityAdministrationRepository : ISecurityAdministratio
                 Array.AsReadOnly(memberships[role.RoleId].Select(row => row.UserId).ToArray()),
                 Array.AsReadOnly(grants[role.RoleId].Select(row => row.PermissionKey).ToArray())))
             .ToArray();
+    }
+
+    public async Task<int> FindCreatedIdAsync(SecurityAdministrationMutation mutation, CancellationToken cancellationToken)
+    {
+        var sql = mutation.Target == SecurityAdministrationTarget.User
+            ? "SELECT UserId FROM dbo.Users WHERE NormalizedUsername=@name;"
+            : "SELECT RoleId FROM dbo.Roles WHERE NormalizedRoleName=@name;";
+        using var command = SqlRead.Command(_context.Connection, _context.Transaction, sql, SqlRead.Text("@name", mutation.NormalizedName));
+        return await SqlRead.SingleAsync(command, reader => reader.GetInt32(0), cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<SecurityAdministrationResultDto> ApplyAsync(

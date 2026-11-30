@@ -12,6 +12,7 @@ using MediatR;
 #endif
 using MyDmsVn.Contracts.Security;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.Application.Operations;
 
 namespace MyDmsVn.Server.Application.Security;
 
@@ -99,6 +100,7 @@ public sealed class SecurityAdministrationMutation
     public long? ExpectedRevision { get; }
     public long? ExpectedRelatedRevision { get; }
     public Guid CorrelationId { get; }
+    public MasterWriteIntent? JournalIntent { get; set; }
 }
 
 public sealed class ListSecurityUsersQuery
@@ -162,6 +164,7 @@ public sealed class MutateSecurityAdministrationCommand
     public long? ExpectedRevision { get; }
     public long? ExpectedRelatedRevision { get; }
     public Guid CorrelationId { get; }
+    public MasterWriteIntent? JournalIntent { get; set; }
 
     public override string PermissionKey => Target == SecurityAdministrationTarget.User
         ? PermissionKeys.SecurityUsersManage
@@ -291,7 +294,7 @@ internal sealed class MutateSecurityAdministrationCommandHandler
             request.Decision,
             request.ExpectedRevision,
             request.ExpectedRelatedRevision,
-            request.CorrelationId);
+            request.CorrelationId) { JournalIntent = request.JournalIntent };
         return _store.ApplyAsync(mutation, cancellationToken);
     }
 }

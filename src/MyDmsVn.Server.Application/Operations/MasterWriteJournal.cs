@@ -16,24 +16,36 @@ public sealed class MasterWriteIdentity(Guid operationId, Guid epoch, string kin
     public byte[] Proof { get; } = proof;
 }
 
-public sealed class MasterWriteIntent(MasterWriteIdentity identity, Guid sessionId)
+public sealed class MasterWriteIntent(MasterWriteIdentity identity, Guid sessionId, byte[]? serverDigest = null)
 {
     public MasterWriteIdentity Identity { get; } = identity;
     public Guid SessionId { get; } = sessionId;
+    public byte[]? ServerDigest { get; } = serverDigest;
 }
 
-public sealed class MasterWriteResult(string kind, int? targetId, int resultId)
+public sealed class MasterWriteResult(string kind, int? targetId, int resultId, MasterWriteSecurityResult? security = null)
 {
     public string Kind { get; } = kind;
     public int? TargetId { get; } = targetId;
     public int ResultId { get; } = resultId;
+    public MasterWriteSecurityResult? Security { get; } = security;
+}
+
+public sealed class MasterWriteSecurityResult(long revision, long? relatedRevision, bool changed, int? addedCount)
+{
+    public long Revision { get; } = revision;
+    public long? RelatedRevision { get; } = relatedRevision;
+    public bool Changed { get; } = changed;
+    public int? AddedCount { get; } = addedCount;
 }
 
 public interface IMasterWriteJournal
 {
     Task<bool> IsAvailableAsync(CancellationToken token);
+    Task<bool> IsSecurityAvailableAsync(CancellationToken token);
     Task AdmitAsync(MasterWriteIntent intent, int actor, CancellationToken token);
     Task CompleteAsync(MasterWriteIntent intent, int actor, int resultId, CancellationToken token);
+    Task CompleteSecurityAsync(MasterWriteIntent intent, int actor, int resultId, MasterWriteSecurityResult result, CancellationToken token);
     Task<MasterWriteResult> ReadAsync(Guid operationId, Guid epoch, byte[] proof, int actor, Guid session, CancellationToken token);
 }
 
@@ -45,6 +57,10 @@ public static class MasterWriteJournal
         "Catalog.warehouses.Create" or "Catalog.warehouses.Update" or "Catalog.warehouses.SetActive" => PermissionKeys.CatalogWarehousesWrite,
         "Catalog.employees.Create" or "Catalog.employees.Update" or "Catalog.employees.SetActive" => PermissionKeys.CatalogEmployeesWrite,
         "Catalog.customers.Create" or "Catalog.customers.Update" or "Catalog.customers.SetActive" => PermissionKeys.CatalogCustomersWrite,
+        "Security.User.Create" or "Security.User.Update" or "Security.User.SetActive" or "Security.User.SetPassword" or
+        "Security.User.SetMembership" or "Security.User.SetPermission" or "Security.User.Import" => PermissionKeys.SecurityUsersManage,
+        "Security.Role.Create" or "Security.Role.Update" or "Security.Role.SetActive" or
+        "Security.Role.SetPermission" or "Security.Role.Import" => PermissionKeys.SecurityRolesManage,
         _ => throw new WebOperationException("Operation.ResultUnavailable")
     };
 

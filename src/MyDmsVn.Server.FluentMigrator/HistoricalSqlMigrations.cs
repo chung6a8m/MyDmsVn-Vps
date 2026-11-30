@@ -158,3 +158,9 @@ public sealed class MasterWrite014 : ImmutableSqlMigration
 {
     protected override string ScriptName => "014_MasterWriteJournal.sql";
 }
+
+[Migration(15, "015_MasterWriteSecurity.sql")]
+public sealed class MasterWrite015 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "015_MasterWriteSecurity.sql";
+}

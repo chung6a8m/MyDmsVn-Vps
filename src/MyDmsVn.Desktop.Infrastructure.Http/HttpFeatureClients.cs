@@ -97,8 +97,10 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         public Task<ApiResponse<SecurityAdministrationResultDto>> MutateAsync(
             SecurityAdministrationMutationRequest request, CancellationToken token) =>
-            _operations.SendUnjournaledAsync<SecurityAdministrationResultDto>("Security.Mutate", null,
-                HttpMethod.Post, "/api/v1/security/mutations", request, _expectedVersion, token);
+            _operations.SendSecurityAsync<SecurityAdministrationResultDto>(
+                SecurityWriteProtocol.MutationKind((int)request.Target, (int)request.Operation), "Security.Mutate",
+                request.Operation == SecurityAdministrationOperationDto.Create ? null : request.TargetId,
+                "/api/v1/security/mutations", request, _expectedVersion, token);
 
         public Task<ApiResponse<PermissionAssignmentImportPreviewDto>> PreviewPermissionImportAsync(
             PermissionImportTargetTypeDto targetType, int targetId, string json, CancellationToken token) =>
@@ -109,8 +111,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         public Task<ApiResponse<PermissionAssignmentImportResultDto>> ApplyPermissionImportAsync(
             PermissionImportTargetTypeDto targetType, int targetId,
             PermissionAssignmentImportRequest request, CancellationToken token) =>
-            _operations.SendUnjournaledAsync<PermissionAssignmentImportResultDto>("Security.ApplyImport", targetId,
-                HttpMethod.Post, "/api/v1/security/import/apply",
+            _operations.SendSecurityAsync<PermissionAssignmentImportResultDto>(
+                SecurityWriteProtocol.ImportKind((int)targetType), "Security.ApplyImport", targetId,
+                "/api/v1/security/import/apply",
                 new { targetType = (int)targetType, targetId, json = request.Json,
                     expectedTargetRevision = request.ExpectedTargetRevision,
                     expectedCatalogDigest = request.ExpectedCatalogDigest }, _expectedVersion, token);

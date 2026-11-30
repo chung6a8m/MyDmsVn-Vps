@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
@@ -524,6 +524,13 @@ namespace MyDmsVn.Desktop.WinForms
                 RecoveredCatalog(dialog.RecoveredWrite.OperationKind) is CatalogKind kind &&
                 WorkspaceContent(OpenCatalog(kind)) is CatalogControl catalog)
                 _ = catalog.ReloadRecoveredResultAsync(id);
+            else if (dialog.RecoveredWrite?.OperationKind?.StartsWith("Security.", StringComparison.Ordinal) == true)
+            {
+                const string key = "security-administration";
+                if (!_documents.TryGetValue(key, out var page)) OpenSecurityAdministration();
+                else if (WorkspaceContent(page) is SecurityWorkspaceControl security)
+                    _ = security.ReloadAfterRecoveryAsync();
+            }
         }
 
         private static CatalogKind? RecoveredCatalog(string? operationKind)

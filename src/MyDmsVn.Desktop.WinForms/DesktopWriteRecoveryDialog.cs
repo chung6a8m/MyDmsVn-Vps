@@ -102,7 +102,8 @@ namespace MyDmsVn.Desktop.WinForms
                 "Route: " + pending.Route + Environment.NewLine +
                 "Target ID: " + (pending.TargetId?.ToString(CultureInfo.InvariantCulture) ?? "(create)") + Environment.NewLine +
                 "Deployment epoch: " + (pending.DeploymentEpoch ?? "(no journal)") + Environment.NewLine +
-                "Fingerprint SHA256: " + pending.Fingerprint + Environment.NewLine +
+                (pending.Kind.StartsWith("Security.", StringComparison.Ordinal) ? "Operation proof: " : "Fingerprint SHA256: ") +
+                    pending.Fingerprint + Environment.NewLine +
                 "Recorded at UTC: " + pending.CreatedUtc.ToString("O", CultureInfo.InvariantCulture);
         }
 

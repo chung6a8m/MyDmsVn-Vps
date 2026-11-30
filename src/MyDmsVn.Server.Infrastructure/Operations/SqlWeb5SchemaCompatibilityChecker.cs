@@ -11,6 +11,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
 {
     public static readonly IReadOnlyList<string> Scripts = SqlWebSchemaCompatibilityChecker.Scripts.Concat(new[] { "013_WebOperationTerminalResolution.sql" }).ToArray();
     public static readonly IReadOnlyList<string> MasterWriteScripts = Scripts.Concat(new[] { "014_MasterWriteJournal.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> SecurityWriteScripts = MasterWriteScripts.Concat(new[] { "015_MasterWriteSecurity.sql" }).ToArray();
     private readonly string _connectionString;
     private readonly bool _acceptMasterWrites;
     public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false)
@@ -37,7 +38,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
-        var allowed = acceptMasterWrites ? MasterWriteScripts : Scripts;
+        var allowed = acceptMasterWrites ? SecurityWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
             !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
@@ -47,8 +48,12 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
         }
-        var expectedFingerprint = scripts.Count == MasterWriteScripts.Count
-            ? SqlSchemaDefinitionFingerprint.Schema14 : SqlSchemaDefinitionFingerprint.Schema13;
+        var expectedFingerprint = scripts.Count switch
+        {
+            14 => SqlSchemaDefinitionFingerprint.Schema14,
+            15 => SqlSchemaDefinitionFingerprint.Schema15,
+            _ => SqlSchemaDefinitionFingerprint.Schema13
+        };
         return string.Equals(await SqlSchemaDefinitionFingerprint.ReadAsync(connection, cancellationToken).ConfigureAwait(false),
             expectedFingerprint, StringComparison.Ordinal) ? Result(SchemaCompatibilityStatus.Compatible) : Result(SchemaCompatibilityStatus.Partial);
     }
