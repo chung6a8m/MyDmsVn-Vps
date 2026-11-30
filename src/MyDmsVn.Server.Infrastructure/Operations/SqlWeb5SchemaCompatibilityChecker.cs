@@ -12,17 +12,23 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     public static readonly IReadOnlyList<string> Scripts = SqlWebSchemaCompatibilityChecker.Scripts.Concat(new[] { "013_WebOperationTerminalResolution.sql" }).ToArray();
     public static readonly IReadOnlyList<string> MasterWriteScripts = Scripts.Concat(new[] { "014_MasterWriteJournal.sql" }).ToArray();
     public static readonly IReadOnlyList<string> SecurityWriteScripts = MasterWriteScripts.Concat(new[] { "015_MasterWriteSecurity.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> TerminalWriteScripts = SecurityWriteScripts.Concat(new[] { "016_MasterWriteTerminal.sql" }).ToArray();
     private readonly string _connectionString;
     private readonly bool _acceptMasterWrites;
-    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false)
-    { _connectionString = connectionString; _acceptMasterWrites = acceptMasterWrites; }
+    private readonly bool _requireTerminalWrites;
+    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false)
+    {
+        _connectionString = connectionString;
+        _acceptMasterWrites = acceptMasterWrites || requireTerminalWrites;
+        _requireTerminalWrites = requireTerminalWrites;
+    }
     public async Task<SchemaCompatibilityResult> CheckAsync(CancellationToken cancellationToken)
     {
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites).ConfigureAwait(false);
+        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites).ConfigureAwait(false);
     }
-    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false)
+    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false)
     {
         using var command = connection.CreateCommand(); command.CommandTimeout = 30;
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
@@ -38,7 +44,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
-        var allowed = acceptMasterWrites ? SecurityWriteScripts : Scripts;
+        var allowed = acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
             !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
@@ -48,10 +54,13 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
         }
+        if (requireTerminalWrites && scripts.Count != TerminalWriteScripts.Count)
+            return Result(SchemaCompatibilityStatus.TooOld);
         var expectedFingerprint = scripts.Count switch
         {
             14 => SqlSchemaDefinitionFingerprint.Schema14,
             15 => SqlSchemaDefinitionFingerprint.Schema15,
+            16 => SqlSchemaDefinitionFingerprint.Schema16,
             _ => SqlSchemaDefinitionFingerprint.Schema13
         };
         return string.Equals(await SqlSchemaDefinitionFingerprint.ReadAsync(connection, cancellationToken).ConfigureAwait(false),

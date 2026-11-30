@@ -39,7 +39,7 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                     kinds = kinds.Concat(SecurityWriteProtocol.Kinds).ToArray();
                 return new MasterWriteContextResponse(MasterWriteProtocol.Version,
                     (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor,
-                    kinds.ToArray());
+                    kinds.ToArray(), await unit.Repository<IMasterWriteJournal>().IsTerminalAvailableAsync(token).ConfigureAwait(false));
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
             new ResolutionContextResponse(OperationHttpMapper.ResolutionVersion,
@@ -62,10 +62,13 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                 var result = await unit.Repository<IMasterWriteJournal>().ReadAsync(key.OperationId, key.Epoch,
                     key.Fingerprint, actor, session, token).ConfigureAwait(false);
                 var scope = MasterWriteProtocol.Scope(result.Kind) ?? throw new WebOperationException("Operation.ResultUnavailable");
+                var decision = result.Terminal;
                 return new MasterWriteResolutionResponse(MasterWriteProtocol.Version,
                     key.OperationId.ToString("D"), key.Epoch.ToString("D"), actor, result.Kind, scope.Method,
                     scope.Route, result.TargetId,
-                    Convert.ToHexStringLower(key.Fingerprint), "COMMITTED", result.ResultId, result.Security);
+                    Convert.ToHexStringLower(key.Fingerprint), decision == null ? "COMMITTED" : "NOT_EXECUTED", result.ResultId, result.Security,
+                    decision == null ? null : new TerminalResponse(decision.DecisionId.ToString("D"), decision.CaseId,
+                        OperationHttpMapper.Utc(decision.DecidedAtUtc)));
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
         {

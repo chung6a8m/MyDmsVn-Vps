@@ -24,8 +24,11 @@ internal static class HostServiceCollectionExtensions
         services.AddSingleton(deployment);
         services.AddSingleton(options);
         services.AddSingleton(deployment.Sessions);
-        if (MasterWriteProofKey.Load(configuration) is MasterWriteProofKey proofKey)
-            services.AddSingleton(proofKey);
+        var proofKey = MasterWriteProofKey.Load(configuration);
+        var requireMasterWrite = configuration["MYDMSVN_MASTER_WRITE_REQUIRED"] == "enabled";
+        if (requireMasterWrite && (proofKey == null || !options.Web5Enabled || !options.DesktopApiEnabled))
+            throw new InvalidOperationException("The coordinated Master Write deployment requires WEB5, Desktop API and a Host proof key.");
+        if (proofKey != null) services.AddSingleton(proofKey);
         services.AddSingleton<AuthAttemptLimiter>();
         services.TryAddSingleton<Serilog.ILogger>(_ => new Serilog.LoggerConfiguration()
             .WriteTo.Sink(new NativeOperationDiagnostics.JournalSink()).CreateLogger());
@@ -58,7 +61,8 @@ internal static class HostServiceCollectionExtensions
         services.AddSqlPersistence(deployment.ConnectionString);
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
-                ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled)
+                ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
+                    requireTerminalWrites: requireMasterWrite)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

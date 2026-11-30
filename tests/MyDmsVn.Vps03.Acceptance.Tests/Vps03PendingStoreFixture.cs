@@ -32,13 +32,13 @@ internal sealed class Vps03PendingStoreFixture : IDisposable
     internal string IntentPath => Vps03PendingStoreProcess.IntentPathFor(Origin);
     internal bool IntentExists => File.Exists(IntentPath);
 
-    internal static Vps03PendingStoreFixture Create()
+    internal static Vps03PendingStoreFixture Create(HttpPendingWriteRecord? record = null)
     {
         SecurityIdentifier owner;
         using (var identity = WindowsIdentity.GetCurrent())
             owner = identity.User ?? throw new InvalidOperationException("VPS03.PendingOwnerUnavailable");
         return new Vps03PendingStoreFixture(UniqueOrigin(),
-            Vps03PendingStoreProcess.CreateExchangeDirectory(), NewRecord(), owner);
+            Vps03PendingStoreProcess.CreateExchangeDirectory(), record ?? NewRecord(), owner);
     }
 
     internal static string UniqueOrigin() =>

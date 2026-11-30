@@ -441,6 +441,86 @@ namespace MyDmsVn.Desktop.Session.Tests
             Assert.NotEqual(proofs[0], proofs[1]);
         }
 
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        public async Task Master_write_confirmation_uses_displayed_identity_and_fresh_baseline(bool replacePending, bool relogin)
+        {
+            var options = new HttpDesktopOptions("https://master-terminal-" + Guid.NewGuid().ToString("N") + ".example");
+            var store = new WindowsHttpPendingWriteStore(options);
+            var secondProcessStore = new WindowsHttpPendingWriteStore(options);
+            var record = PendingStore.Record();
+            record.Protocol = MasterWriteProtocol.Version;
+            record.Kind = MasterWriteProtocol.ProductUpdate;
+            record.Method = "PUT";
+            record.Route = "/api/v1/catalog/products/2";
+            record.TargetId = 2;
+            store.Save(record);
+            var statusReads = 0;
+            var baselineReads = 0;
+            var decision = Guid.NewGuid().ToString("D");
+            var when = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
+            try
+            {
+                using var fixture = new Fixture(store, (message, _) =>
+                {
+                    if (IsLogin(message)) return Task.FromResult(Login(7));
+                    if (message.RequestUri!.AbsolutePath == "/api/v1/auth/logout")
+                        return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":{}}"));
+                    Assert.Equal(HttpMethod.Get, message.Method);
+                    if (message.RequestUri!.AbsolutePath == record.Route)
+                    {
+                        baselineReads++;
+                        Assert.Equal(record.OperationId, store.Load()!.OperationId);
+                        return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":{\"id\":2}}"));
+                    }
+                    statusReads++;
+                    Assert.EndsWith(record.OperationId + "/resolution", message.RequestUri.AbsolutePath);
+                    return Task.FromResult(Json(HttpStatusCode.OK, new JObject
+                    {
+                        ["data"] = new JObject
+                        {
+                            ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
+                            ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
+                            ["operationKind"] = record.Kind, ["method"] = record.Method,
+                            ["routeScope"] = "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
+                            ["requestFingerprint"] = record.Fingerprint, ["state"] = "NOT_EXECUTED",
+                            ["terminal"] = new JObject { ["decisionId"] = decision, ["caseId"] = "CASE_EXACT", ["decidedAtUtc"] = when }
+                        }
+                    }.ToString(Formatting.None)));
+                });
+                await fixture.SignIn();
+                var checkedResult = await fixture.Operations.CheckAsync(CancellationToken.None);
+                Assert.False(checkedResult.FenceReleased);
+                var certificate = checkedResult.Certificate!;
+                Assert.Equal(record.OperationId, certificate.Pending.OperationId);
+                if (replacePending)
+                {
+                    secondProcessStore.Clear(record);
+                    secondProcessStore.Save(PendingStore.Record());
+                }
+                if (relogin)
+                {
+                    await fixture.Session.SignOutAsync();
+                    await fixture.SignIn();
+                }
+                var blocked = replacePending || relogin;
+                var result = await fixture.Operations.AcceptCertifiedNotExecutedAsync(certificate, CancellationToken.None);
+                Assert.Equal(!blocked, result.FenceReleased);
+                Assert.Equal(blocked ? 1 : 2, statusReads);
+                Assert.Equal(blocked ? 0 : 1, baselineReads);
+                if (replacePending) Assert.NotEqual(record.OperationId, store.Load()!.OperationId);
+                else if (relogin) Assert.Equal(record.OperationId, store.Load()!.OperationId);
+                else Assert.Null(store.Load());
+            }
+            finally
+            {
+                var pending = store.Load();
+                if (pending != null) store.Clear(pending);
+            }
+        }
+
         private static bool IsLogin(HttpRequestMessage request) =>
             request.RequestUri!.AbsolutePath == "/api/v1/auth/login";
 

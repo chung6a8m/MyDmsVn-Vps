@@ -98,7 +98,7 @@ if ($routes.Count -ne 57 -or $actualIds.Count -ne 57 -or $expectedIds.Count -ne 
     $routeDifferences.Count -ne 0) { throw 'LaptopArtifact.RouteDrift' }
 $checks.Add('Actual native Host: all 57 frozen routes, runtime-only')
 
-$migrator = Run-Product $dotnet @((Join-Path $package 'migrator\MyDmsVn.Server.FluentMigrator.Cli.dll'), 'migrate', 'schema13') $runtimeEnvironment
+$migrator = Run-Product $dotnet @((Join-Path $package 'migrator\MyDmsVn.Server.FluentMigrator.Cli.dll'), 'migrate', 'schema16') $runtimeEnvironment
 if ($migrator.ExitCode -ne 2 -or $migrator.Error -notmatch '^Migration\.OperatorApprovalRequired:') { throw 'LaptopArtifact.MigrationGuardFailed' }
 $checks.Add('Actual FluentMigrator: refuses missing operator approval before SQL')
 $catalogResult = Run-Product (Join-Path $package 'security-admin\MyDmsVn.Server.DbMigrator.exe') @('permissions', 'list', '--format', 'json') @{}
@@ -124,7 +124,7 @@ if ($bootstrap.ExitCode -ne 2 -or $bootstrap.Error -notmatch '^SecurityBootstrap
 $checks.Add('Actual net48 security admin: ambiguous migration sources refused before SQL')
 
 $desktop = Run-Product (Join-Path $package 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test', '--LaptopTrialLaunchId=00000000000000000000000000000000') @{
-    MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:59443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
+    MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:59443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'master-write-v1'
 }
 if ($desktop.ExitCode -ne 0) { throw 'LaptopArtifact.DesktopSmokeFailed' }
 $checks.Add('Actual net48 x86 Desktop: login-form smoke and clean exit')

@@ -27,6 +27,7 @@ using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Application.Sales;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost;
+using MyDmsVn.Server.Infrastructure;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using Xunit;
@@ -778,9 +779,10 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             bool web6Failure = false, bool web6ContextFailure = false,
             bool web6ReceiptFailure = false, string? operationVariant = null,
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
-            string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null)
+            string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
+            (string Connection, CurrentUser User, Guid Session)? realSql = null)
         {
-            var clock = new FrozenClock();
+            IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
                 "active", new Dictionary<string, byte[]>
                 {
@@ -817,15 +819,22 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             builder.Services.AddSingleton<AuthAttemptLimiter>();
             builder.Services.AddScoped<CoreApiAdmissionMiddleware>();
             builder.Services.AddSingleton<ISecurityAuditReadiness, CoreSecurityAuditReadiness>();
-            builder.Services.AddSingleton<IWebAuthSessionStore>(state);
-            builder.Services.AddSingleton<IPermissionStore>(state);
-            builder.Services.AddSingleton<IUserStore>(state);
-            builder.Services.AddSingleton<IUserAccountValidator>(state);
             builder.Services.AddSingleton<ISecurityAuditSink>(state);
-            builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
-            builder.Services.AddSingleton<IPasswordHasher, TestPasswords>();
-            builder.Services.AddSingleton<ILegacyPasswordVerifier, TestPasswords>();
-            AddHandlers(builder.Services, state);
+            if (realSql is { } sql)
+            {
+                builder.Services.AddSqlPersistence(sql.Connection);
+            }
+            else
+            {
+                builder.Services.AddSingleton<IWebAuthSessionStore>(state);
+                builder.Services.AddSingleton<IPermissionStore>(state);
+                builder.Services.AddSingleton<IUserStore>(state);
+                builder.Services.AddSingleton<IUserAccountValidator>(state);
+                builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
+                builder.Services.AddSingleton<IPasswordHasher, TestPasswords>();
+                builder.Services.AddSingleton<ILegacyPasswordVerifier, TestPasswords>();
+                AddHandlers(builder.Services, state);
+            }
             builder.Services.AddVps10NativeApi();
 
             var app = builder.Build();
@@ -871,8 +880,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
 
             var address = app.Services.GetRequiredService<IServer>()
                 .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            var user = CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true);
-            var session = new WebAuthSessionToken(SessionId, user,
+            var user = realSql?.User ?? CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true);
+            var session = new WebAuthSessionToken(realSql?.Session ?? SessionId, user,
                 "22222222-2222-4222-8222-222222222222", clock.UtcNow.AddDays(7), clock.UtcNow.AddDays(30));
             var token = new AccessTokenIssuer(options, clock).Issue(session).Value;
             return new DesktopLiveFixture(app, new HttpClient { BaseAddress = new Uri(address) }, token, errors, state);
@@ -1086,6 +1095,11 @@ public sealed class Vps05cDesktopRouteLiveParityTests
                 return ValueTask.FromResult<ErrorOr<TResult>>(_result(request));
             }
         }
+    }
+
+    private sealed class LiveSqlClock : IUtcClock
+    {
+        public DateTime UtcNow => DateTime.UtcNow;
     }
 
     private sealed class FrozenClock : IUtcClock

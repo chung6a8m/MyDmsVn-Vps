@@ -520,10 +520,12 @@ namespace MyDmsVn.Desktop.WinForms
             using var dialog = new DesktopWriteRecoveryDialog(_writeRecovery);
             dialog.ShowDialog(this);
             UpdateRecoveryIndicator();
-            if (dialog.RecoveredWrite?.ResultId is int id &&
-                RecoveredCatalog(dialog.RecoveredWrite.OperationKind) is CatalogKind kind &&
-                WorkspaceContent(OpenCatalog(kind)) is CatalogControl catalog)
-                _ = catalog.ReloadRecoveredResultAsync(id);
+            if (RecoveredCatalog(dialog.RecoveredWrite?.OperationKind) is CatalogKind kind)
+            {
+                var page = OpenCatalog(kind);
+                if (dialog.RecoveredWrite?.ResultId is int id && WorkspaceContent(page) is CatalogControl catalog)
+                    _ = catalog.ReloadRecoveredResultAsync(id);
+            }
             else if (dialog.RecoveredWrite?.OperationKind?.StartsWith("Security.", StringComparison.Ordinal) == true)
             {
                 const string key = "security-administration";

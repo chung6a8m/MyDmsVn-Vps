@@ -225,7 +225,7 @@ try {
     $env:URLS = 'https://0.0.0.0:50443'
     try {
         $desktopInfo = New-LaptopTrialProcessStartInfo -Executable (Join-Path $package $required[3]) -Arguments @('--smoke-test') -WorkingDirectory $package -Settings @{
-            MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:50443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
+            MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:50443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'master-write-v1'
         }
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_SQL_CONNECTION_STRING')) 'Desktop child excludes inherited SQL secret'
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('MYDMSVN_WEB_JWT_KEYS')) 'Desktop child excludes inherited JWT secret'
@@ -233,7 +233,7 @@ try {
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('Kestrel__Endpoints__Unexpected__Url')) 'inherited general Kestrel configuration cannot override loopback binding'
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('Kestrel:Endpoints:Public:Url')) 'colon-separated inherited Kestrel configuration cannot add a public listener'
         Check (-not $desktopInfo.EnvironmentVariables.ContainsKey('URLS')) 'inherited general URL configuration cannot override loopback binding'
-        Check ($desktopInfo.EnvironmentVariables['MYDMSVN_DESKTOP_OPERATION_MODE'] -ceq 'web5') 'Desktop gets explicit operation mode'
+        Check ($desktopInfo.EnvironmentVariables['MYDMSVN_DESKTOP_OPERATION_MODE'] -ceq 'master-write-v1') 'Desktop gets explicit operation mode'
     } finally {
         Remove-Item Env:MYDMSVN_WEB_SQL_CONNECTION_STRING, Env:MYDMSVN_WEB_JWT_KEYS, Env:ASPNETCORE_Kestrel__Certificates__Default__Password, Env:Kestrel__Endpoints__Unexpected__Url, Env:URLS -ErrorAction SilentlyContinue
         [Environment]::SetEnvironmentVariable('Kestrel:Endpoints:Public:Url', $null, 'Process')

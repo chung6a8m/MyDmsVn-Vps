@@ -17,6 +17,7 @@ namespace MyDmsVn.Desktop.WinForms
         private readonly Button _check;
         private readonly Button _accept;
         private bool _checking;
+        private DesktopWriteCertificate? _certificate;
 
         public DesktopWriteRecoveryDialog(IDesktopWriteRecovery recovery)
         {
@@ -102,14 +103,23 @@ namespace MyDmsVn.Desktop.WinForms
                 "Route: " + pending.Route + Environment.NewLine +
                 "Target ID: " + (pending.TargetId?.ToString(CultureInfo.InvariantCulture) ?? "(create)") + Environment.NewLine +
                 "Deployment epoch: " + (pending.DeploymentEpoch ?? "(no journal)") + Environment.NewLine +
-                (pending.Kind.StartsWith("Security.", StringComparison.Ordinal) ? "Operation proof: " : "Fingerprint SHA256: ") +
-                    pending.Fingerprint + Environment.NewLine +
+                RecoveryProofDisplay(pending) + Environment.NewLine +
                 "Recorded at UTC: " + pending.CreatedUtc.ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        private static string RecoveryProofDisplay(DesktopPendingWriteInfo pending)
+        {
+            if (!pending.Kind.StartsWith("Security.", StringComparison.Ordinal))
+                return "Fingerprint SHA256: " + pending.Fingerprint;
+            return pending.Protocol == "readback"
+                ? "Operation proof: retained in protected historical record"
+                : "Operation proof: " + pending.Fingerprint;
         }
 
         private async System.Threading.Tasks.Task CheckAsync()
         {
             _checking = true;
+            _certificate = null;
             _check.Enabled = false;
             _accept.Enabled = false;
             try
@@ -117,10 +127,11 @@ namespace MyDmsVn.Desktop.WinForms
                 var result = await _recovery.CheckAsync(_lifetime.Token);
                 if (IsDisposed) return;
                 _status.Text = result.State + ": " + result.Explanation +
-                    (result.CaseId == null ? "" : Environment.NewLine + "Operator case: " + result.CaseId);
+                    (result.Certificate == null ? "" : Environment.NewLine + "Operator case: " + result.Certificate.CaseId +
+                        Environment.NewLine + "Decision: " + result.Certificate.DecisionId + " at " + result.Certificate.DecidedAtUtc);
                 if (result.FenceReleased && result.OperationKind != null) RecoveredWrite = result;
-                _accept.Enabled = result.State == "NOT_EXECUTED" && !result.FenceReleased &&
-                    !string.IsNullOrEmpty(result.CaseId);
+                _certificate = result.Certificate;
+                _accept.Enabled = _certificate != null;
                 RefreshIdentity();
             }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -144,20 +155,24 @@ namespace MyDmsVn.Desktop.WinForms
 
         private async System.Threading.Tasks.Task AcceptAsync()
         {
+            var certificate = _certificate;
+            if (certificate == null || _recovery is not IExactDesktopWriteRecovery exact) return;
             if (MessageBox.Show(this,
-                "Accept ONLY the current exact server-audited NOT_EXECUTED certificate? " +
-                "The original command will never be resent. Refresh the authoritative baseline before a NEW operation.",
+                "Accept the server-audited NOT_EXECUTED certificate for operation " + certificate.Pending.OperationId +
+                " (case " + certificate.CaseId + ")? Desktop will check it again before continuing from current data.",
                 "Confirm terminal certificate", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
+            _checking = true;
+            _certificate = null;
             _check.Enabled = false;
             _accept.Enabled = false;
             try
             {
-                // The service independently rereads and validates the certificate at click time.
-                var result = await _recovery.AcceptCertifiedNotExecutedAsync(_lifetime.Token);
+                var result = await exact.AcceptCertifiedNotExecutedAsync(certificate, _lifetime.Token);
                 if (IsDisposed) return;
                 _status.Text = result.State + ": " + result.Explanation;
+                if (result.FenceReleased && result.OperationKind != null) RecoveredWrite = result;
                 RefreshIdentity();
             }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -166,7 +181,11 @@ namespace MyDmsVn.Desktop.WinForms
                 if (!IsDisposed)
                     _status.Text = "UNKNOWN: Certificate verification failed. The write remains fenced.";
             }
-            finally { if (!IsDisposed) _check.Enabled = _recovery.Pending != null; }
+            finally
+            {
+                _checking = false;
+                if (!IsDisposed) _check.Enabled = _recovery.Pending != null;
+            }
         }
 
         protected override void Dispose(bool disposing)
