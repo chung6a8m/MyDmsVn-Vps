@@ -143,6 +143,7 @@ jobs:
           sql "ALTER DATABASE [$existing] SET MULTI_USER;"
           sql "USE [$existing]; CREATE USER mw_a_runtime WITHOUT LOGIN; CREATE USER mw_a_migration WITHOUT LOGIN;"
           for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            echo "Applying reviewed grants: $grants"
             docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
               /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
               -v WebRuntimeUser=mw_a_runtime MigrationUser=mw_a_migration < "deployment/sql/$grants"
