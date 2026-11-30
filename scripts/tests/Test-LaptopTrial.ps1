@@ -339,9 +339,6 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
                 Refuses { Stop-LaptopTrialOwnedProcesses -Processes @([pscustomobject]@{ kind = 'host'; identity = $wrong }) -PackageHash $hash } ('real child is not terminated for wrong ' + $field)
                 Check (-not $owned.HasExited) 'unmatched live process remains alive'
             }
-            & $module { param($i,$h) Stop-LaptopTrialFailedStart $false $i $h } $child $hash
-            Check (-not $owned.HasExited) 'failed readiness never stops a preexisting Host'
-
             $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
             $socket.Start(); $port = ([Net.IPEndPoint] $socket.LocalEndpoint).Port; $socket.Stop()
             $configuration = $valid | ConvertTo-Json | ConvertFrom-Json
@@ -368,11 +365,11 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 
             $failedLog = Join-Path $state 'failed-start'
             $failedInfo = New-LaptopTrialProcessStartInfo -Executable $executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "[Console]::WriteLine('failed-start-log'); Start-Sleep -Seconds 90") -WorkingDirectory $state -Settings @{}
-            $failedIdentity = & $module { param($i,$h,$l) Start-LaptopTrialProcess $i $h $l } $failedInfo $hash $failedLog
-            $failedProcess = [Diagnostics.Process]::GetProcessById([int] $failedIdentity.pid)
+            $failedStart = & $module { param($i,$h,$l) Start-LaptopTrialProcess $i $h $l -KeepHandle } $failedInfo $hash $failedLog
+            $failedProcess = $failedStart.process
             [void] $failedProcess.Handle
             try {
-                & $module { param($i,$h) Stop-LaptopTrialFailedStart $true $i $h } $failedIdentity $hash
+                & $module { param($process) Stop-LaptopTrialCreatedProcess $process } $failedProcess
                 Check ($failedProcess.WaitForExit(1000)) 'failed start stops only its freshly created verified Host'
                 Check (Test-Path -LiteralPath ($failedLog + '.stdout.log')) 'failed-start cleanup retains diagnostic logs'
             } finally {
@@ -387,6 +384,9 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
         & icacls.exe $secretPath /grant '*S-1-5-32-545:(R)' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'TEST FAIL: failed to set fixture DACL' }
         Refuses { Read-LaptopTrialProtectedJson -Path $secretPath } 'broad private-state ACL refused before decryption'
+
+        . (Join-Path $PSScriptRoot 'Test-LaptopTrialRecovery.ps1')
+        Test-LaptopTrialRecovery $module $package $scratch $valid $FixtureTrustStore
     }
 
     Write-Output ('LAPTOP_TRIAL_TESTS_PASS: passed=' + $script:passed + '; windows=' + $Windows.IsPresent)
