@@ -106,11 +106,11 @@ Giữ legacy net48 host và immutable oracles phục vụ differential trong đ�
 
 ## 8. Kiểm chứng và phạm vi được phép
 
-Tái sử dụng bộ 57-route/293-case SQL-free differential cùng targeted binding/serializer tests. Bổ sung HTTP tests qua Kestrel cho native routes; tests chỉ gọi converter hoặc controller trực tiếp không chứng minh middleware/error precedence. SQL mutation/concurrency/inventory/recovery cần disposable SQL gate phù hợp; Desktop cần Windows net48 build và tests, có observed UI exercise khi luồng UI thay đổi.
+Tái sử dụng bộ 57-route/293-case SQL-free differential cùng targeted binding/serializer tests. Bổ sung HTTP tests qua Kestrel cho native routes; tests chỉ gọi converter hoặc controller trực tiếp không chứng minh middleware/error precedence. SQL mutation/concurrency/inventory/recovery cần disposable SQL gate phù hợp; Desktop cần Windows net48 build, tests và kiểm tra UI phù hợp trong A khi luồng UI thay đổi. Chạy binary trial B theo nhu cầu Owner, không tự tạo B gate sau mỗi thay đổi UI.
 
 Các culture tối thiểu: `vi-VN`, `en-US`, `de-DE`, invariant; restore culture sau test và tránh process-global culture race. Thêm timezone boundary cho ngày/thời điểm. Chạy valid/invalid numeric vectors, missing/null/false, duplicate/unknown/Unicode, canonical Base64 differences, query grammar, body/content-type, 404/405, cookies, fingerprint, restart/replay/cursor, scope/cancellation và feature-enabled/disabled paths.
 
-VPS-10 có thể phát triển trên môi trường DEV/disposable hiện hữu trong khi VPS-08/09 còn nghĩa vụ vận hành riêng. Không đặt production closeout làm điều kiện để bắt đầu refactor, cũng không dùng refactor để closeout các nghĩa vụ đó. Thực hiện theo [test policy](../testing/test-policy.md); ghi actual counts/environment/SHA, không coi skipped hoặc historical PASS là kết quả mới.
+[OWN-VPS-06](../decisions/OWN-VPS-06.md), có hiệu lực từ 2026-11-30, quy định A thường xuyên, B theo nhu cầu và C/D dùng tài liệu với phản hồi qua Owner. VPS-08/09 không còn là nghĩa vụ vận hành thường trực chặn A/B hoặc phát hành binary; các tool chuyên biệt vẫn giữ kiểm tra của chính chúng khi được yêu cầu dùng. Giữ [test policy](../testing/test-policy.md), actual counts/environment/SHA và mọi kết quả lịch sử; không coi skipped hoặc historical PASS là kết quả mới. Native Windows protected audit và binary-only B packaging là phần triển khai tiếp theo, chưa được tài liệu này xác nhận.
 
 ## 9. Tài liệu kỹ thuật chính thức
 

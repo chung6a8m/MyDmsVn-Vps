@@ -1,5 +1,7 @@
 # Issue #7 — UNKNOWN write recovery (VPS-03, operator runbook)
 
+**Lifecycle scope — 2026-11-30:** [OWN-VPS-06](../decisions/OWN-VPS-06.md) governs current A/B work and C/D handoff. The status, PR-draft instruction, attended checkpoint and VPS-09 release obligation below describe the historical Issue #7 candidate; they do not require repeating physical acceptance for every PR or publication. Use the recovery contract applicable to the delivered package; preserve actor authorization, separate operator/runtime authority, durable pending state and all fail-closed/no-force-clear behavior. Roles do not automatically require a second human, and this notice does not alter product permissions or turn old observations into new PASS.
+
 **Status (17 November 2026):** exact package SHA `6baa1e8` passed Issue #7 acceptance 15/15, four SQL-free suites 1,299/1,299, and nine Native checkpoints with verified ledger-backed cleanup and exact Desktop/Host hash binding. This is **not** production acceptance. **No automatic replay.** This runbook is scoped to this repository and the exact deployed origin, schema, and commit. Maintain PR #6 as Draft until final-HEAD CI, re-review, and merge.
 
 ## Durable owner boundary
@@ -53,7 +55,7 @@ These routes have no WEB4/WEB5 operation journal. They now persist an owner-scop
 
 The original request body is intentionally **not** persisted. Therefore client-only comparison cannot establish exact effects from a hash. The Desktop reports `READBACK_OBSERVED` while retaining UNKNOWN. A separate **audited, authorized reconciliation/release contract** for unjournalled writes must be agreed and implemented; until then, operator inspection/evidence cannot automatically clear this fence. Do not add a local "force clear" UI or equate a target GET with exact original write proof.
 
-## Required independent acceptance before Issue #7 closure
+## Historical acceptance before Issue #7 closure
 
 | Category | Expected oracle |
 | --- | --- |

@@ -1,5 +1,7 @@
 # VPS-07B — safe SQL Server migration operator runbook
 
+**Lifecycle scope — 2026-11-30:** [OWN-VPS-06](../decisions/OWN-VPS-06.md) prospectively replaces the standing VPS-08/VPS-09 release obligations below. This remains migration reference material for the selected package/database in A, requested B or manual C; its SQL2022 observations are historical, not SQL Server 2017 or customer-production evidence. Role labels may be fulfilled by one solo developer and do not add a second-human prerequisite. Keep actual database authorization, distinct runtime/migration identities, read-only verification, writer drain, backup/restore, schema admission and failure checks unchanged. This policy does not authorize a migration or bypass the CLI safeguards.
+
 **Status:** VPS-07B migration procedure independently reviewed and exercised on **disposable SQL2022** ([PR #26](https://github.com/chung6a8m/MyDmsVn-Vps/pull/26)); **not approved for real business databases, protected staging or production**. Owner decision [OWN-VPS-02](../decisions/OWN-VPS-02.md) mandates fresh and independently proven existing-database paths. Protected staging is VPS-08 and release authorization belongs to VPS-09.
 
 ## Preconditions and trust boundary

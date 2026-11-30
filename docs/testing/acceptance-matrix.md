@@ -1,8 +1,12 @@
-# Acceptance matrix — independent quality gates
+# Acceptance matrix — recorded quality checkpoints
 
-Legend: `PASS` = verified evidence at recorded SHA/environment; `NOT RUN` = no execution; `OPEN` = work required; `N/A` = outside current increment. Previous repo results are never imported.
+**Current policy:** [OWN-VPS-06](../decisions/OWN-VPS-06.md) and the [test policy](test-policy.md). The [roadmap](../roadmap/README.md) is the only live status authority. This matrix preserves historical checkpoint observations and the exit criteria written for those increments; it is not a list of new mandatory environments for every PR or release.
 
-| Scope | Current evidence / status | Later exit gate | Required evidence |
+A retains applicable tests/CI and scoped source acceptance. B is an on-demand trial of selected published binaries on the Owner's Windows laptop and real SQL Server 2017 Developer; absent a request, B is **NOT REQUESTED**. C/D consume product and documentation, with Owner-triaged feedback returning to A/B. The old protected-stage, distinct-runner, delayed-review and signed-packet entries below remain historical/specialized-tooling contracts. They do not impose those activities on regular A/B. Their retained executable checks still apply when that tooling is explicitly invoked.
+
+Legend: `PASS` = verified evidence at recorded SHA/environment; `NOT RUN` = no execution; `OPEN` = work outstanding at that checkpoint; `N/A` = outside that increment. Previous repo results are never imported. Historical NOT RUN, source-only and physical observations are preserved; SQL2022 or schema-13 evidence does not establish SQL Server 2017 execution.
+
+| Scope | Recorded evidence / checkpoint status | Original exit gate | Evidence required by that checkpoint |
 | --- | --- | --- | --- |
 | Source import identity | PASS (VPS-00A only) | Preserve source attribution | `docs/import/README.md` and checksum manifest |
 | Local ProjectReferences, no submodules | PASS at `72ceef5` (run #3) (static) | Every future PR | `scripts/verify-vps-foundation.py` report and GitHub Actions log |
@@ -26,4 +30,4 @@ Legend: `PASS` = verified evidence at recorded SHA/environment; `NOT RUN` = no e
 | VPS deploy hardening/recovery | **VPS-08 SOURCE-ONLY MERGED**, 10/10 required source-HEAD workflows SUCCESS; protected staging **SKIPPED / NOT PASS** | VPS-08 Issue #11 + VPS-09 | [VPS-08 source closeout](../evidence/vps-08-linux-deployment.md): OWN-VPS-04 Environment policy and delayed second pass, real systemd/Nginx/TLS, reboot, rollback and SQL/audit reconciliation are NOT VERIFIED |
 | Integrated release approval | **VPS-09 SOURCE IMPLEMENTATION IN PROGRESS; RELEASE BLOCKED / NOT PRODUCTION READY** | VPS-09 Issue #12 | [VPS-09 14-gate register](vps-09-gates.json), [ledger](../evidence/vps-09-integrated-closeout.md), [runbook](../runbooks/vps-09-integrated-acceptance.md). 57/293 SQL-free inventory is not the real-SQL stage; requires attended Windows x86, deployed Linux net10, isolated SQL13, separate read-only Oracles, complete final SHA CI, a signed packet, and the Owner's delayed decision on a distinct runner. The exception carries `NO_INDEPENDENT_HUMAN_REVIEW`. |
 
-Those four successful VPS-00B checks apply to the named pre-review run #3 SHA. Review-fix commits require a new final-HEAD CI run; the definitive post-review SHA, CI URL and merge result are recorded in PR #1 to avoid a self-referential evidence commit. Entries marked OPEN may be updated only with final-head evidence, and `docs/roadmap/README.md` remains the sole live status authority. See [baseline evidence](../evidence/vps-00b-baseline.md).
+Those four successful VPS-00B checks apply to the named pre-review run #3 SHA. Review-fix commits require a new final-HEAD CI run; the definitive post-review SHA, CI URL and merge result are recorded in PR #1 to avoid a self-referential evidence commit. An old OPEN/NOT RUN entry is not retroactively PASS because the current lifecycle changed. Record any later execution with its own version/environment and use the current roadmap for present disposition; ordinary A completion follows OWN-VPS-06 rather than the historical physical closeout sequence. See [baseline evidence](../evidence/vps-00b-baseline.md).

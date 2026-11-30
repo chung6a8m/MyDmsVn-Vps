@@ -2,13 +2,19 @@
 
 Scope: [Issue #11](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11), [PR #27](https://github.com/chung6a8m/MyDmsVn-Vps/pull/27), Owner decisions OWN-VPS-01/02 and the candidate-scoped OWN-VPS-04 exception. This document is an **operator procedure**, not proof that a VPS or protected SQL environment exists. Live status belongs only to [roadmap README](../roadmap/README.md).
 
+## Current lifecycle boundary
+
+[OWN-VPS-06](../decisions/OWN-VPS-06.md) governs ordinary A/B and [C/D handoff](product-handoff.md). The installation, configuration, rollout and recovery instructions here are deployment reference material for the Owner/customer. They do not impose a standing project duty to provision a VPS, monitor customer infrastructure or repeatedly collect physical acceptance evidence.
+
+The protected staging prerequisites and acceptance ledger below retain the older OWN-VPS-04 candidate protocol. That specialized protocol is optional and is not an A completion, on-demand B or binary-publication gate. Its scripts/workflows still enforce their admission, signatures and safety checks when explicitly invoked. Missing historical staging remains NOT VERIFIED; no result is promoted to PASS by this policy change. Runtime authentication, TLS, restricted SQL, protected audit and safe rollout behavior remain required for the deployment being performed. Roles in current handoff identify responsibilities; they do not require another person by default.
+
 ## Target and trust boundaries
 
 Reference design: Nginx with validated HTTPS certificate at the public hostname; private ASP.NET Core net10 Kestrel only at 127.0.0.1:5080; systemd dedicated unprivileged identity mydmsvn; restricted SQL Server runtime principal over verified encrypted TLS. SQL Server need not be on the VPS. In VPS-08 reverse-proxy mode, the Host also validates that SqlClient is configured for mandatory/strict encrypted transport with server certificate verification; optional encryption or TrustServerCertificate=true refuses startup. Nginx overwrites X-Forwarded-For with the immediate client IP, sends exactly https as X-Forwarded-Proto, preserves the exact public Host, and supplies a private proxy token from a root-owned include. Kestrel rejects unauthenticated, unknown, chained and non-loopback forwarding before ASP.NET Core forwards only For and Proto from 127.0.0.1. Never set ASPNETCORE_FORWARDEDHEADERS_ENABLED=true, expose Kestrel publicly or use a wildcard known proxy.
 
 Three secrets (restricted SQL string, JWT signing allowlist and proxy token) are loaded via systemd LoadCredential into the wrapper and exported to the child process. The wrapper must resolve each credential filename only after binding its `name` argument; VPS-08 source gates execute the real loader against isolated credential fixtures to catch Bash same-`local` expansion errors. The existing application reads them from environment: they remain accessible to root and the same service identity. Do not co-host untrusted code under that user. Nginx and Kestrel must use the identical independently generated token (at least 32 bounded ASCII characters), never committed to GitHub or printed in logs. Rotate it by a coordinated service+proxy change. The non-secret runtime.env must contain the exact HTTPS public origin and issuer, web5/exact13 mode, existing superuser binding and approved WEB6 protected candidate values.
 
-## Protected staging prerequisites
+## Retained candidate protocol — protected staging prerequisites
 
 1. Independently reviewed **isolated nonproduction SQL13**, compatible verified DbUp/FluentMigrator journal bridge and schema fingerprint, tested backups/restores, restricted runtime principal and a **separate read-only SQL Oracle**. All SQL connections verify a trusted CA and hostname with Encrypt=True and TrustServerCertificate=False. No production account, database or shared backup. The Host must never auto-migrate. Use [VPS-07B migration procedure](vps-07b-sql-migration.md).
 2. Dedicated staging Linux machine with monitored disk, systemd, Nginx, ASP.NET Core Runtime 10, approved firewall and TLS certificate. Allow external 443 only, never internet 5080/SQL. Configure protected audit pre-provisioning from the [VPS-04B runbook](vps-04b-protected-audit.md): private candidate root 0700, regular file 0600 created only once with exclusive/no-follow flags and fsync. Do not truncate or independently rotate the audit file.
@@ -60,9 +66,9 @@ The root-owned rollout helper refuses symlinks, group/other-writable artifacts o
     sudo /usr/local/libexec/vps08-rollout rollback PREVIOUS_40_HEX_SHA https://staging.example/api/v1/health
     sudo /usr/local/libexec/vps08-rollout rollback CANDIDATE_40_HEX_SHA https://staging.example/api/v1/health
 
-Verify a direct unauthenticated loopback HTTP request (Host matching staging domain) gets HTTP 400, while public HTTPS health succeeds. Wrong Host, tampered credential, chained/unknown forwarded headers must be refused. Preserve protected audit records and inspect systemd journal privately (never upload raw tokens, SQL strings or audit data). Monitor TLS expiration, process restarts, audit inode/disk capacity and DB reachability.
+Verify a direct unauthenticated loopback HTTP request (Host matching staging domain) gets HTTP 400, while public HTTPS health succeeds. Wrong Host, tampered credential, chained/unknown forwarded headers must be refused. Preserve protected audit records and inspect systemd journal privately (never upload raw tokens, SQL strings or audit data). The deployment operator uses these instructions to monitor TLS expiration, process restarts, audit inode/disk capacity and DB reachability in C/D. The project receives incidents through the Owner; this is not an automatically scheduled agent task.
 
-## Acceptance ledger: strict external evidence needed
+## Retained candidate protocol — external acceptance ledger
 
 | ID | Real staged test | Status absent actual protected VPS |
 | --- | --- | --- |

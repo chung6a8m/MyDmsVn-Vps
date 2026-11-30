@@ -1,5 +1,7 @@
 # OWN-VPS-04 — Single-Owner VPS-08/VPS-09 closeout exception
 
+> **Prospective scope update — 2026-11-30:** [OWN-VPS-06](OWN-VPS-06.md) governs regular A/B development and C/D handoff. The decision below is retained as the historical, narrowly scoped candidate protocol. Its two-runner, delayed-review and signed-packet requirements are not default gates for A completion, B requests or binary publication. Existing specialized tools still enforce their actual admission, signature and safety rules if explicitly invoked; no historical result or approval is rewritten.
+
 - **Status:** APPROVED
 - **Decision date:** 2026-11-19
 - **Chosen option:** Single-Owner exception with compensating technical controls
