@@ -183,24 +183,47 @@ try {
         $hash = (Test-LaptopTrialPackage $package).ManifestHash
         $executable = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $launcher = Join-Path $scratch 'launch-child.ps1'
+        $childScript = Join-Path $scratch 'owned-child.ps1'
+        $launcherExitedSignal = Join-Path $state 'launcher-exited.signal'
         $record = Join-Path $state 'child.json'
         $logPrefix = Join-Path $state 'child'
         @'
-param($ModulePath, $Executable, $Directory, $LogPrefix, $Record, $Hash)
+param($LauncherExitedSignal)
+$deadline = [DateTime]::UtcNow.AddSeconds(30)
+while (-not [IO.File]::Exists($LauncherExitedSignal) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+if (-not [IO.File]::Exists($LauncherExitedSignal)) { exit 3 }
+[Console]::WriteLine('after-launcher-exit')
+Start-Sleep -Seconds 90
+'@ | Set-Content -LiteralPath $childScript -Encoding UTF8
+        @'
+param($ModulePath, $Executable, $Directory, $LogPrefix, $Record, $Hash, $ChildScript, $LauncherExitedSignal)
 $ErrorActionPreference = 'Stop'
 Import-Module $ModulePath -Force
-$info = New-LaptopTrialProcessStartInfo -Executable $Executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "Start-Sleep -Milliseconds 700; [Console]::WriteLine('after-launcher-exit'); Start-Sleep -Seconds 90") -WorkingDirectory $Directory -Settings @{}
+$info = New-LaptopTrialProcessStartInfo -Executable $Executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $ChildScript, $LauncherExitedSignal) -WorkingDirectory $Directory -Settings @{}
 $identity = & (Get-Module LaptopTrial.Runtime) { param($i,$h,$l) Start-LaptopTrialProcess $i $h $l } $info $Hash $LogPrefix
 $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
 '@ | Set-Content -LiteralPath $launcher -Encoding UTF8
-        & $executable -NoLogo -NoProfile -NonInteractive -File $launcher $modulePath $executable $state $logPrefix $record $hash
-        Check ($LASTEXITCODE -eq 0) 'separate Windows launcher exits successfully'
+        # A native PowerShell pipeline drains inherited output pipes until all
+        # descendants close them. Wait only for the launcher handle, with no
+        # redirected outer streams, so that wait cannot consume the child's life.
+        $launcherInfo = New-LaptopTrialProcessStartInfo -Executable $executable -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $launcher, $modulePath, $executable, $state, $logPrefix, $record, $hash, $childScript, $launcherExitedSignal) -WorkingDirectory $scratch -Settings @{}
+        $launcherProcess = [Diagnostics.Process]::Start($launcherInfo)
+        try {
+            [void] $launcherProcess.Handle
+            Check ($launcherProcess.WaitForExit(10000)) 'separate Windows launcher exits while its child is still waiting'
+            Check ($launcherProcess.ExitCode -eq 0) 'separate Windows launcher exits successfully'
+        } finally {
+            if (-not $launcherProcess.HasExited) { $launcherProcess.Kill(); [void] $launcherProcess.WaitForExit(5000) }
+            $launcherProcess.Dispose()
+        }
         $child = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
         $owned = [Diagnostics.Process]::GetProcessById([int] $child.pid)
         [void] $owned.Handle
         $originFile = $null
         $originCreated = $false
         try {
+            Check (-not $owned.HasExited) 'real child outlives the separate Windows launcher'
+            [IO.File]::WriteAllText($launcherExitedSignal, 'launcher exited')
             $deadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $deadline -and -not ([IO.File]::ReadAllText($logPrefix + '.stdout.log')).Contains('after-launcher-exit')) { Start-Sleep -Milliseconds 100 }
             Check ([IO.File]::ReadAllText($logPrefix + '.stdout.log').Contains('after-launcher-exit')) 'redirected log stays usable after the launcher exits'
