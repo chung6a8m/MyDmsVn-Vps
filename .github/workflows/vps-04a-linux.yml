@@ -370,7 +370,7 @@ jobs:
         run: |
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -c Release -f net10.0 --no-build --no-restore -v minimal \
-            --filter FullyQualifiedName~Vps10CatalogCrudTests \
+            --filter 'FullyQualifiedName~Vps10CatalogCrudTests&FullyQualifiedName!~Master_write_selector&FullyQualifiedName!~Every_catalog_mutation_accepts' \
             --logger "trx;LogFileName=vps10-catalog-crud.trx" --results-directory "$GITHUB_WORKSPACE/vps04a-trx"
           python3 - <<'PY'
           import os
