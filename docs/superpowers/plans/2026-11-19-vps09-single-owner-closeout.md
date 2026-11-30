@@ -1,5 +1,7 @@
 # VPS-09 Single-Owner Closeout Implementation Plan
 
+**Historical plan; lifecycle precedence updated 2026-11-30.** [OWN-VPS-06](../../decisions/OWN-VPS-06.md) supersedes this plan's standing two-runner, 24-hour delayed review, signed-packet and infrastructure-provisioning obligations for ordinary A/B work. A retains applicable tests/CI and source review; B runs only on Owner request; C/D use handoff documentation and return incidents through the Owner. The plan below records the original specialized protocol and is not an active task queue. Existing tools still enforce these packet, signature and safety checks if explicitly invoked. Preserve the historical evidence; this notice does not claim physical acceptance or issue closure.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add the explicitly approved single-Owner governance mode needed to collect genuine VPS-08/VPS-09 operational evidence, while preserving every technical acceptance gate and refusing to claim completion without real infrastructure evidence.

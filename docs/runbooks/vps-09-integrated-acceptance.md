@@ -4,9 +4,17 @@ Scope: [Issue #12](https://github.com/chung6a8m/MyDmsVn-Vps/issues/12).
 The live status authority is [docs/roadmap/README.md](../roadmap/README.md).
 This runbook is **not** proof of a physical environment or authorization for production.
 
-## Decision and prerequisites
+## Current policy and retained tool scope
 
-Owner decisions OWN-VPS-01..03 remain binding: Linux VPS hosts ASP.NET Core net10; only Windows Desktop net48; SQL Server existing and fresh-install paths must both be supported. OWN-VPS-04 permits Owner `chung6a8m` to perform the human operator/reviewer/release roles for only the Issues #11/#12 candidate, with `NO_INDEPENDENT_HUMAN_REVIEW`, two distinct runners and a delayed second pass. Do not inherit an old repository's PASS results. VPS-08 [PR #27](https://github.com/chung6a8m/MyDmsVn-Vps/pull/27) has **source-only** approval; VPS08-01..08 remain a hard predecessor of VPS-09.
+[OWN-VPS-06](../decisions/OWN-VPS-06.md) supersedes the lifecycle obligations of the older candidate process below. A retains applicable source review, tests/CI and binary publication. B is requested when needed for a selected published package on the existing Windows laptop and real SQL Server 2017 Developer. C/D consume the [handoff documentation](product-handoff.md); the Owner evaluates incidents and returns concrete requests to A/B.
+
+This page documents specialized **historical/optional OWN-VPS-04 tooling**, including the original two-runner, delayed-review and signed-packet contract. It is not a standing prerequisite for ordinary A completion, B or each publication. The existing verifiers, workflow admission and registry still enforce that contract if explicitly invoked; this documentation update does not alter them. Product correctness, security and recovery checks remain part of their applicable A work or requested B scope, and no missing physical observation becomes PASS. Native Windows protected audit and complete binary-only B packaging remain follow-up work, as described in the [B contract](laptop-product-trial.md).
+
+All candidate prerequisites, "must" conditions and closeout instructions below apply to that retained specialized protocol, not to the normal A/B lifecycle. Roles in current project documentation identify responsibilities a solo developer may perform; the historical protocol's distinct-runner requirements remain only when using that protocol.
+
+## Retained candidate decision and prerequisites
+
+Owner decisions OWN-VPS-01..03 remain binding: Linux VPS hosts ASP.NET Core net10; only Windows Desktop net48; SQL Server existing and fresh-install paths must both be supported. OWN-VPS-04 permits Owner `chung6a8m` to perform the human operator/reviewer/release roles for only the Issues #11/#12 candidate, with `NO_INDEPENDENT_HUMAN_REVIEW`, two distinct runners and a delayed second pass. Do not inherit an old repository's PASS results. VPS-08 [PR #27](https://github.com/chung6a8m/MyDmsVn-Vps/pull/27) has **source-only** approval; VPS08-01..08 remain a hard predecessor only when executing this retained VPS-09 candidate protocol.
 
 Before dispatch, the Owner acting under OWN-VPS-04 must obtain:
 
@@ -147,13 +155,13 @@ python3 scripts/vps09_verify.py verify \
 
 The key must be Ed25519. Its public fingerprint must be pinned outside the packet before acceptance; the private key remains offline. The signature binds statements and hashes, not the physical truth of a reboot or SQL query. After at least 24 hours, the Owner must inspect original time-bound Windows/SQL/Linux data, trace IDs, distinct application actors, 57/293 counts, expected/actual/diff, cleanup and backup evidence. The resulting assurance remains explicitly lower than independent human review.
 
-## Closeout and release decision
+## Retained candidate closeout and release decision
 
 1. Review all predecessor increments on the candidate final main SHA; resolve any P0/P1 finding and rerun **all required** workflows after any change. Do not accept pre-fix tests.
 2. Execute the dedicated protected VPS-08 stage, reviewed Windows publish and remote SQL checks, attended GUI, complete 293-case dynamic real-SQL differential and expanded SQL Oracles. Record full counts and actual systemd/reboot/fault events; rerun failed or inconclusive cases, never relabel them as PASS.
 3. Run SQL migration fresh/9..13 support, backup/restore, schema/journal and restricted-user no-migration regressions. Independently reconcile business source, ledger, valuation, COGS, permission/session, audit and any durable pending operations before and after fault drills.
 4. Confirm cleanup (owned accounts/databases/processes/packages) while preserving evidence and durable protected audit according to retention rules; capture evidence without secrets or customer data.
 5. Finalize the unsigned packet, record `finalizedAtUtc`, then wait at least 24 hours. On the distinct second-pass runner, the Owner reviews original code/runtime/SQL evidence and only then creates the explicit Owner release decision. A skipped P0 gate cannot be waived by OWN-VPS-04.
-6. Sign and verify the bundle; record public-key hash, both runner hashes, SHA, CI URLs, environment identity, Owner decision and `NO_INDEPENDENT_HUMAN_REVIEW` in [VPS-09 evidence](../evidence/vps-09-integrated-closeout.md). Update the canonical roadmap only after proof. Until then status remains IN PROGRESS / RELEASE BLOCKED.
+6. Sign and verify the bundle; record public-key hash, both runner hashes, SHA, CI URLs, environment identity, Owner decision and `NO_INDEPENDENT_HUMAN_REVIEW` in [VPS-09 evidence](../evidence/vps-09-integrated-closeout.md). Update the canonical roadmap only after proof. Until then this historical protected candidate remains unapproved; that status is not a global block on ordinary A work or binary publication under OWN-VPS-06.
 
 **Safety rule:** the packet verifier verifies signed declarations and structural coverage, not operational provenance. Reject a fabricated all-green sample. Source-only merge of this tooling does not close Issue #12 or grant deployment approval.

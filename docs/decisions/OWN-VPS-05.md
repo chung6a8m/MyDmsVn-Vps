@@ -1,5 +1,7 @@
 # OWN-VPS-05 — Native ASP.NET Core 10 Host and coordinated Desktop net48 updates
 
+> **Subsequent workflow decision — 2026-11-30:** [OWN-VPS-06](OWN-VPS-06.md) governs the cadence of development, requested laptop trials and documentation handoff. This decision retains the native Host, Desktop and compatibility requirements. Paired compatibility tests remain A work; an attended B trial is required only when requested. Initial design/implementation states below describe the original approval, not current status.
+
 - **Status:** APPROVED
 - **Decision date:** 2026-11-26 (Asia/Bangkok)
 - **Owner authority:** Direct approval of the proposed VPS-10 direction and request to record the roadmap in this repository.
@@ -20,4 +22,4 @@ Preserve the existing WEB2–WEB6 and Desktop HTTP contracts across all 57 verb/
 
 The Owner approved the [VPS-10 target design](../architecture/native-aspnetcore10-host.md) and [implementation roadmap](../roadmap/vps-10-native-aspnetcore-host.md) at the design stage. Design status is `DESIGN_APPROVED` and implementation starts at `NOT_STARTED`. The [live roadmap status](../roadmap/README.md) tracks implementation progress. The documentation commit grants no implementation acceptance, test acceptance, deployment authorization, or release approval.
 
-This decision supplements [OWN-VPS-03](OWN-VPS-03.md) within the existing Desktop and Server runtime targets. The narrow [OWN-VPS-04](OWN-VPS-04.md) exception remains scoped to its VPS-08/VPS-09 closeout candidate.
+This decision supplements [OWN-VPS-03](OWN-VPS-03.md) within the existing Desktop and Server runtime targets. [OWN-VPS-04](OWN-VPS-04.md) remains a historical scoped candidate protocol; [OWN-VPS-06](OWN-VPS-06.md) now governs regular A/B work and C/D handoff.

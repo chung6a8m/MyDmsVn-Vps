@@ -1,8 +1,14 @@
 # Build foundation — commands and CI scopes
 
-## Local prerequisites
+## Current development and product boundary
 
-- Windows: Visual Studio 2022 or Build Tools with **.NET Framework 4.8 reference assemblies** and MSBuild, plus .NET SDK from root `global.json` (8.0.400/latestFeature). A dotnet 10 runtime is neither necessary nor proof of VPS-04.
+[OWN-VPS-06](../decisions/OWN-VPS-06.md) defines A as regular source/debug, tests/CI and publication of binary assets with their documentation. Use the existing [foundation workflow](../../.github/workflows/vps-foundation.yml), [Linux net10 workflow](../../.github/workflows/vps-04a-linux.yml) and other applicable repository workflows for the selected change. Hosted runners do not imply a requirement to reproduce Docker/WSL infrastructure on the laptop.
+
+The [Desktop artifact workflow](../../.github/workflows/vps-03-desktop-artifact.yml) and [Host publish workflow](../../.github/workflows/vps-08-linux-deploy.yml) are existing publication entry points. They do not yet provide the complete native-Windows, source-free B package: Windows protected audit and packaged migration/helpers remain follow-up A work. The [B contract](../runbooks/laptop-product-trial.md) describes on-demand use of published assets on the existing Windows laptop with real SQL Server 2017 Developer. No B session is required after every PR, merge or publication. C/D use the [handoff documentation](../runbooks/product-handoff.md).
+
+## Development prerequisites
+
+- Windows Desktop/legacy development: Visual Studio 2022 or Build Tools with **.NET Framework 4.8 reference assemblies** and MSBuild, plus the .NET SDK selected by root `global.json` (8.0.400/latestFeature). These build prerequisites belong to A, not the intended binary-only B entry point.
 - Linux VPS-00B: Python 3 and Git for its historical **static-only** foundation lane.
 - Linux VPS-04A: SDK **10.0.404** from `src/MyDmsVn.Server.AspNetCoreHost/global.json` for a separate `net10.0` Server graph and ASP.NET Core host. Windows Desktop and legacy HttpHost/DbMigrator remain `net48`.
 - NuGet restored from root `NuGet.config` with pinned lock files. No local SQL Server or admin credentials are assumed for compile.
@@ -13,7 +19,7 @@
 python3 scripts/verify-vps-foundation.py --report foundation-report.json
 ```
 
-The checker validates 44 tracked C# projects, solution project targets, resolved in-tree ProjectReferences, literal MSBuild Import/HintPath boundaries, required docs, 13 SQL scripts, 178 frozen corpus Git blob SHAs and absence of git submodules/gitlinks. A green static check is **not** a build or unit test.
+The checker validates the tracked C# projects (60 at the OWN-VPS-06 documentation baseline), solution project targets, resolved in-tree ProjectReferences, literal MSBuild Import/HintPath boundaries, required docs, 13 SQL scripts, 178 frozen corpus Git blob SHAs and absence of git submodules/gitlinks. A green static check is **not** a build or unit test.
 
 ## Windows net48 compile commands
 
@@ -40,14 +46,14 @@ This compiles Desktop, legacy Server.HttpHost and legacy DbMigrator as **separat
 
 - `static-foundation` — Ubuntu runner, Python checker with JSON artifact. Cross-platform repository integrity **only**.
 - `windows-net48` — Windows 2022 matrix for Desktop.App, Server.HttpHost, DbMigrator. Pinned SDK and .NET Framework reference pack; locked restore; Release net48 build.
-- `windows-smoke` — Windows 2022, SQL-free xUnit v2 smoke tests from named projects, TRX artifacts and nonempty fully passed / no-skipped gate. It does not run SQL integration or attended GUI tests.
+- `windows-smoke` — Windows 2022, SQL-free xUnit v3 smoke tests from named projects, TRX artifacts and nonempty fully passed / no-skipped gate. It does not run SQL integration or attended GUI tests.
 
-No job may hide failure through `continue-on-error`. CI must be evaluated on the **last** PR HEAD after fixes. If a baseline restore or compilation problem exists, preserve red status and document exact error, owner and follow-up; do not label it PASS. Results are recorded in [VPS-00B evidence](../evidence/vps-00b-baseline.md). VPS-04A now has separate [Linux net10 source/route CI](../../.github/workflows/vps-04a-linux.yml) and [self-contained real HTTPS→SQL13 CI](../../.github/workflows/vps-04a-ci-sql.yml), independent from the historical VPS-00B static lane.
+No job may hide failure through `continue-on-error`. CI must be evaluated on the **last** PR HEAD after fixes. If a baseline restore or compilation problem exists, preserve red status and document exact error, owner and follow-up; do not label it PASS. Use the PR and generated CI/test artifacts for the current result; the [VPS-00B evidence](../evidence/vps-00b-baseline.md) remains the historical baseline. OWN-VPS-06 permits scoped infrastructure/unresolved-CI debt after investigation while preserving the actual failure; it does not authorize bypassing required checks. VPS-04A now has separate [Linux net10 source/route CI](../../.github/workflows/vps-04a-linux.yml) and [self-contained real HTTPS→SQL13 CI](../../.github/workflows/vps-04a-ci-sql.yml), independent from the historical VPS-00B static lane.
 
 ## Boundaries of automated safety
 
-SQL integrations require explicit `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING` for a non-production instance; absent environment means NOT RUN. GUI native focus/125%-scaling needs attended Windows and is NOT RUN by headless CI. VPS-04A disposable Linux HTTPS→SQL13 tests provide bounded runtime/stock/rollback evidence, **not protected staging**. Portable WEB6 audit, VPS reverse proxy/systemd, FluentMigrator and integrated release gates remain future work.
+SQL integrations require explicit `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING` for a non-production instance; absent environment means NOT RUN. GUI native focus/125%-scaling needs attended Windows and is NOT RUN by headless CI. VPS-04A disposable Linux HTTPS→SQL13 tests provide bounded runtime/stock/rollback evidence, **not protected staging**. Portable Linux WEB6 audit, VPS deployment tooling, FluentMigrator and integrated acceptance tooling now have source increments; consult the [roadmap](../roadmap/README.md) for their actual scope and recorded results. Their existence does not prove customer deployment, complete binary-only B packaging or SQL Server 2017 execution. Existing protected jobs remain opt-in; retain their checks when explicitly using them.
 
-## VPS-04A Linux net10 commands and evidence
+## Linux net10 commands and evidence
 
-From `src/MyDmsVn.Server.AspNetCoreHost` with pinned SDK 10.0.404: `dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj -p:Vps04Server=true --locked-mode`, then `dotnet build MyDmsVn.Server.AspNetCoreHost.csproj -p:Vps04Server=true -c Release -f net10.0 --no-restore -warnaserror`. Restore and execute `tests/MyDmsVn.Server.Application.Tests` and `tests/MyDmsVn.Server.AspNetCoreHost.Tests` with `-p:Vps04Server=true -f net10.0`; the [VPS-04A evidence](../evidence/vps-04a-replatform.md) supplies the full commands. The [self-contained SQL runbook](../runbooks/vps-04a-selfcontained-ci.md) is an explicitly isolated GitHub Actions lane with verified TLS, restricted runtime and independent read-only SQL oracle. The historical protected `approved-linux-sql` job remains **SKIPPED / NOT RUN** and is deferred to [VPS-08](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11).
+From `src/MyDmsVn.Server.AspNetCoreHost` with pinned SDK 10.0.404, use the current [Linux workflow](../../.github/workflows/vps-04a-linux.yml) restore/build/test commands and conditional graph, including `-p:Vps04Server=true -p:Vps06bMediator=true` and locked restore. The [Host publication workflow](../../.github/workflows/vps-08-linux-deploy.yml) publishes framework-dependent `net10.0` with `UseAppHost=false` and verifies its artifact manifest/runtime boundary. The [VPS-04A evidence](../evidence/vps-04a-replatform.md) preserves the commands/results of that historical increment; do not use its older graph flags as a substitute for the current workflow. The [self-contained SQL runbook](../runbooks/vps-04a-selfcontained-ci.md) is an explicitly isolated GitHub Actions lane with verified TLS, restricted runtime and independent read-only SQL oracle. The historical protected `approved-linux-sql` job remains **SKIPPED / NOT RUN** and is deferred to [VPS-08](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11).

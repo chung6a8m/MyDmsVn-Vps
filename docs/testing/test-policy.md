@@ -1,12 +1,24 @@
 # Test and evidence policy — MyDmsVn-Vps
 
-This is the **independent** policy of MyDmsVn-Vps. Archived/source-repository test policy, accepted exceptions, PASS counts and production releases are not binding. Current primary test assemblies are `net48` with xUnit v2; xUnit v3 migration is VPS-01.
+This is the **independent** policy of MyDmsVn-Vps. Archived/source-repository test policy, accepted exceptions, PASS counts and production releases are not binding. [OWN-VPS-06](../decisions/OWN-VPS-06.md) governs the current A/B/C/D lifecycle. The repository uses xUnit v3 for its `net48` and `net10.0` suites; the VPS-00B/v3-migration sections below preserve their historical baselines. Current project definitions and workflow selection are authoritative for an actual run.
+
+## Current scope: regular A, requested B, documentation for C/D
+
+- **A:** Keep applicable source review, build, contract, integration and CI checks. Fix findings and verify the final change using the existing workflow/test requirements. Hosted Windows/Linux CI can provide its declared environments without requiring an equivalent WSL/Docker lab on the Owner's laptop.
+- **B:** Run an identified published package on the existing Windows laptop and real SQL Server 2017 Developer only when the Owner requests selected scenarios. With no request, use **B: NOT REQUESTED**, not BLOCKED or PASS. A PR, merge or publication does not automatically require B, a second machine, a delayed review or an operational evidence packet.
+- **C/D:** Supply product, deployment, upgrade/recovery and troubleshooting documentation. The Owner collects and analyzes incidents and returns concrete requests to A and/or B; customer deployment or operation does not create a standing physical-acceptance obligation in the development loop.
+
+Role labels identify responsibilities that a solo developer may perform. Source review remains required by its actual scope; it is not represented as independent human operational review. Native Windows protected audit and complete binary-only B tooling are follow-up A work, not delivered or verified by this policy update. See the [B contract](../runbooks/laptop-product-trial.md) and [handoff guide](../runbooks/product-handoff.md).
 
 ## Non-negotiable evidence rule
 
 A gate is PASS only after running it in the correct environment on an identified commit and inspecting actual execution. Record command, SHA, runner OS, SDK/Framework, test discovery, executed/failed/skipped counts, SQL instance class if relevant (not credentials), output/CI URL and failure disposition. Empty test selection, skipped-required tests, build-only, statics-only or a green prior commit is **not** a substitute.
 
-## VPS-00B scope
+Use the PR and generated test/CI artifacts as the primary A record. Record each result once with its source/package identity and relevant environment, command/run URL, counts and failure/skip disposition; link that record rather than requiring recurring evidence-only PRs. A requested B session has its own selected-package/scenario record. Older observations remain valid for the named package and environment, but are not inherited by a later version and do not require automatic B repetition.
+
+New deferrals are limited to infrastructure requirements and CI problems unresolved after investigation, as scoped in OWN-VPS-06. Preserve the actual red/unknown result and the investigation/follow-up; this is not permission to disable required checks, merge a failing PR or waive known product defects.
+
+## Historical VPS-00B scope
 
 | Gate | Environment | Requirement |
 | --- | --- | --- |
@@ -33,19 +45,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 
 Review the resulting TRX `Counters.total` and `Counters.executed`; both must be positive before calling a selected test run PASS. Results with skipped required cases are not complete evidence.
 
-## SQL safety
+## SQL safety and engine scope
 
 The only approved test connection variable in the imported harness is `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING`. Tests may create/drop uniquely owned databases on an **operator-designated non-production** SQL Server. Use a reviewed `master` initial catalog and required privileges. Never point tests at production; never default to localdb, print secrets, or invent a SQL URL. If absent, `SqlServerFact` may skip: record **NOT RUN**, not PASS. Execute SQL integration sequentially where tests share instance resources.
+
+B uses an explicitly designated non-production database on the Owner's existing SQL Server 2017 Developer instance. Retain data needed by repeat trials across ordinary stop/start; initialization, migration and cleanup must stay within the explicitly owned scope. Existing disposable SQL2022 CI is A evidence for that engine and scenario, not proof of SQL Server 2017 execution. In older procedures, "SQL13" identifies the schema/scripts 001–013, not an engine version. Do not infer full native-Windows B readiness from the current Linux Host results.
 
 ## Frozen fixture corpus
 
 The first CI run exposed missing imported WEB2–WEB6 fixture assets. VPS-00B recovers them as **local, immutable** technical files under `docs/contracts/`, with an independent provenance register. Existing HttpHost tests read those paths; never fetch them from upstream at test time. Preserve their exact input/output JSON until a separately accepted contract migration.
 
-## Contract, concurrency and E2E later
+## Contract, concurrency and retained acceptance tooling
 
-VPS-01 freezes HTTP JSON fixtures; VPS-02/03 compare endpoint and Desktop behavior. VPS-05 requires serializer/fingerprint parity; VPS-06 requires permission/pipeline/transaction parity; VPS-07 uses real SQL migration oracle with interrupted/concurrent/unknown-state cases; VPS-09 requires complete Desktop+Linux+SQL scenarios. Always rerun focused tests and final-head CI after changes. Exceptions need dated Owner approval with explicit scope; do not disguise a failure as skipped or a successful job.
+The historical increments define product coverage: VPS-01 HTTP fixtures; VPS-02/03 endpoint/Desktop behavior; VPS-05 serializer/fingerprint parity; VPS-06 permission/pipeline/transaction parity; VPS-07 real SQL migration, interruption, concurrency and unknown-state behavior; and VPS-09 integrated scenarios. Keep the applicable automated coverage in A. Select actual binary trial scenarios in B when requested. Missing execution is never PASS, and an unresolved product correctness issue remains visible A work.
 
-OWN-VPS-04 permits one explicitly identified Owner to execute and review the single Issues #11/#12 closeout candidate without independent human review. It changes no technical floor: VPS08-01..08 and VPS09-01..14 still require exact-SHA physical evidence, two distinct hash-bound runners, 24-hour delayed second pass, Ed25519 packet verification, all 11 workflows and zero required skips. Every affected receipt and closeout record must state `NO_INDEPENDENT_HUMAN_REVIEW`; the exception expires with that candidate.
+OWN-VPS-04 records the older single-candidate Issues #11/#12 process: exact-SHA physical evidence, two distinct hash-bound runners, a 24-hour delayed second pass, Ed25519 packet verification, all 11 workflows and zero required skips, with `NO_INDEPENDENT_HUMAN_REVIEW`. Under OWN-VPS-06 that process is historical/optional specialized tooling, not a default prerequisite for A completion, B or binary publication. Existing scripts, workflow admission and registries still enforce those contracts if explicitly invoked; this documentation change neither bypasses them nor alters their source tests. Historical source-only/physical outcomes retain their original scope.
 
 ## VPS-01 — xUnit v3 migration and discovery contract
 

@@ -1,6 +1,12 @@
-# Local release matrix
+# Imported local release matrix — historical reference
 
-**Current source:** `v1a-pro`, updated 2026-10-21. [Publish-LocalRelease.ps1](Publish-LocalRelease.ps1) emits these two active net48/x86 packages. RESP, L2DB and GUI-P5 are complete in their approved scopes. [BCF](../../docs/archive/20261023-pre-ui-next/plans/20261021-001-business-compact-lookup-and-visual-parity.md) is COMPLETE / OWNER ACCEPTED in its [final bounded UI scope](../../docs/evidence/bcf/20261021-t06-integrated-acceptance.md#final-t06-owner-acceptance--2026-10-21); [production release prerequisites](../../docs/DEFERRED_WORK.md#release-prerequisites) remain **UNACCEPTED / UNSCHEDULED**.
+**Historical imported documentation, not the current MyDmsVn-Vps release policy.** The `v1a-pro` package matrix, old approvals and legacy links below belong to the imported source checkpoint. Some linked upstream documents are absent from this independent repository; they are provenance, not operational dependencies. Do not infer current product targets, completed modern packaging or inherited release acceptance from this page.
+
+Current authority is [OWN-VPS-06](../../docs/decisions/OWN-VPS-06.md), the [build/CI guide](../../docs/build/build-and-ci.md), [B trial contract](../../docs/runbooks/laptop-product-trial.md) and [C/D handoff guide](../../docs/runbooks/product-handoff.md). A publishes binary assets and affected documentation; B runs only when requested. Native Windows protected audit and complete binary-only B packaging remain follow-up implementation. This documentation change does not modify `Publish-LocalRelease.ps1` or represent it as the modern B entry point.
+
+## Original imported record
+
+**Source at the historical checkpoint:** `v1a-pro`, updated 2026-10-21. [Publish-LocalRelease.ps1](Publish-LocalRelease.ps1) emits these two active net48/x86 packages. RESP, L2DB and GUI-P5 are complete in their approved scopes. [BCF](../../docs/archive/20261023-pre-ui-next/plans/20261021-001-business-compact-lookup-and-visual-parity.md) is COMPLETE / OWNER ACCEPTED in its [final bounded UI scope](../../docs/evidence/bcf/20261021-t06-integrated-acceptance.md#final-t06-owner-acceptance--2026-10-21); [production release prerequisites](../../docs/DEFERRED_WORK.md#release-prerequisites) remain **UNACCEPTED / UNSCHEDULED**.
 
 | Directory | Executable | Target / architecture | Deployment |
 |---|---|---|---|

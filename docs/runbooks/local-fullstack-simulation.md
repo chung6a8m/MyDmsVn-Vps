@@ -1,5 +1,7 @@
 # Local full-stack simulation
 
+**Current scope under [OWN-VPS-06](../decisions/OWN-VPS-06.md): optional A diagnostic tooling.** This lab is not the binary-only B path and is not required for ordinary A completion, every publication or a requested laptop trial. Even the prebuilt-pair mode below builds SQL tooling from source, and Start/Verify require the owning checkout. Its SDK/Docker/WSL requirements remain real when this specialized lab is explicitly chosen. The [B contract](laptop-product-trial.md) targets the existing Windows laptop and real SQL Server 2017 Developer; native Windows protected audit and complete B packaging remain follow-up implementation.
+
 This runbook operates a disposable MyDmsVn lab on one Windows workstation: SQL Server 2022 in Docker, the `net10.0` Host behind Nginx/systemd in WSL Ubuntu, and the published Windows `net48` Desktop. It uses synthetic users and data only.
 
 > **LOCAL SIMULATION — NOT VPS-08/09 ACCEPTANCE.** A passing run does not verify protected staging, a real VPS, production SQL, reboot/rollback, attended GUI acceptance, or release readiness. It does not change the authoritative roadmap status.
@@ -121,7 +123,9 @@ Desktop writes bounded Serilog files under `%LOCALAPPDATA%\MyDmsVn-Vps\Diagnosti
 
 For evidence, record base/head SHA, exact commands and environment, discovered/executed/skipped counts, failures, and explicit blockers. A skipped SQL/GUI check or empty filter is not PASS.
 
-## VPS-10.7 native Host paired handoff
+## Optional VPS-10.7 native Host paired lab session
+
+The following is the scenario set for an explicitly selected simulation session. It does not create a B request or require the Owner to provision this lab before further A work. Preserve any actual observations against their package/source identity; use the [handoff guide](product-handoff.md) for C/D documentation.
 
 Use the **same reviewed commit** for the published net48 Desktop and Linux net10 Host. Do not substitute a prior candidate or treat an old simulation receipt as final-HEAD evidence.
 
@@ -129,4 +133,4 @@ Before the session, retain the Desktop and Host artifact manifests, exact source
 
 Exercise from the actual Windows Desktop: login/refresh/logout, lookup, Sales draft/create/update/post/read, Receipt draft/create/update/post/read, inventory balances and stock card, security/permission denial, and reopen a persisted unresolved operation after lost ACK/restart. Keep the operation identity, fingerprint, deployment epoch, receipt and authoritative outcome; never auto-resend an unsafe/unknown operation. Use synthetic data, record exact observed outcomes and SQL invariants, and retain cleanup receipts.
 
-Re-exercise the pending-operation upgrade cases U01–U06 from [Issue #45](https://github.com/chung6a8m/MyDmsVn-Vps/issues/45) with the exact reviewed pair and distinguish automated HTTP/SQL evidence from attended Desktop observation. The earlier PR #44 source-only acceptance does not waive the VPS-10.7 paired gate. Record blockers as NOT VERIFIED and leave the live status in the [roadmap index](../roadmap/README.md).
+For an explicitly selected upgrade simulation, exercise the relevant pending-operation cases U01–U06 from [Issue #45](https://github.com/chung6a8m/MyDmsVn-Vps/issues/45) with the exact reviewed pair and distinguish automated HTTP/SQL evidence from attended Desktop observation. The earlier PR #44 source-only acceptance is not physical paired evidence. Missing execution remains NOT VERIFIED for that scenario; product recovery, authorization and cleanup risks stay visible in A. Under OWN-VPS-06 the old paired-lab gate is not a standing prerequisite for A or every publication. Keep current disposition in the [roadmap index](../roadmap/README.md).

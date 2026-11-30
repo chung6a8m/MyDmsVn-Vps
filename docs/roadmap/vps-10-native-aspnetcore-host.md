@@ -1,6 +1,6 @@
 # VPS-10 — Native ASP.NET Core Host & Typed HTTP Contracts Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Repository instructions and the Owner's current task scope take precedence. This document plans future implementation; the current authorization is to record and commit the roadmap.
+> **For agentic workers:** Use the applicable execution skill for an Owner-requested implementation task. This is the historical VPS-10 plan; its checkboxes are not current status. [OWN-VPS-06](../decisions/OWN-VPS-06.md), approved on 2026-11-30, governs subsequent A/B/C/D work and supersedes conflicting physical-closeout/role prerequisites. Use the [roadmap index](README.md) for live status and the current Owner request for authorization.
 
 **Goal:** Thay HTTP compatibility bridge bằng native ASP.NET Core 10, DTO có kiểu và invariant wire boundary; Desktop được nâng cấp đồng bộ nhưng giữ `net48`.
 
@@ -21,7 +21,7 @@
 - Production net10 closeout không source-link legacy HTTP code, không façade OWIN/Web API, WireDom hoặc reflection action dispatch. Narrow protocol canonical reader được phép có lý do rõ ràng.
 - [Roadmap index](README.md) là nguồn trạng thái duy nhất; checkboxes dưới đây là các bước kế hoạch, không phải ledger PASS. Evidence nằm trong PR của chính increment và `docs/evidence/`, không tạo chuỗi PR chỉ ghi trạng thái.
 - Tuân thủ [AGENTS](../../AGENTS.md), [test policy](../testing/test-policy.md), UTF-8 không BOM cho Markdown và CRLF khi checkout; Git lưu text chuẩn hóa LF.
-- VPS-10 phát triển được bằng DEV/disposable gates. Không phải đợi VPS-08/09 production closeout để bắt đầu; không dùng VPS-10 để thay đổi hoặc đóng các nghĩa vụ vận hành đó.
+- A phát triển thường xuyên với source review và các test/CI hiện hữu. B chỉ chạy binary trên laptop Windows/SQL Server 2017 Developer khi Owner có nhu cầu; C/D sử dụng tài liệu, Owner phân tích sự cố và đưa yêu cầu về A/B. VPS-08/09 không còn là điều kiện tiên quyết thường trực; retained tooling vẫn giữ kiểm tra thực thi của chính nó nếu được yêu cầu dùng.
 
 ## Review Focus
 
@@ -206,7 +206,7 @@ Mỗi hàng là PR độc lập; 20 catalog CRUD routes có thể chia tiếp th
 - [ ] Red tests login limiter, refresh rotation/reuse/logout/revoke, cookie flags/path/same-site, Origin/Host/CSRF và duplicate headers; invalid bearer trên anonymous/health theo baseline, degraded audit 503.
 - [ ] Wire native auth service/handler với existing bearer validator và SQL session validation. Không suy diễn signature-valid JWT là active session; giữ request identity single-assignment và middleware precedence.
 - [ ] Test lỗi sau staged cookie/location không leak headers; cancellation sau commit không đổi outcome; handled exceptions có correlation/logging đúng.
-- [ ] Chạy G1/G2/G3/G4 và attended Windows login/refresh/logout nếu UI path đổi. Review/commit `refactor: migrate auth and health to native ASP.NET Core`.
+- [ ] Chạy G1/G2/G3/G4 và các regression phù hợp khi UI path đổi. Quan sát Windows login/refresh/logout trong B khi có yêu cầu; không tự tạo B gate sau mỗi PR. Review/commit: refactor auth and health to native ASP.NET Core.
 
 ### VPS-10.6D — Operation status/resolution/resend native
 
@@ -217,7 +217,7 @@ Mỗi hàng là PR độc lập; 20 catalog CRUD routes có thể chia tiếp th
 - [ ] Red tests context/status/resolution/resend eligibility for committed, not observed, not executed, expired/unavailable/indeterminate; epoch/key/fingerprint mismatch and replay without current Read permission.
 - [ ] Port native DTOs/binding and response types; replay stored authoritative outcome, không GET lại để dựng response. Native codecs read historical bytes; preserve result size cap và malformed-result refusal.
 - [ ] Chuyển operation factory của Sales/Receipt writes và recovery readers sang `V1OperationResultCodec` cùng PR; kiểm fresh/stored/replayed payload, legacy-produced outcome và null/scale/cost precision không drift.
-- [ ] Test Desktop upgrade with unresolved pending operations, host restart/lost ACK, same operation ID and protected audit receipt semantics. Unknown/unsafe states không được auto-resend.
+- [ ] Test Desktop upgrade/persisted pending operations, host restart/lost ACK, same operation ID and protected audit semantics in applicable automated A tests. Run an attended packaged upgrade in B only when requested. Unknown/unsafe states must not auto-resend.
 - [ ] Chạy G1/G2/G3/G4, including enabled WEB6/audit cases trên Linux và SQL; review/commit `refactor: migrate operation recovery endpoints`.
 
 ### VPS-10.7 — Remove bridge và handoff
@@ -229,12 +229,12 @@ Mỗi hàng là PR độc lập; 20 catalog CRUD routes có thể chia tiếp th
 - [ ] Red boundary checks fail if legacy source input, fake System.Web.Http/Microsoft.Owin, WireDom or reflection dispatcher is reintroduced. Replace historical static assertion requiring exactly one wildcard link with target checks; retain published `.deps.json` dependency ban and scoped Mediator checks.
 - [ ] Remove unused bridge code and conditional host-only compatibility branches; keep standalone legacy net48 test/oracle project and frozen corpus. Move any still-needed config/auth/audit helper into native-owned location before unlinking it.
 - [ ] Validate inventory all native with unchanged 57 pairs/order/feature flags and full OpenAPI; keep `--list-routes` machine output and SQL-free invocation for existing tooling, or update all consumers atomically.
-- [ ] Chạy G0/G1/G2/G3/G4/G5, inspect published graph and Windows x86/target Desktop artifact. Record exact pair and observed UI flows; unused/skipped physical gate remains distinct.
+- [ ] Chạy G0/G1/G2/G3/G4 và phần A của G5; inspect published graph và Windows target Desktop artifact. Ghi đúng build pair và các quan sát thực tế. Phần B của G5 chỉ thực hiện khi được yêu cầu; không có yêu cầu thì NOT REQUESTED, không suy diễn physical PASS.
 - [ ] Review complete net10 dependency/source diff, update evidence and live status in same PR, commit `refactor: retire ASP.NET Core compatibility bridge`.
 
 ## 4. Validation commands và bằng chứng
 
-Commands dưới đây là lệnh để implementer thực hiện, **chưa được chạy bởi commit roadmap**. Chạy trong full checkout, dùng locked restore. Windows tests cần Windows/.NET Framework; SQL gates cần provisioned disposable database. Không tạo credentials/connection string mặc định.
+Commands dưới đây mô tả validation trong kế hoạch VPS-10 gốc, không phải kết quả của commit roadmap. Dùng workflow hiện hành làm nguồn lệnh/selector khi source đã thay đổi. Chạy trong full checkout, dùng locked restore; Windows tests cần Windows/.NET Framework và SQL gates cần database đã provision phù hợp. Đây là A/CI tooling, không phải yêu cầu cài SDK/source/WSL cho B. Không tạo credentials/connection string mặc định.
 
 ### G0 — Repository/static baseline (repo root)
 
@@ -296,16 +296,20 @@ Không chạy các SQL opt-in tests bằng một filter thiếu provisioning r�
 
 Workflow hiện có kiểm exact counts cho từng TRX. Native SQL cases mới phải có named selector/TRX và required counts riêng, hoặc count delta được review rõ ràng; không chèn case vào frozen selector rồi hạ/bỏ count assertion. Chạy đủ disposable workflow với các kịch bản ordered oversell/rollback/recovery/WEB6 thay vì lấy riêng một filter thuận lợi.
 
-### G5 — Closeout paired artifacts
+### G5 — Paired artifacts in A and requested product trial in B
 
-Chạy required existing workflows trên final reviewed HEAD theo `.github/workflows/`, thêm boundary/native docs checks gắn vào lane thích hợp. Kiểm published net10 dependency graph, complete route inventory/OpenAPI và Windows net48 artifact. Exercise paired Desktop → Linux host → isolated SQL: lookup, Sales create/update/post, receipt create/update/post, inventory, permission denial, login/refresh/logout và reopen pending operation sau lost ACK/restart. Dùng [local simulation runbook](../runbooks/local-fullstack-simulation.md) khi phù hợp, ghi rõ diagnostics vs attended/SQL scope.
+**A:** Chạy các workflow hiện hữu áp dụng trên final reviewed HEAD. Kiểm published net10 dependency graph, complete route inventory/OpenAPI, Windows net48 artifact và compatibility/recovery tests. Dùng PR và artifact sinh tự động làm bằng chứng; không yêu cầu laptop lab hoặc signed operational packet để hoàn tất A.
+
+**B, chỉ khi có yêu cầu:** Dùng binary pair đã xác định và các scenario được yêu cầu trên laptop Windows với SQL Server 2017 Developer; ví dụ lookup, Sales/Receipt, inventory, permission denial, login/refresh/logout hoặc reopen pending operation sau lost ACK/restart. Đây là danh mục để chọn theo nhu cầu, không phải mặc định chạy toàn bộ. [B contract](../runbooks/laptop-product-trial.md) ghi rõ native Windows protected audit và packaging còn cần triển khai ở A.
+
+[Local simulation](../runbooks/local-fullstack-simulation.md) là tùy chọn chẩn đoán trong A với source/SDK/Docker/WSL; không thay thế binary-only B. Các quan sát Desktop → Linux → SQL trước đây giữ nguyên phạm vi lịch sử; SQL13/schema-13 không phải tên SQL engine, và SQL2022 PASS không chứng minh SQL Server 2017.
 
 ## 5. Evidence, review và acceptance
 
-Mỗi PR ghi: base/head SHA; routes chuyển và actual owner; files/interfaces đổi; paired client/host build; exact commands/runner/SDK; discovered/executed/passed/failed/skipped; raw wire/canonical/SQL/UI evidence tương ứng; findings và kết quả sau fix. Final-HEAD CI và independent review đi cùng PR implementation, không thay bằng số PASS của baseline trong tài liệu.
+Mỗi PR ghi một record có base/head SHA, phạm vi thay đổi, build pair khi liên quan, command/environment hoặc CI URL, test outcomes/failures/skips và review findings. Link artifact và raw wire/canonical/SQL/UI evidence thực sự phát sinh trong phạm vi đó; không bắt lập lại toàn bộ evidence sau mỗi thay đổi. Giữ applicable final-HEAD CI và source review, không dùng PASS của baseline thay cho kết quả mới.
 
-Khi thiếu môi trường, tiếp tục phần source/test preparation có thể làm và ghi đúng gate chưa thực thi; không tự nhận increment complete. Thay đổi source sau review phải chạy lại các gate liên quan và required final-HEAD CI. Không tạo scope ngoài được Owner duyệt chỉ để làm test xanh.
+Thiếu môi trường cho một requested test thì ghi đúng NOT RUN/blocker của test đó; không đổi thành PASS. B chưa được yêu cầu hoặc thiếu hạ tầng C/D không chặn hoàn tất A đã qua các check áp dụng. Thay đổi source sau review phải xác minh các gate liên quan và required final-HEAD CI. Nợ hạ tầng/CI chưa rõ nguyên nhân sau điều tra theo OWN-VPS-06; known product defect vẫn là việc A phải xử lý.
 
-VPS-10 hoàn tất khi actual native inventory bao phủ toàn bộ surface, Desktop net48 paired build hoạt động, transport DTO/codecs đọc rõ và giữ hợp đồng, old operation state/replay không mất, net10 published source/runtime không còn bridge, evidence đúng phạm vi đã được review. Production release và các nghĩa vụ VPS-08/09 vẫn có trạng thái riêng tại [index](README.md).
+Tiêu chí sản phẩm của VPS-10 được giữ: actual native inventory phủ toàn bộ surface, Desktop net48 paired build, typed contracts đúng, old operation state/replay không mất và published net10 không còn bridge. A acceptance dựa trên các source/test/CI gates áp dụng. Requested B observations và historical VPS-08/09 physical evidence được ghi đúng phạm vi; C/D dùng tài liệu bàn giao. [Index](README.md) ghi trạng thái hiện hành.
 
-**Bước triển khai đầu tiên:** VPS-10.0. Commit roadmap chỉ ghi quyết định/thiết kế/kế hoạch; không đánh dấu bất kỳ implementation increment hoặc runtime test nào đã PASS.
+**Thứ tự kế hoạch gốc bắt đầu từ VPS-10.0.** Các bước và commands trên là tài liệu triển khai lịch sử, không tự tạo công việc mới hoặc chứng minh test đã PASS. Dùng roadmap index và yêu cầu hiện tại để chọn việc tiếp theo.
