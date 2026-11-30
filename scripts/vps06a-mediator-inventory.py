@@ -95,9 +95,9 @@ expected = {
     "handler_symbols": 139,
     "request_derivations": 65,
     "pipeline_behaviors": 3,
-    "sender_interfaces": 175,
-    "sender_calls": 502,
-    "registration_calls": 101,
+    "sender_interfaces": 176,
+    "sender_calls": 503,
+    "registration_calls": 102,
 }
 assert counts == expected, f"MediatR source inventory drift: expected {expected}; actual {counts}"
 report = {

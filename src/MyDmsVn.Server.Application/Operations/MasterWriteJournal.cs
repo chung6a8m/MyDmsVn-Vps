@@ -23,11 +23,13 @@ public sealed class MasterWriteIntent(MasterWriteIdentity identity, Guid session
     public byte[]? ServerDigest { get; } = serverDigest;
 }
 
-public sealed class MasterWriteResult(string kind, int? targetId, int resultId, MasterWriteSecurityResult? security = null)
+public sealed class MasterWriteResult(string kind, int? targetId, int? resultId,
+    MasterWriteSecurityResult? security = null, WebOperationTerminalDecision? terminal = null)
 {
     public string Kind { get; } = kind;
     public int? TargetId { get; } = targetId;
-    public int ResultId { get; } = resultId;
+    public int? ResultId { get; } = resultId;
+    public WebOperationTerminalDecision? Terminal { get; } = terminal;
     public MasterWriteSecurityResult? Security { get; } = security;
 }
 
@@ -43,6 +45,7 @@ public interface IMasterWriteJournal
 {
     Task<bool> IsAvailableAsync(CancellationToken token);
     Task<bool> IsSecurityAvailableAsync(CancellationToken token);
+    Task<bool> IsTerminalAvailableAsync(CancellationToken token);
     Task AdmitAsync(MasterWriteIntent intent, int actor, CancellationToken token);
     Task CompleteAsync(MasterWriteIntent intent, int actor, int resultId, CancellationToken token);
     Task CompleteSecurityAsync(MasterWriteIntent intent, int actor, int resultId, MasterWriteSecurityResult result, CancellationToken token);

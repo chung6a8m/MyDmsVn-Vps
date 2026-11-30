@@ -21,7 +21,7 @@ For each family the operation kinds are `Catalog.<family>.Create`, `Catalog.<fam
 
 Catalog commands have no optimistic concurrency token. Updates retain the existing authorization and behavior when an object changes later. Status recovers the original affected ID, and Desktop loads current data from Catalog. Editor data and request bodies are excluded from the journal.
 
-Use the native Host with Desktop API and WEB5 enabled and an explicitly prepared schema15 database for Catalog and Security. Schema14 offers Catalog capability only. Use the shipped FluentMigrator CLI with `migrate schema15`, following the existing verified TLS, backup, principal and writer-drain procedure. Apply the Desktop endpoint grants with the maintained grant script. A fresh schema15 database also needs the usual Web runtime provisioning and superuser binding. The native Desktop API Host also admits schema13 for legacy traffic. Use the same package generation across all Host instances for the origin.
+Use the native Host with Desktop API and WEB5 enabled and an explicitly prepared schema16 database for Catalog, Security and terminal reconciliation. Schema14 offers Catalog COMMITTED only. Schema15 offers Catalog and configured Security COMMITTED only. Use the shipped FluentMigrator CLI with `migrate schema16`, following the existing verified TLS, backup, principal and writer-drain procedure. Apply the Desktop endpoint grants with the maintained grant script. A fresh schema16 database also needs the usual Web runtime provisioning and superuser binding. The native Desktop API Host also admits schema13 for legacy traffic when the coordinated mode is disabled. Set `MYDMSVN_MASTER_WRITE_REQUIRED=enabled` with WEB5 and Desktop API to require exact schema16 and a Host proof key at startup. The packaged Windows launcher does this and supplies a domain-separated key from its protected instance state. Startup never applies the migration. Use the same package generation across all Host instances for the origin.
 
 For coordinated Desktop operation, set `MYDMSVN_DESKTOP_OPERATION_MODE=master-write-v1`. Each protected write checks capability before creating a pending slot or sending the write. Existing Desktop modes preserve the legacy routes and recovery rules.
 
@@ -50,7 +50,27 @@ Permissions above have the `Security.` prefix. Import Preview has no mutation or
 
 Sign in as the original actor and open **UNKNOWN write — review**. Select **Check server status**. The same authenticated actor must still have the operation permission. For COMMITTED, the Desktop validates the returned identity and result ID, removes the matching pending record, and displays the recovered ID. Closing the recovery dialog opens the relevant Catalog and loads its current state. The Desktop sends the original mutation at most once.
 
-Keep the pending record if the result is missing, mismatched, unauthorized, expired or unavailable. An inaccessible/revoked actor does not get a special recovery path. A prior `readback` pending stays in its original protocol even after upgrade. A successful readback is an observation of current data. This increment supplies COMMITTED recovery and leaves every unresolved negative case UNKNOWN.
+Keep the pending record if the result is missing, mismatched, unauthorized, expired or unavailable. An inaccessible/revoked actor does not get a special recovery path. A prior `readback` pending stays in its original protocol even after upgrade. A successful readback is an observation of current data. A terminal case follows the operator procedure below. All other unresolved negative cases remain UNKNOWN.
+
+## Certified NOT_EXECUTED
+
+Use a separate SQL identity in `MyDmsVnWebOperationOperatorRole`. Start by identifying the exact pending version, operation ID, deployment epoch, actor, kind, target and public proof over a trusted support channel. Independently establish that the original operation did not affect business data. The supported evidence categories are `VerifiedRollback` and `VerifiedPreDispatchStop`. Keep the evidence in the support case and supply its immutable reference. A missing journal, target, reply or log entry is insufficient on its own.
+
+Run `dbo.InspectMasterWriteResolution` in an explicit transaction with `@operation,@epoch,@actor,@kind,@target,@proof` (`@proof` is the 32 decoded bytes). A retained disposition is authoritative for the submitted identity. An INDETERMINATE response keeps UNKNOWN. Once independent evidence establishes a negative outcome, use an explicit transaction to run `dbo.RecordMasterWriteNotExecuted` with those six values plus a new UUIDv4 `@decision`, a case ID `@case`, an allowed `@reason` and the `@evidence` reference. Commit, then reread independently as operator. After a lost ACK, inspect first. Do not derive a certificate from the lost ACK and do not overwrite an existing disposition.
+
+Use a new operator connection for the durable reread, especially after a timeout or disconnect. For example, with typed variables bound from the case:
+
+```sql
+BEGIN TRANSACTION;
+EXEC dbo.InspectMasterWriteResolution
+    @operation=@operation, @epoch=@epoch, @actor=@actor, @kind=@kind,
+    @target=@target, @proof=@proof;
+COMMIT;
+```
+
+The operator transaction acquires the same UUID/epoch fence as the business transaction. Any previously committed result blocks certification. A terminal row includes its audit evidence reference and prevents subsequent commits with the same UUID. The HTTP runtime has read authority for the audit, with no operator procedure authority. The HTTP response exposes only the decision ID, case ID and timestamp from that audit.
+
+In Desktop, select **Check server status** and confirm the exact displayed decision. At confirmation the app reauthenticates the result against the displayed identity and retrieves current authorized data before clearing the original record. A changed pending, changed certificate, network failure, denied read, and unavailable baseline preserve the fence. Continue from the current baseline with a new intent and UUID.
 
 ## HTTP and database contract
 

@@ -133,17 +133,24 @@ jobs:
           sql "CREATE DATABASE [$existing] COLLATE SQL_Latin1_General_CP1_CI_AS;"
           export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
           export VPS07B_SQL_CONNECTION_STRING="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
-          dotnet "$VPS07B_CLI_DLL" migrate schema15
+          dotnet "$VPS07B_CLI_DLL" migrate schema16
           export VPS07B_SQL_CONNECTION_STRING="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
           dotnet "$VPS07B_CLI_DLL" migrate schema13
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
           dotnet "$VPS07B_CLI_DLL" migrate schema14
           dotnet "$VPS07B_CLI_DLL" migrate schema15
+          dotnet "$VPS07B_CLI_DLL" migrate schema16
           sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          sql "USE [$existing]; CREATE USER mw_a_runtime WITHOUT LOGIN; CREATE USER mw_a_migration WITHOUT LOGIN;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=mw_a_runtime MigrationUser=mw_a_migration < "deployment/sql/$grants"
+          done
           export MYDMSVN_MASTER_WRITE_A_SQL="$VPS07B_SQL_CONNECTION_STRING"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
-            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSqlTests|FullyQualifiedName~MasterWriteSecuritySqlTests' \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSqlTests|FullyQualifiedName~MasterWriteSecuritySqlTests|FullyQualifiedName~MasterWriteTerminalSqlTests' \
             --logger "trx;LogFileName=master-write-sql.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../master-write-sql.trx").find(".//{*}Counters"); assert int(c.attrib["total"]) > 0 and c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"]'
       - name: Preserve master write SQL tests

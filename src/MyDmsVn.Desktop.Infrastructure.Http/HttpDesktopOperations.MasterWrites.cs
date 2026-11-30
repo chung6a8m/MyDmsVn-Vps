@@ -97,40 +97,22 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             try
             {
                 var record = Current();
-                if (record == null || record.OperationId != snapshot.OperationId ||
-                    record.Protocol != MasterWriteProtocol.Version ||
+                if (record == null || !Matches(record, snapshot) ||
                     _session.CurrentUser?.UserId != record.ActorUserId ||
                     !_session.TryCapture(null, out var generation, out _, out _))
                     return MasterWriteUnknown();
 
-                var headers = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    [MasterWriteProtocol.Header] = MasterWriteProtocol.Version,
-                    ["X-MyDmsVn-Deployment-Epoch"] = record.DeploymentEpoch!,
-                    ["X-MyDmsVn-Operation-Fingerprint"] = record.Fingerprint
-                };
-                var status = await _transport.SendAsync<JObject>(HttpMethod.Get,
-                    "/api/v2/operations/" + record.OperationId + "/resolution", null,
-                    token, generation, headers).ConfigureAwait(false);
-                var data = status.Data;
-                var scope = MasterWriteProtocol.Scope(record.Kind);
-                if (!status.IsSuccess || data == null ||
-                    (string?)data["contractVersion"] != record.Protocol ||
-                    (string?)data["operationId"] != record.OperationId ||
-                    (string?)data["deploymentEpoch"] != record.DeploymentEpoch ||
-                    data["actorUserId"]?.Type != JTokenType.Integer || (int?)data["actorUserId"] != record.ActorUserId ||
-                    (string?)data["operationKind"] != record.Kind ||
-                    (string?)data["method"] != record.Method ||
-                    scope == null || (string?)data["routeScope"] != scope.Route ||
-                    !MatchesMasterWriteTarget(data["requestTargetId"], record.TargetId) ||
-                    (string?)data["requestFingerprint"] != record.Fingerprint ||
-                    (string?)data["state"] != "COMMITTED" ||
+                var (data, diagnostic) = await ReadMasterWriteAsync(record, generation, token).ConfigureAwait(false);
+                if (data == null) return MasterWriteUnknown(diagnostic);
+                var certificate = ReadCertificate(snapshot, data, generation);
+                if (certificate != null) return RememberCertificate(certificate);
+                if ((string?)data["state"] != "COMMITTED" || !Absent(data["terminal"]) ||
                     data["resultId"]?.Type != JTokenType.Integer || (int?)data["resultId"] is not int resultId || resultId <= 0 ||
                     (record.TargetId.HasValue && resultId != record.TargetId.Value) ||
                     !ValidMasterWriteOutcome(record.Kind, data["security"]) || !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
 
-                Clear(record);
+                if (!TryClearForSession(record, generation)) return MasterWriteUnknown();
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "JournalCommitted");
                 return new DesktopWriteRecoveryResult("COMMITTED",
                     "The server confirmed result ID " + resultId.ToString(CultureInfo.InvariantCulture) +
@@ -143,6 +125,65 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 return MasterWriteUnknown();
             }
             finally { _gate.Release(); }
+        }
+
+        private async Task<(JObject? Data, string? Diagnostic)> ReadMasterWriteAsync(HttpPendingWriteRecord record, long generation, CancellationToken token)
+        {
+            var headers = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [MasterWriteProtocol.Header] = MasterWriteProtocol.Version,
+                ["X-MyDmsVn-Deployment-Epoch"] = record.DeploymentEpoch!,
+                ["X-MyDmsVn-Operation-Fingerprint"] = record.Fingerprint
+            };
+            var status = await _transport.SendAsync<JObject>(HttpMethod.Get,
+                "/api/v2/operations/" + record.OperationId + "/resolution", null,
+                token, generation, headers).ConfigureAwait(false);
+            if (!status.IsSuccess) return (null, status.Error?.Code switch
+            {
+                "Operation.NotObserved" => "Operation.NotObserved",
+                "Operation.ResultExpired" => "Operation.ResultExpired",
+                "Operation.ResultUnavailable" => "Operation.ResultUnavailable",
+                "Auth.Forbidden" => "Auth.Forbidden",
+                "Auth.Unauthorized" => "Auth.Unauthorized",
+                "Deployment.EpochMismatch" => "Deployment.EpochMismatch",
+                _ => "Operation.Unavailable"
+            });
+            if (status.Data is not JObject data || !_session.IsCurrent(generation))
+                return (null, "Operation.ResponseMismatch");
+            var scope = MasterWriteProtocol.Scope(record.Kind);
+            if ((string?)data["contractVersion"] != record.Protocol ||
+                (string?)data["operationId"] != record.OperationId ||
+                (string?)data["deploymentEpoch"] != record.DeploymentEpoch ||
+                data["actorUserId"]?.Type != JTokenType.Integer || (int?)data["actorUserId"] != record.ActorUserId ||
+                (string?)data["operationKind"] != record.Kind ||
+                (string?)data["method"] != record.Method ||
+                scope == null || (string?)data["routeScope"] != scope.Route ||
+                !MatchesMasterWriteTarget(data["requestTargetId"], record.TargetId) ||
+                (string?)data["requestFingerprint"] != record.Fingerprint)
+                return (null, "Operation.ResponseMismatch");
+            return (data, null);
+        }
+
+        private async Task<bool> RefreshMasterWriteBaselineAsync(HttpPendingWriteRecord record,
+            long generation, CancellationToken token)
+        {
+            var route = record.Route;
+            if (record.Kind.StartsWith("Security.User.", StringComparison.Ordinal)) route = "/api/v1/security/users";
+            else if (record.Kind.StartsWith("Security.Role.", StringComparison.Ordinal)) route = "/api/v1/security/roles";
+            else if (route.EndsWith("/active", StringComparison.Ordinal)) route = route.Substring(0, route.Length - "/active".Length);
+            var read = await _transport.SendAsync<JToken>(HttpMethod.Get, route, null, token, generation).ConfigureAwait(false);
+            if (!read.IsSuccess || !_session.IsCurrent(generation)) return false;
+            if (SecurityWriteProtocol.Scope(record.Kind) != null)
+            {
+                if (read.Data is not JArray subjects) return false;
+                var idField = record.Kind.StartsWith("Security.User.", StringComparison.Ordinal) ? "userId" : "roleId";
+                return !record.TargetId.HasValue || subjects.OfType<JObject>().Any(subject =>
+                    MatchesMasterWriteTarget(subject[idField], record.TargetId) &&
+                    subject["assignmentRevision"]?.Type == JTokenType.Integer);
+            }
+            return read.Data is JObject catalog && (record.TargetId.HasValue
+                ? MatchesMasterWriteTarget(catalog["id"], record.TargetId)
+                : catalog["items"] is JArray);
         }
 
         private static bool ValidMasterWriteOutcome(string kind, JToken? outcome)
@@ -163,7 +204,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             target.HasValue ? field?.Type == JTokenType.Integer && (long?)field == target :
             field == null || field.Type == JTokenType.Null;
 
-        private static DesktopWriteRecoveryResult MasterWriteUnknown() => new DesktopWriteRecoveryResult("UNKNOWN",
-            "No exact authorized journal result is available. The write remains fenced.");
+        private static DesktopWriteRecoveryResult MasterWriteUnknown(string? diagnostic = null) => new DesktopWriteRecoveryResult("UNKNOWN",
+            "No exact authorized journal result is available. The write remains fenced." +
+                (diagnostic == null ? "" : " (" + diagnostic + ")"));
     }
 }

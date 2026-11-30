@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -110,7 +110,7 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 15)
+            if (version < 9 || version > 16)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
             VerifyNative(version);
         }
@@ -270,7 +270,7 @@ ON dbo.FluentMigratorVersionInfo(Version);");
                 .GetAwaiter().GetResult(),
             13 => SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(_lock, CancellationToken.None)
                 .GetAwaiter().GetResult(),
-            14 or 15 => SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(_lock, CancellationToken.None, acceptMasterWrites: true)
+            14 or 15 or 16 => SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(_lock, CancellationToken.None, acceptMasterWrites: true)
                 .GetAwaiter().GetResult(),
             _ => throw new Vps07bRefusal("Migration.UnknownSchema")
         };

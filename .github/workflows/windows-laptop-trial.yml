@@ -86,6 +86,19 @@ jobs:
           if ([int]$counts.total -lt 14 -or [int]$counts.executed -ne [int]$counts.total -or [int]$counts.passed -ne [int]$counts.total -or
               [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) { throw 'Laptop.BootstrapTestsIncomplete' }
           Write-Host "WINDOWS_BOOTSTRAP_PASS total=$($counts.total) executed=$($counts.executed) passed=$($counts.passed) failed=0 skipped=0"
+      - name: Execute real Windows process restart and exact pending clear
+        shell: pwsh
+        run: |
+          $project = 'tests/MyDmsVn.Vps03.Acceptance.Tests/MyDmsVn.Vps03.Acceptance.Tests.csproj'
+          dotnet restore $project --locked-mode -v minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Laptop.PendingRestoreFailed' }
+          $results = Join-Path $env:RUNNER_TEMP 'laptop-bootstrap-trx'
+          dotnet test $project -c Release -f net48 --no-restore --filter 'FullyQualifiedName~MasterWritePendingProcessTests' --logger 'trx;LogFileName=master-write-pending.trx' --results-directory $results
+          if ($LASTEXITCODE -ne 0) { throw 'Laptop.PendingTestsFailed' }
+          [xml]$trx = Get-Content -LiteralPath (Join-Path $results 'master-write-pending.trx') -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -ne 1 -or [int]$counts.executed -ne 1 -or [int]$counts.passed -ne 1 -or
+              [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) { throw 'Laptop.PendingTestsIncomplete' }
       - name: Preserve bootstrap command results
         if: always()
         uses: actions/upload-artifact@v6

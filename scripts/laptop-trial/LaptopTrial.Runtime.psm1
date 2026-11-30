@@ -695,6 +695,16 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
     try {
         $existing = Get-LaptopTrialOwnedProcess $state.hostProcess $state.packageHash
         if ($null -ne $existing) { $existing.process.Dispose() } else {
+            # The existing DPAPI-protected instance secret gives this Host a stable
+            # domain-separated key without adding a secret to the database or launcher logs.
+            $trialKey = [Convert]::FromBase64String($state.jwtKey)
+            $hmac = New-Object System.Security.Cryptography.HMACSHA256 -ArgumentList (,$trialKey)
+            try {
+                $intentKey = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes('MyDmsVn.MasterWrite.Trial.v1')))
+            } finally {
+                $hmac.Dispose()
+                [Array]::Clear($trialKey, 0, $trialKey.Length)
+            }
             $settings = @{
                 DOTNET_ROOT = (Split-Path -Parent $dotnet); DOTNET_MULTILEVEL_LOOKUP = '0'; ASPNETCORE_ENVIRONMENT = 'Production'
                 ASPNETCORE_URLS = $state.configuration.origin
@@ -702,6 +712,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
                 ASPNETCORE_Kestrel__Certificates__Default__Password = $state.configuration.certificatePassword
                 MYDMSVN_WEB_ORIGIN = $state.configuration.origin; MYDMSVN_WEB_JWT_ISSUER = $state.configuration.origin
                 MYDMSVN_WEB_JWT_AUDIENCE = ('mydmsvn-trial-' + $state.instanceId); MYDMSVN_WEB_JWT_ACTIVE_KID = 'trial-v1'; MYDMSVN_WEB_JWT_KEYS = ('trial-v1:' + $state.jwtKey)
+                MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'
                 MYDMSVN_WEB_OPERATION_MODE = 'web5'; MYDMSVN_WEB_DESKTOP_API = 'enabled'; MYDMSVN_WEB_SUPERUSER_USERNAME = $state.configuration.superuserUsername
                 MYDMSVN_WEB_SQL_CONNECTION_STRING = $state.configuration.sqlConnectionString; MYDMSVN_WEB6_RESEND_ELIGIBILITY = 'receipt-v1'
                 MYDMSVN_WEB6_CANDIDATE_ID = ('trial-' + $state.instanceId); MYDMSVN_WEB6_CANDIDATE_ROOT = (Join-Path $StateRoot 'audit')
@@ -718,7 +729,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
         if (-not $NoDesktop) {
             $desktop = Get-LaptopTrialOwnedProcess $state.desktopProcess $state.packageHash
             if ($null -ne $desktop) { $desktop.process.Dispose() } else {
-                $info = New-LaptopTrialProcessStartInfo (Join-Path $state.packageRoot 'desktop\MyDmsVn.Desktop.App.exe') @() (Join-Path $state.packageRoot 'desktop') @{ MYDMSVN_DESKTOP_API_ORIGIN = $state.configuration.origin; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5' }
+                $info = New-LaptopTrialProcessStartInfo (Join-Path $state.packageRoot 'desktop\MyDmsVn.Desktop.App.exe') @() (Join-Path $state.packageRoot 'desktop') @{ MYDMSVN_DESKTOP_API_ORIGIN = $state.configuration.origin; MYDMSVN_DESKTOP_OPERATION_MODE = 'master-write-v1' }
                 $newDesktop = Start-LaptopTrialComponent $state $statePath 'desktop' $info $null
                 $newDesktop.Dispose()
             }
@@ -742,7 +753,7 @@ function Test-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [switc
     if ($state.PSObject.Properties['launchIntent'] -and $null -ne $state.launchIntent) { Refuse-LaptopTrial 'LaunchRecoveryRequired' }
     Assert-LaptopTrialHealth $state
     if ($DesktopSmoke) {
-        $info = New-LaptopTrialProcessStartInfo (Join-Path $state.packageRoot 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test') (Join-Path $state.packageRoot 'desktop') @{ MYDMSVN_DESKTOP_API_ORIGIN = $state.configuration.origin; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5' }
+        $info = New-LaptopTrialProcessStartInfo (Join-Path $state.packageRoot 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test') (Join-Path $state.packageRoot 'desktop') @{ MYDMSVN_DESKTOP_API_ORIGIN = $state.configuration.origin; MYDMSVN_DESKTOP_OPERATION_MODE = 'master-write-v1' }
         $process = [Diagnostics.Process]::Start($info)
         try {
             [void] $process.Handle

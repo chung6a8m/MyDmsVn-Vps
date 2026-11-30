@@ -20,7 +20,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
     /// One Windows-owner-scoped durable write fence. No send or same-key replay can occur
     /// while a prior write is unresolved; even a process crash cannot release the fence.
     /// </summary>
-    public sealed partial class HttpDesktopOperations : IDesktopWriteRecovery
+    public sealed partial class HttpDesktopOperations : IExactDesktopWriteRecovery
     {
         private readonly HttpDesktopTransport _transport;
         private readonly HttpDesktopSession _session;
@@ -28,6 +28,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         private readonly IHttpPendingWriteStore _store;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private HttpPendingWriteRecord? _pending;
+        private DesktopWriteCertificate? _lastCertificate;
 
         public HttpDesktopOperations(HttpDesktopTransport transport, HttpDesktopSession session,
             HttpDesktopOperationSettings settings, IHttpPendingWriteStore store)
@@ -216,13 +217,17 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         }
 
         /// <summary>Only a fully matching, retained COMMITTED journal outcome can recover a success.</summary>
-        public async Task<ApiResponse<T>> ResolvePendingAsync<T>(CancellationToken cancellationToken)
+        public Task<ApiResponse<T>> ResolvePendingAsync<T>(CancellationToken cancellationToken) =>
+            ResolvePendingAsync<T>(null, cancellationToken);
+
+        private async Task<ApiResponse<T>> ResolvePendingAsync<T>(DesktopPendingWriteInfo? expected, CancellationToken cancellationToken)
         {
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 var record = Current();
                 if (record == null) return Fail<T>("Operation.NoPending", "No pending write exists.");
+                if (expected != null && !Matches(record, expected)) return Unknown<T>(record);
                 if (record.Protocol != "web4" && record.Protocol != "web5") return Unknown<T>(record);
                 var result = await ReadJournalAsync(record, cancellationToken).ConfigureAwait(false);
                 if (result == null || (string?)result["state"] != "COMMITTED" ||
@@ -248,6 +253,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         public async Task<DesktopWriteRecoveryResult> CheckAsync(CancellationToken cancellationToken)
         {
+            _lastCertificate = null;
             var snapshot = Pending;
             if (snapshot == null)
                 return new DesktopWriteRecoveryResult("CLEAR", "There is no pending write.", true);
@@ -263,7 +269,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (snapshot.Protocol == MasterWriteProtocol.Version)
                 return await CheckMasterWriteAsync(snapshot, cancellationToken).ConfigureAwait(false);
 
-            var resolved = await ResolvePendingAsync<JObject>(cancellationToken).ConfigureAwait(false);
+            var resolved = await ResolvePendingAsync<JObject>(snapshot, cancellationToken).ConfigureAwait(false);
             if (resolved.IsSuccess)
                 return new DesktopWriteRecoveryResult("COMMITTED",
                     "Exact retained journal result matched. The fence was cleared. Refresh the document from the server.",
@@ -271,42 +277,97 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             var record = Current();
             if (record == null)
                 return new DesktopWriteRecoveryResult("CLEAR", "The pending write has been cleared.", true);
+            if (!Matches(record, snapshot)) return MasterWriteUnknown();
+            if (!_session.TryCapture(null, out var generation, out _, out _)) return MasterWriteUnknown();
             var envelope = await ReadJournalAsync(record, cancellationToken).ConfigureAwait(false);
-            if (envelope != null && (string?)envelope["state"] == "NOT_EXECUTED" &&
-                envelope["terminal"] is JObject terminal && ValidTerminal(terminal))
-                return new DesktopWriteRecoveryResult("NOT_EXECUTED",
-                    "An authenticated WEB5 terminal audit certificate exists. Confirm it explicitly before starting a NEW intent.",
-                    false, (string?)terminal["caseId"]);
+            var certificate = _session.IsCurrent(generation) ? ReadCertificate(snapshot, envelope, generation) : null;
+            if (certificate != null)
+                return RememberCertificate(certificate);
             return new DesktopWriteRecoveryResult("UNKNOWN",
                 "No exact committed result or terminal certificate is available. Preserve the fence and escalate.");
         }
 
+        public Task<DesktopWriteRecoveryResult> AcceptCertifiedNotExecutedAsync(CancellationToken cancellationToken) =>
+            _lastCertificate is DesktopWriteCertificate certificate
+                ? AcceptCertifiedNotExecutedAsync(certificate, cancellationToken)
+                : Task.FromResult(MasterWriteUnknown());
+
         public async Task<DesktopWriteRecoveryResult> AcceptCertifiedNotExecutedAsync(
-            CancellationToken cancellationToken)
+            DesktopWriteCertificate certificate, CancellationToken cancellationToken)
         {
             await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 var record = Current();
-                if (record == null)
-                    return new DesktopWriteRecoveryResult("CLEAR", "No pending write exists.", true);
-                if (record.Protocol != "web5")
-                    return new DesktopWriteRecoveryResult("UNKNOWN", "Only WEB5 has an audited negative certificate.");
-                var data = await ReadJournalAsync(record, cancellationToken).ConfigureAwait(false);
-                if (data == null || (string?)data["state"] != "NOT_EXECUTED" ||
-                    data["outcome"]?.Type != JTokenType.Null ||
-                    !(data["terminal"] is JObject terminal) || !ValidTerminal(terminal))
+                if (record == null || !Matches(record, certificate.Pending) ||
+                    (record.Protocol != "web5" && record.Protocol != MasterWriteProtocol.Version) ||
+                    _session.CurrentUser?.UserId != record.ActorUserId ||
+                    !_session.TryCapture(certificate.SessionGeneration, out var generation, out _, out _))
+                    return MasterWriteUnknown();
+                var master = record.Protocol == MasterWriteProtocol.Version;
+                var data = master
+                    ? (await ReadMasterWriteAsync(record, generation, cancellationToken).ConfigureAwait(false)).Data
+                    : await ReadJournalAsync(record, cancellationToken).ConfigureAwait(false);
+                var fresh = ReadCertificate(certificate.Pending, data, generation);
+                if (fresh == null || fresh.DecisionId != certificate.DecisionId || fresh.CaseId != certificate.CaseId ||
+                    fresh.DecidedAtUtc != certificate.DecidedAtUtc || !_session.IsCurrent(generation))
+                    return MasterWriteUnknown();
+                if (master && !await RefreshMasterWriteBaselineAsync(record, generation, cancellationToken).ConfigureAwait(false))
                     return new DesktopWriteRecoveryResult("UNKNOWN",
-                        "The original exact NOT_EXECUTED certificate cannot be authenticated.");
-                var caseId = (string?)terminal["caseId"];
-                Clear(record);
+                        "The certificate matched, but the current authorized baseline could not be loaded. The write remains fenced.");
+                if (!TryClearForSession(record, generation)) return MasterWriteUnknown();
+                _lastCertificate = null;
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "CertifiedNotExecuted");
                 return new DesktopWriteRecoveryResult("NOT_EXECUTED",
-                    "The original intent is certified NOT_EXECUTED. Obtain a fresh authorized baseline and create a NEW key; never resend the old one.",
-                    true, caseId);
+                    "The original intent is certified NOT_EXECUTED. Continue from current data with a new command.",
+                    true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null);
+            }
+            catch (Exception error) when (error is JsonException || error is ArgumentException ||
+                error is FormatException || error is OverflowException || error is InvalidCastException)
+            {
+                return MasterWriteUnknown("Operation.ResponseMismatch");
             }
             finally { _gate.Release(); }
         }
+
+        private DesktopWriteRecoveryResult RememberCertificate(DesktopWriteCertificate certificate)
+        {
+            _lastCertificate = certificate;
+            return new DesktopWriteRecoveryResult("NOT_EXECUTED",
+                "The server recorded an audited NOT_EXECUTED certificate. Confirm it to continue from current data.",
+                false, certificate.CaseId, certificate: certificate);
+        }
+
+        private static DesktopWriteCertificate? ReadCertificate(DesktopPendingWriteInfo pending, JObject? data, long generation)
+        {
+            if (data == null || (string?)data["state"] != "NOT_EXECUTED" ||
+                (pending.Protocol == "web5" ? data["outcome"]?.Type != JTokenType.Null :
+                    !Absent(data["resultId"]) || !Absent(data["security"])) ||
+                !(data["terminal"] is JObject terminal) || !ValidTerminal(terminal))
+                return null;
+            return new DesktopWriteCertificate(pending, (string)terminal["decisionId"]!,
+                (string)terminal["caseId"]!, (string)terminal["decidedAtUtc"]!, generation);
+        }
+
+        private bool TryClearForSession(HttpPendingWriteRecord record, long generation)
+        {
+            try
+            {
+                if (!_session.TryRunForCurrent(generation, () => _store.Clear(record))) return false;
+            }
+            catch (InvalidOperationException) { return false; }
+            NotifyPendingCleared();
+            return true;
+        }
+
+        private static bool Absent(JToken? value) => value == null || value.Type == JTokenType.Null;
+
+        private static bool Matches(HttpPendingWriteRecord record, DesktopPendingWriteInfo pending) =>
+            record.OperationId == pending.OperationId && record.ActorUserId == pending.ActorUserId &&
+            record.Protocol == pending.Protocol && record.Kind == pending.Kind &&
+            record.Method == pending.Method && record.Route == pending.Route &&
+            record.TargetId == pending.TargetId && record.DeploymentEpoch == pending.DeploymentEpoch &&
+            record.Fingerprint == pending.Fingerprint && record.CreatedUtc == pending.CreatedUtc;
 
         private async Task<DesktopWriteRecoveryResult> ReadbackAsync(
             DesktopPendingWriteInfo record, CancellationToken cancellationToken)

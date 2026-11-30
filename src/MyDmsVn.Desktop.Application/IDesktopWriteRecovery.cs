@@ -38,7 +38,8 @@ namespace MyDmsVn.Desktop.Application
     public sealed class DesktopWriteRecoveryResult
     {
         public DesktopWriteRecoveryResult(string state, string explanation,
-            bool fenceReleased = false, string? caseId = null, string? operationKind = null, int? resultId = null)
+            bool fenceReleased = false, string? caseId = null, string? operationKind = null, int? resultId = null,
+            DesktopWriteCertificate? certificate = null)
         {
             State = state;
             Explanation = explanation;
@@ -46,6 +47,7 @@ namespace MyDmsVn.Desktop.Application
             CaseId = caseId;
             OperationKind = operationKind;
             ResultId = resultId;
+            Certificate = certificate;
         }
 
         public string State { get; }
@@ -54,6 +56,22 @@ namespace MyDmsVn.Desktop.Application
         public string? CaseId { get; }
         public string? OperationKind { get; }
         public int? ResultId { get; }
+        public DesktopWriteCertificate? Certificate { get; }
+    }
+
+    public sealed class DesktopWriteCertificate(DesktopPendingWriteInfo pending, string decisionId, string caseId, string decidedAtUtc, long sessionGeneration)
+    {
+        public DesktopPendingWriteInfo Pending { get; } = pending;
+        public string DecisionId { get; } = decisionId;
+        public string CaseId { get; } = caseId;
+        public string DecidedAtUtc { get; } = decidedAtUtc;
+        public long SessionGeneration { get; } = sessionGeneration;
+    }
+
+    public interface IExactDesktopWriteRecovery : IDesktopWriteRecovery
+    {
+        Task<DesktopWriteRecoveryResult> AcceptCertifiedNotExecutedAsync(DesktopWriteCertificate certificate,
+            CancellationToken cancellationToken);
     }
 
     /// <summary>

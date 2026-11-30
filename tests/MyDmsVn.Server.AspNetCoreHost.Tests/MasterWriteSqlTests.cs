@@ -1,5 +1,8 @@
 using System;
 using System.Data;
+using System.Net;
+using System.Text.Json;
+using LiveFixture = MyDmsVn.Server.AspNetCoreHost.Tests.Vps05cDesktopRouteLiveParityTests.DesktopLiveFixture;
 using System.Threading;
 using System.Threading.Tasks;
 using Mediator;
@@ -19,6 +22,7 @@ using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 
+[Collection("MasterWriteSql")]
 public sealed class MasterWriteSqlTests
 {
     [Fact]
@@ -173,6 +177,33 @@ INSERT dbo.Products(Code,Name,Unit) OUTPUT INSERTED.ProductId VALUES(@code,N'ini
         await Sql("UPDATE dbo.MasterWriteJournal SET ExpiresAtUtc=DATEADD(second,-1,SYSUTCDATETIME()) WHERE OperationId=@id;", ("@id", operationId));
         Assert.Equal("Operation.ResultExpired", (await Assert.ThrowsAsync<WebOperationException>(Read)).Code);
         Assert.Equal("Operation.ResultExpired", (await Update(restarted, operationId)).FirstError.Code);
+        var live = (connectionString.ConnectionString, CurrentUser.Authenticated(actor, username, username, true), session);
+        var httpId = Guid.NewGuid().ToString("D");
+        var httpBody = new SaveProductRequest(productCode, "native-http", "kg");
+        var httpProof = MasterWriteProtocol.CatalogRequestFingerprint(MasterWriteProtocol.ProductUpdate, product, httpBody);
+        await using (var native = await LiveFixture.StartAsync(web45Enabled: true, realSql: live))
+        {
+            using var context = await native.SendAsync("GET", "/api/v2/operations/context", null, masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, context.StatusCode);
+            using var commit = await native.SendAsync("PUT", "/api/v1/catalog/products/" + product,
+                JsonSerializer.Serialize(new { code = httpBody.Code, name = httpBody.Name, unit = httpBody.Unit }),
+                operationKey: httpId, operationEpoch: epoch.ToString("D"), operationFingerprint: httpProof,
+                masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, commit.StatusCode);
+            // Discard the response body and stop this native Host before resolution.
+        }
+        await using (var native = await LiveFixture.StartAsync(web45Enabled: true, realSql: live))
+        {
+            using var recovered = await native.SendAsync("GET", "/api/v2/operations/" + httpId + "/resolution", null,
+                operationEpoch: epoch.ToString("D"), operationFingerprint: httpProof, masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+            using var json = JsonDocument.Parse(await recovered.Content.ReadAsStringAsync(test));
+            var data = json.RootElement.GetProperty("data");
+            Assert.Equal("COMMITTED", data.GetProperty("state").GetString());
+            Assert.Equal(product, data.GetProperty("resultId").GetInt32());
+            Assert.Equal(httpId, data.GetProperty("operationId").GetString());
+        }
+        Assert.Equal("native-http", await Sql("SELECT Name FROM dbo.Products WHERE ProductId=@id;", ("@id", product)));
         await Sql("UPDATE dbo.UserPermissions SET Granted=0 WHERE UserId=@actor;", ("@actor", actor));
         Assert.Equal("Auth.Forbidden", (await Assert.ThrowsAsync<WebOperationException>(Read)).Code);
     }

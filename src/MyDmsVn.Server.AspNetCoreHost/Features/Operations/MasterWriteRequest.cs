@@ -68,8 +68,8 @@ internal static class MasterWriteRequest
 }
 
 public sealed record MasterWriteContextResponse(string ContractVersion, string DeploymentEpoch, int ActorUserId,
-    string[] SupportedKinds);
+    string[] SupportedKinds, bool CertifiedNotExecuted);
 
 public sealed record MasterWriteResolutionResponse(string ContractVersion, string OperationId, string DeploymentEpoch,
     int ActorUserId, string OperationKind, string Method, string RouteScope, int? RequestTargetId,
-    string RequestFingerprint, string State, int ResultId, MasterWriteSecurityResult? Security);
+    string RequestFingerprint, string State, int? ResultId, MasterWriteSecurityResult? Security, TerminalResponse? Terminal);

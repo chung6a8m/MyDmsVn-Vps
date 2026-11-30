@@ -136,6 +136,17 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 return _state == DesktopSessionState.Authenticated && _version == generation;
         }
 
+        internal bool TryRunForCurrent(long generation, Action action)
+        {
+            lock (_sync)
+            {
+                if (_state != DesktopSessionState.Authenticated || _version != generation)
+                    return false;
+                action();
+                return true;
+            }
+        }
+
         internal bool TryRefresh(long generation, string token, DateTime expiresUtc)
         {
             if (string.IsNullOrWhiteSpace(token) || expiresUtc <= DateTime.UtcNow)

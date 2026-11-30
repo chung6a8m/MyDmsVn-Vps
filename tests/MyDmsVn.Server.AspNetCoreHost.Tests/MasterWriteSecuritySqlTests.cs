@@ -1,5 +1,9 @@
 using System;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using LiveFixture = MyDmsVn.Server.AspNetCoreHost.Tests.Vps05cDesktopRouteLiveParityTests.DesktopLiveFixture;
 using System.Security.Cryptography;
 using MyDmsVn.Server.HttpHost.Features.Operations;
 using System.Threading.Tasks;
@@ -21,6 +25,7 @@ using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 
+[Collection("MasterWriteSql")]
 public sealed class MasterWriteSecuritySqlTests
 {
     [Fact]
@@ -121,6 +126,53 @@ SELECT @actor;", ("@name", name), ("@manage", PermissionKeys.SecurityUsersManage
         Assert.Equal(created.Value.AssignmentRevision, result.Security!.Revision);
         Assert.Equal(created.Value.Changed, result.Security.Changed);
         Assert.Equal("Operation.NotObserved", (await Assert.ThrowsAsync<WebOperationException>(() => Read(different, other, otherSession))).Code);
+        // Exercise the real native Security HTTP pipeline for a role and its import.
+        await Sql("INSERT dbo.UserPermissions(UserId,PermissionKey,Granted) VALUES(@actor,@key,1);",
+            ("@actor", actor), ("@key", PermissionKeys.SecurityRolesManage));
+        var live = (source.ConnectionString, CurrentUser.Authenticated(actor, actorName, actorName, true), session);
+        await using (var api = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, masterWriteKey: RandomNumberGenerator.GetBytes(32)))
+        {
+            var epochText = epoch.ToString("D");
+            var roleKey = Guid.NewGuid().ToString("D");
+            var roleProof = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            async Task<JsonDocument> GetResult(HttpResponseMessage response)
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            }
+            using (var creation = await api.SendAsync("POST", "/api/v1/security/mutations",
+                JsonSerializer.Serialize(new { target = 1, operation = 0, name = "MW Role " + suffix }),
+                operationKey: roleKey, operationEpoch: epochText, operationFingerprint: roleProof, masterWriteProtocol: MasterWriteProtocol.Version))
+                Assert.Equal(HttpStatusCode.OK, creation.StatusCode);
+            using var roleStatus = await api.SendAsync("GET", "/api/v2/operations/" + roleKey + "/resolution", null,
+                operationEpoch: epochText, operationFingerprint: roleProof, masterWriteProtocol: MasterWriteProtocol.Version);
+            using var role = await GetResult(roleStatus);
+            var roleId = role.RootElement.GetProperty("data").GetProperty("resultId").GetInt32();
+
+            var json = JsonSerializer.Serialize(new { schemaVersion = 1, targetType = "Role", targetId = roleId,
+                entries = new[] { new { permissionKey = "Catalog.Customers.Read", decision = "Allow" } } });
+            using var preview = await api.SendAsync("POST", "/api/v1/security/import/preview",
+                JsonSerializer.Serialize(new { targetType = 1, targetId = roleId, json }));
+            using var previewBody = await GetResult(preview);
+            var baseline = previewBody.RootElement.GetProperty("data");
+            var expectedTargetRevision = baseline.GetProperty("targetRevision").GetInt64();
+            var expectedCatalogDigest = baseline.GetProperty("catalogDigest").GetString();
+            var importKey = Guid.NewGuid().ToString("D");
+            var importProof = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            using (var applied = await api.SendAsync("POST", "/api/v1/security/import/apply",
+                JsonSerializer.Serialize(new { targetType = 1, targetId = roleId, json, expectedTargetRevision, expectedCatalogDigest }),
+                operationKey: importKey, operationEpoch: epochText, operationFingerprint: importProof, masterWriteProtocol: MasterWriteProtocol.Version))
+                Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+            using var importStatus = await api.SendAsync("GET", "/api/v2/operations/" + importKey + "/resolution", null,
+                operationEpoch: epochText, operationFingerprint: importProof, masterWriteProtocol: MasterWriteProtocol.Version);
+            using var imported = await GetResult(importStatus);
+            var outcome = imported.RootElement.GetProperty("data");
+            Assert.Equal("Security.Role.Import", outcome.GetProperty("operationKind").GetString());
+            Assert.Equal(roleId, outcome.GetProperty("resultId").GetInt32());
+            Assert.Equal(1, outcome.GetProperty("security").GetProperty("addedCount").GetInt32());
+            Assert.Equal(expectedTargetRevision + 1, outcome.GetProperty("security").GetProperty("revision").GetInt64());
+            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.RolePermissions WHERE RoleId=@role AND PermissionKey=N'Catalog.Customers.Read';", ("@role", roleId)));
+        }
         await Sql("UPDATE dbo.UserPermissions SET Granted=0 WHERE UserId=@actor;", ("@actor", actor));
         Assert.Equal("Auth.Forbidden", (await Assert.ThrowsAsync<WebOperationException>(() => Read(writer, actor, session))).Code);
         await Sql("UPDATE dbo.WebAuthSessions SET RevokedAtUtc=SYSUTCDATETIME() WHERE SessionId=@session;", ("@session", session));
