@@ -95,9 +95,12 @@ jobs:
           if-no-files-found: warn
       - name: Execute Windows PowerShell 5.1 certificate, state and process safety tests
         shell: powershell
+        timeout-minutes: 4
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Laptop.PowerShellMismatch' }
-          $result = & ./scripts/tests/Test-LaptopTrial.ps1 -Windows
+          # The temporary GitHub-hosted VM can install fixture trust without
+          # a CurrentUser root confirmation dialog in a headless session.
+          $result = & ./scripts/tests/Test-LaptopTrial.ps1 -Windows -FixtureTrustStore LocalMachine
           if (-not $?) { throw 'Laptop.LauncherTestsFailed' }
           $result | Write-Output
           if (@($result | Where-Object { $_ -cmatch '^LAPTOP_TRIAL_TESTS_PASS: passed=[1-9][0-9]*; windows=True$' }).Count -ne 1) { throw 'Laptop.LauncherTestsNotExecuted' }

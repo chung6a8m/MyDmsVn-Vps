@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([switch] $Windows)
+param(
+    [switch] $Windows,
+    [Security.Cryptography.X509Certificates.StoreLocation] $FixtureTrustStore = 'CurrentUser'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -22,11 +25,12 @@ function Refuses([scriptblock] $Action, [string] $Name) {
 }
 function Test-InitializeCertificate($Module, $Configuration, [string] $Package, [string] $Scratch) {
     $fixtures = [Collections.Generic.List[object]]::new()
-    $trust = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+    $trust = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $FixtureTrustStore)
     $trusted = [Collections.Generic.List[object]]::new()
     $originRoot = Join-Path $Scratch 'certificate-origins'
     New-LaptopTrialPrivateDirectory -Path $originRoot
     try {
+        Write-Host ('LAPTOP_CERT_FIXTURES: preparing trust in ' + $FixtureTrustStore)
         $trust.Open('ReadWrite')
         $name = 'MyDmsVn certificate fixture ' + [Guid]::NewGuid().ToString('N')
         $addresses = '2.5.29.17={text}DNS=' + ('x' * 60) + '.invalid&DNS=' + ('y' * 60) + '.invalid&DNS=localhost&IPAddress=127.0.0.1'
@@ -38,6 +42,7 @@ function Test-InitializeCertificate($Module, $Configuration, [string] $Package, 
         $fixtures.Add($other)
         $trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($other.RawData))
         $trust.Add($trusted[1])
+        Write-Host 'LAPTOP_CERT_FIXTURES: trust installed'
         $client = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $name) -TextExtension @($addresses, '2.5.29.37={text}1.3.6.1.5.5.7.3.2') -CertStoreLocation Cert:\CurrentUser\My
         $fixtures.Add($client)
         $wrongUsage = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $name) -KeyUsage CrlSign -TextExtension @($addresses, '2.5.29.37={text}1.3.6.1.5.5.7.3.1') -CertStoreLocation Cert:\CurrentUser\My
