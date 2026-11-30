@@ -31,8 +31,8 @@ internal static class HostStartupChecks
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        // Constructor proves the pre-provisioned 0700 root and 0600 file
-        // with no-follow descriptor checks and durable fsync.
+        // The platform sink constructor proves the pre-provisioned private root
+        // and file through no-follow handles, permissions and a durable flush.
         if (deployment.Web.SecurityAuditPath != null)
             _ = services.GetRequiredService<ISecurityAuditSink>();
     }

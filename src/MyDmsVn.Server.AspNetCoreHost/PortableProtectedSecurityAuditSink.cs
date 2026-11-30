@@ -1,16 +1,11 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using MyDmsVn.Server.Application.Identity;
-using System.Text.Json;
-using System.Text.Encodings.Web;
 
 namespace MyDmsVn.Server.HttpHost;
 
@@ -68,30 +63,7 @@ internal sealed class PortableProtectedSecurityAuditSink : ISecurityAuditSink
     {
         ArgumentNullException.ThrowIfNull(entry);
         cancellationToken.ThrowIfCancellationRequested();
-        var category = entry.DocumentType switch
-        {
-            "WebAuthSessionReplay" or "WebAuthRefresh" or "WebAuthLogout" or "WebAuthThrottled" => entry.DocumentType,
-            _ => "Application"
-        };
-        var correlation = entry.CorrelationId != null &&
-            Regex.IsMatch(entry.CorrelationId, @"\A[A-Za-z0-9_-]{1,128}\z")
-                ? entry.CorrelationId : null;
-        // Stable, explicitly ordered, allowlisted audit shape. Include both
-        // nullable fields rather than inheriting ambient JSON null-ignore policy.
-        var record = new
-        {
-            category,
-            action = Enum.IsDefined(typeof(SecurityAuditAction), entry.Action) ? entry.Action.ToString() : "Unknown",
-            outcome = Enum.IsDefined(typeof(SecurityAuditOutcome), entry.Outcome) ? entry.Outcome.ToString() : "Unknown",
-            userId = entry.UserId > 0 ? (int?)entry.UserId : null,
-            correlationId = correlation,
-            utc = entry.OccurredAtUtc.ToString("O", CultureInfo.InvariantCulture)
-        };
-        var line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, new JsonSerializerOptions
-        {
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-            WriteIndented = false
-        }) + "\n");
+        var line = ProtectedSecurityAuditJson.Encode(entry);
         lock (_writeLock)
         {
             cancellationToken.ThrowIfCancellationRequested();

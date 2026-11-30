@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "origin": "https://localhost:50443",
+  "sqlConnectionString": "Server=tcp:YOUR-LAPTOP,1433;Initial Catalog=MyDmsVn_LaptopTrial;User ID=mydmsvn_trial_runtime;Password=REPLACE-PRIVATELY;Encrypt=True;TrustServerCertificate=False;Connect Timeout=8",
+  "superuserUsername": "trial_owner",
+  "certificatePath": "C:\\Users\\YOUR-USER\\AppData\\Local\\MyDmsVn-Trial-Configuration\\localhost.pfx",
+  "certificatePassword": "REPLACE-PRIVATELY"
+}

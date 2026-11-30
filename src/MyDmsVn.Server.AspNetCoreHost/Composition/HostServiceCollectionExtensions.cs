@@ -38,9 +38,11 @@ internal static class HostServiceCollectionExtensions
         {
             services.Replace(ServiceDescriptor.Singleton<ISecurityAuditSink>(_ =>
             {
-                if (!OperatingSystem.IsLinux())
-                    throw new InvalidOperationException("Portable protected audit is Linux-only.");
-                return new PortableProtectedSecurityAuditSink(options);
+                if (OperatingSystem.IsLinux())
+                    return new PortableProtectedSecurityAuditSink(options);
+                if (OperatingSystem.IsWindows())
+                    return new WindowsProtectedSecurityAuditSink(options);
+                throw new InvalidOperationException("Protected audit requires a supported operating system.");
             }));
         }
         else

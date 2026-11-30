@@ -4,7 +4,7 @@
 
 [OWN-VPS-06](../decisions/OWN-VPS-06.md) defines A as regular source/debug, tests/CI and publication of binary assets with their documentation. Use the existing [foundation workflow](../../.github/workflows/vps-foundation.yml), [Linux net10 workflow](../../.github/workflows/vps-04a-linux.yml) and other applicable repository workflows for the selected change. Hosted runners do not imply a requirement to reproduce Docker/WSL infrastructure on the laptop.
 
-The [Desktop artifact workflow](../../.github/workflows/vps-03-desktop-artifact.yml) and [Host publish workflow](../../.github/workflows/vps-08-linux-deploy.yml) are existing publication entry points. They do not yet provide the complete native-Windows, source-free B package: Windows protected audit and packaged migration/helpers remain follow-up A work. The [B contract](../runbooks/laptop-product-trial.md) describes on-demand use of published assets on the existing Windows laptop with real SQL Server 2017 Developer. No B session is required after every PR, merge or publication. C/D use the [handoff documentation](../runbooks/product-handoff.md).
+The [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml) publishes one source-pinned package containing Desktop, native Host, FluentMigrator, security administration, SQL grant scripts and instructions. The separate [Desktop artifact workflow](../../.github/workflows/vps-03-desktop-artifact.yml) and [Linux Host publish workflow](../../.github/workflows/vps-08-linux-deploy.yml) retain their scopes. Use the [B runbook](../runbooks/laptop-product-trial.md) and [database preparation](../runbooks/prepare-trial-database.md) for on-demand use on the existing Windows laptop with real SQL Server 2017 Developer. No B session is required after every PR, merge or publication. C/D use the [handoff documentation](../runbooks/product-handoff.md).
 
 ## Development prerequisites
 
@@ -52,8 +52,22 @@ No job may hide failure through `continue-on-error`. CI must be evaluated on the
 
 ## Boundaries of automated safety
 
-SQL integrations require explicit `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING` for a non-production instance; absent environment means NOT RUN. GUI native focus/125%-scaling needs attended Windows and is NOT RUN by headless CI. VPS-04A disposable Linux HTTPS→SQL13 tests provide bounded runtime/stock/rollback evidence, **not protected staging**. Portable Linux WEB6 audit, VPS deployment tooling, FluentMigrator and integrated acceptance tooling now have source increments; consult the [roadmap](../roadmap/README.md) for their actual scope and recorded results. Their existence does not prove customer deployment, complete binary-only B packaging or SQL Server 2017 execution. Existing protected jobs remain opt-in; retain their checks when explicitly using them.
+SQL integrations require explicit `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING` for a non-production instance; absent environment means NOT RUN. GUI native focus/125%-scaling needs attended Windows and is NOT RUN by headless CI. VPS-04A disposable Linux HTTPS→SQL13 tests provide bounded runtime/stock/rollback evidence, **not protected staging**. Portable Linux WEB6 audit, VPS deployment tooling, FluentMigrator and integrated acceptance tooling now have source increments; consult the [roadmap](../roadmap/README.md) for their actual scope and recorded results. Their existence does not prove customer deployment or SQL Server 2017 execution. The separate Windows product lane validates actual packaging and its explicitly named component/runtime scope. Existing protected jobs remain opt-in; retain their checks when explicitly using them.
 
 ## Linux net10 commands and evidence
 
 From `src/MyDmsVn.Server.AspNetCoreHost` with pinned SDK 10.0.404, use the current [Linux workflow](../../.github/workflows/vps-04a-linux.yml) restore/build/test commands and conditional graph, including `-p:Vps04Server=true -p:Vps06bMediator=true` and locked restore. The [Host publication workflow](../../.github/workflows/vps-08-linux-deploy.yml) publishes framework-dependent `net10.0` with `UseAppHost=false` and verifies its artifact manifest/runtime boundary. The [VPS-04A evidence](../evidence/vps-04a-replatform.md) preserves the commands/results of that historical increment; do not use its older graph flags as a substitute for the current workflow. The [self-contained SQL runbook](../runbooks/vps-04a-selfcontained-ci.md) is an explicitly isolated GitHub Actions lane with verified TLS, restricted runtime and independent read-only SQL oracle. The historical protected `approved-linux-sql` job remains **SKIPPED / NOT RUN** and is deferred to [VPS-08](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11).
+
+## Complete Windows product publication in A
+
+On a clean Windows checkout, install the root SDK 8.0.400 and the pinned native SDK 10.0.404 plus the net48 targeting/build prerequisites. Run:
+
+```powershell
+.\scripts\package\Publish-MyDmsVnLaptopTrial.ps1 -OutputDirectory C:\artifacts\mydmsvn-trial -SourceSha (git rev-parse HEAD)
+```
+
+The output directory must be new. The builder performs locked restores and sequential Release publication of all four real components from that clean source. It excludes source files and debug symbols, checks Desktop/native Host dependency boundaries and writes an exact inventory/hash manifest. This builder belongs to A and is not a B dependency.
+
+The Windows workflow runs real Windows protected-audit tests and Windows PowerShell 5.1 behavior/DPAPI/ACL/process tests. It archives the product, extracts it outside source, constructs a .NET 10 runtime directory with no SDK, executes the actual native 57-route inventory, the guarded migrator refusal, security-admin permission catalog and Desktop login-form smoke, and checks a tampered binary is refused. Its artifact includes the ZIP and scoped JSON report. Existing Linux, SQL, Windows and frozen-contract workflows remain required for their applicable scope; [PR #53](https://github.com/chung6a8m/MyDmsVn-Vps/pull/53) records exact HEAD, commands, counts and run links.
+
+These Windows checks do not claim successful full Host/SQL2017 startup, business workflows or attended GUI behavior. Missing an unrequested B environment does not block A; record a requested unexecuted scenario as NOT RUN.
