@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using ErrorOr;
@@ -10,6 +10,7 @@ using MediatR;
 #endif
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Domain.Catalog;
@@ -46,6 +47,7 @@ public sealed class UpdateProductCommand : AuthorizedActorApplicationRequest<Pro
 
     public int Id { get; }
     public SaveProductRequest Request { get; }
+    public MasterWriteIntent? Operation { get; set; }
     public override string PermissionKey => PermissionKeys.CatalogProductsWrite;
 }
 
@@ -282,6 +284,7 @@ internal sealed class UpdateProductCommandHandler
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             var persisted = await unitOfWork.Repository<ICatalogWriteRepository>()
                 .UpdateProductAsync(product, cancellationToken)
                 .ConfigureAwait(false);
@@ -291,6 +294,7 @@ internal sealed class UpdateProductCommandHandler
             }
 
             var response = new ProductDto(persisted.Id, persisted.Code, persisted.Name, persisted.Unit, persisted.IsActive);
+            await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
             return response;
         }

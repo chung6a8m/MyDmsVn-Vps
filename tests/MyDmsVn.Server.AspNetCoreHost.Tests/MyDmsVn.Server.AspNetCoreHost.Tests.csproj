@@ -12,6 +12,10 @@
     <DefineConstants Condition="'$(Vps04ALive)' == 'true'">$(DefineConstants);VPS04A_LIVE</DefineConstants>
     <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.vps06b.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <ItemGroup Condition="'$(MasterWriteSql)' != 'true'">
+    <!-- SQL execution is separately required by the disposable schema14 workflow. -->
+    <Compile Remove="MasterWriteSqlTests.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
     <!-- This suite exercises real Windows ACLs, handles and process locking.
          Exclude it from Linux discovery rather than reporting platform skips. -->

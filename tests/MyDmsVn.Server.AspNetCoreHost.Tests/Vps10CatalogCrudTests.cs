@@ -12,6 +12,31 @@ namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 
 public sealed class Vps10CatalogCrudTests
 {
+    [Fact]
+    public async Task Master_write_selector_requires_a_supported_route_and_canonical_intent()
+    {
+        await using var fixture = await LiveFixture.StartAsync(web45Enabled: true);
+        var id = System.Guid.NewGuid().ToString("D");
+        var epoch = System.Guid.NewGuid().ToString("D");
+        const string body = "{\"code\":\"P\",\"name\":\"Updated\",\"unit\":\"kg\"}";
+        const string version = MyDmsVn.Contracts.MasterWriteProtocol.Version;
+        var fingerprint = MyDmsVn.Contracts.MasterWriteProtocol.CatalogFingerprint(
+            MyDmsVn.Contracts.MasterWriteProtocol.ProductUpdate, 2, "P", "Updated", "kg");
+        using var unprotected = await fixture.SendAsync("POST", Catalog + "products", body,
+            operationKey: id, operationEpoch: epoch, operationFingerprint: fingerprint, masterWriteProtocol: version);
+        Assert.Equal(HttpStatusCode.BadRequest, unprotected.StatusCode);
+        using var mismatch = await fixture.SendAsync("PUT", Catalog + "products/3", body,
+            operationKey: id, operationEpoch: epoch, operationFingerprint: fingerprint, masterWriteProtocol: version);
+        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        Assert.Equal(0, fixture.HandlerCalls);
+        using var supported = await fixture.SendAsync("PUT", Catalog + "products/2", body,
+            operationKey: id, operationEpoch: epoch, operationFingerprint: fingerprint, masterWriteProtocol: version);
+        Assert.Equal(HttpStatusCode.OK, supported.StatusCode);
+        var command = Assert.IsType<UpdateProductCommand>(fixture.LastRequest);
+        Assert.Equal(id, command.Operation!.Identity.OperationId.ToString("D"));
+        Assert.Equal(2, command.Operation.Identity.TargetId);
+    }
+
     private const string Catalog = "/api/v1/catalog/";
 
     public static IEnumerable<object[]> CrudRoutes()

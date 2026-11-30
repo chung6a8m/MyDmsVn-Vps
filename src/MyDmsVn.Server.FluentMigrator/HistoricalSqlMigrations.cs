@@ -152,3 +152,9 @@ public sealed class Historical013 : ImmutableSqlMigration
 {
     protected override string ScriptName => "013_WebOperationTerminalResolution.sql";
 }
+
+[Migration(14, "014_MasterWriteJournal.sql")]
+public sealed class MasterWrite014 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "014_MasterWriteJournal.sql";
+}

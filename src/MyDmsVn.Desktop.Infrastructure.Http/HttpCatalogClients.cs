@@ -38,7 +38,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 HttpMethod.Post, _route, request!, null, token);
 
         protected Task<ApiResponse<TDto>> Update(int id, TSave request, CancellationToken token) =>
-            _operations.SendUnjournaledAsync<TDto>(_kind + ".Update", id,
+            _operations.SendCatalogUpdateAsync<TDto>(_kind + ".Update", id,
                 HttpMethod.Put, _route + "/" + id.ToString(CultureInfo.InvariantCulture),
                 request!, null, token);
 

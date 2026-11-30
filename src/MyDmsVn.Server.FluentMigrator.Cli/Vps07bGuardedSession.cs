@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13)
+        if (target != 10 && target != 12 && target != 13 && target != 14)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -110,7 +110,7 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 13)
+            if (version < 9 || version > 14)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
             VerifyNative(version);
         }
@@ -270,6 +270,8 @@ ON dbo.FluentMigratorVersionInfo(Version);");
                 .GetAwaiter().GetResult(),
             13 => SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(_lock, CancellationToken.None)
                 .GetAwaiter().GetResult(),
+            14 => SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(_lock, CancellationToken.None, acceptMasterWrites: true)
+                .GetAwaiter().GetResult(),
             _ => throw new Vps07bRefusal("Migration.UnknownSchema")
         };
         if (!proof.IsCompatible)
@@ -279,12 +281,13 @@ ON dbo.FluentMigratorVersionInfo(Version);");
     private int LegacyCountAndPrefix()
     {
         var version = 0;
+        var maximum = _target <= 13 ? 13 : Vps07bExecutionScope.Count;
         using var cmd = new SqlCommand("SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;", _lock);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             ++version;
-            if (version > Vps07bExecutionScope.Count)
+            if (version > maximum)
                 throw new Vps07bRefusal("Migration.FutureLegacyJournal");
             var actual = reader.GetString(0);
             var expected = Vps07bExecutionScope.ScriptAt(version);

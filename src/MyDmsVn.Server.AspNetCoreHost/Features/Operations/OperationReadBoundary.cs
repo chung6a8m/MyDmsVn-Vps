@@ -57,14 +57,14 @@ internal static class OperationRequest
         return new(key, kind, target, eligibility ? Header(request, "X-MyDmsVn-Resend-Receipt") : null);
     }
 
-    private static Guid GuidValue(string text, bool v4)
+    internal static Guid GuidValue(string text, bool v4)
     {
         if (!Guid.TryParseExact(text, "D", out var value) || value == Guid.Empty || text != value.ToString("D") ||
             (v4 && (text[14] != '4' || "89ab".IndexOf(text[19]) < 0))) throw new V1BindingException();
         return value;
     }
 
-    private static string? Header(HttpRequest request, string name, bool optional = false)
+    internal static string? Header(HttpRequest request, string name, bool optional = false)
     {
         if (!request.Headers.TryGetValue(name, out var values))
         {

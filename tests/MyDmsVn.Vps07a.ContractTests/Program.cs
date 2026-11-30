@@ -19,8 +19,9 @@ var names = new[]
     "011_WebAuthSessions.sql",
     "012_WebOperationJournal.sql",
     "013_WebOperationTerminalResolution.sql",
+    "014_MasterWriteJournal.sql",
 };
-var expectedBatches = new[] { 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 2, 3, 9 };
+var expectedBatches = new[] { 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 2, 3, 9, 3 };
 var migrations = typeof(ImmutableSqlMigration).Assembly.GetTypes()
     .Where(type => type.IsClass && !type.IsAbstract &&
                    typeof(ImmutableSqlMigration).IsAssignableFrom(type))
@@ -28,7 +29,7 @@ var migrations = typeof(ImmutableSqlMigration).Assembly.GetTypes()
     .OrderBy(item => item.Attribute?.Version)
     .ToArray();
 if (migrations.Length != names.Length)
-    throw new InvalidOperationException("VPS07A_EXPECTED_13_VERSIONED_MIGRATIONS");
+    throw new InvalidOperationException("VPS07A_MIGRATION_INVENTORY_MISMATCH");
 
 var totalBatches = 0;
 for (var index = 0; index < names.Length; index++)
@@ -56,6 +57,6 @@ for (var index = 0; index < names.Length; index++)
     catch (NotSupportedException) { }
     totalBatches += batches.Count;
 }
-if (totalBatches != 28)
-    throw new InvalidOperationException("VPS07A_EXPECTED_28_SQL_BATCHES");
+if (totalBatches != 31)
+    throw new InvalidOperationException("VPS07A_TOTAL_BATCH_COUNT_MISMATCH");
 Console.WriteLine($"VPS07A_CONTRACT_PASS: versions={migrations.Length}; batches={totalBatches}; Down blocked={migrations.Length}");

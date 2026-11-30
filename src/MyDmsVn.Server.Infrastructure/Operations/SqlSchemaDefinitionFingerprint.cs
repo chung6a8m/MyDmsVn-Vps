@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -11,6 +11,7 @@ public static class SqlSchemaDefinitionFingerprint
     public const string Schema10 = "D8119C144DE35212FD495CF7F7BE7060A7FE6CAE55106ABD25AF795717BC0349";
     public const string Schema11 = "1B1CF2B760E4651A06D10F162E44418BB2A0DEF2E425EC9A901F55B71B03EC4F";
     public const string Schema12 = "50552E3ADC1AF4C68591D9C582B5340ED4744BB6883F085E8A7EC7053308BC87";
+    public const string Schema14 = "DA520B463F837483A61842510EC159B995BBCBE5245DA158B7801B57823EA817";
     public const string Schema13 = "D0A86EA0CACAB3D68F1188A1166227DFA5DE452572D1719CD55A3FA3C16F02C9";
     public static Task<string> ReadAsync(SqlConnection connection, CancellationToken cancellationToken) => ReadAsync(connection, 30, cancellationToken);
     public static async Task<string> ReadAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken)

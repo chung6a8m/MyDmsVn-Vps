@@ -51,6 +51,8 @@ Never grant the operator SQL role to the HTTP runtime principal, add a general o
 
 ## Catalog / Security mutations
 
+For the separate versioned Native Host increment, use the [Catalog and Security recovery runbook](master-write-recovery.md). This section describes legacy `readback` pending records.
+
 These routes have no WEB4/WEB5 operation journal. They now persist an owner-scoped metadata-only record before write, and any ambiguous response blocks all subsequent writes across features. For existing target IDs, Catalog authorized GET readback is offered; Security authorized Users/Roles readback is offered. Successful GET merely proves present server state, **not** that the original mutation committed or rolled back. Catalog Create has no target ID, and permissions may deny readback.
 
 The original request body is intentionally **not** persisted. Therefore client-only comparison cannot establish exact effects from a hash. The Desktop reports `READBACK_OBSERVED` while retaining UNKNOWN. A separate **audited, authorized reconciliation/release contract** for unjournalled writes must be agreed and implemented; until then, operator inspection/evidence cannot automatically clear this fence. Do not add a local "force clear" UI or equate a target GET with exact original write proof.

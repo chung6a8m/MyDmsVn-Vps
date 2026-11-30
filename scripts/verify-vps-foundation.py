@@ -256,7 +256,7 @@ def main() -> int:
             + str(sorted(tracked_corpus.symmetric_difference(pinned_corpus)))
         )
 
-    sql_scripts = sorted(p for p in tracked if SQL_PATTERN.match(p))
+    sql_scripts = sorted(p for p in tracked if SQL_PATTERN.match(p) and Path(p).name[:3] <= '013')
     if len(sql_scripts) != 13:
         errors.append(f"Historical SQL script count: expected 13; got {len(sql_scripts)}")
     try:

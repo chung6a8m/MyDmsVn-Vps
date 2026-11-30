@@ -1,4 +1,4 @@
-﻿using MyDmsVn.Server.Application.Operations;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Infrastructure.Operations;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -83,6 +83,7 @@ namespace MyDmsVn.Server.Infrastructure
             });
             return new SqlPersistenceBuilder(services)
                 .AddRepository<IWebOperationJournal, SqlWebOperationJournal>()
+                .AddRepository<IMasterWriteJournal, SqlMasterWriteJournal>()
                 .AddRepository<IWebOperationReadRepository, SqlWebOperationReadRepository>()
                 .AddRepository<IWebOperationResolutionRepository, SqlWebOperationResolutionRepository>()
                 .AddRepository<IWebOperationResendEligibilityRepository, SqlWebOperationResendEligibilityRepository>()

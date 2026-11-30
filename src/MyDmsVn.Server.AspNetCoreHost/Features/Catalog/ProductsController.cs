@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Catalog;
+using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost.Features.Catalog;
 
@@ -41,11 +42,21 @@ public sealed class ProductsController(IMediator mediator, IRequestCorrelationAc
             value => value, correlation.CorrelationId!);
 
     [HttpPut("{id:int}")]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<ProductDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Update([FromRoute] int id, [FromBody] ProductSaveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new UpdateProductCommand(id, request.ToApplication()), cancellationToken).ConfigureAwait(false),
+    public async Task<IActionResult> Update([FromRoute] int id, [FromBody] ProductSaveBody request, CancellationToken cancellationToken)
+    {
+        var command = new UpdateProductCommand(id, request.ToApplication());
+        try
+        {
+            command.Operation = MasterWriteRequest.Catalog(HttpContext, MasterWriteProtocol.ProductUpdate, id,
+                request.Code, request.Name, request.Unit);
+        }
+        catch (V1BindingException) { return V1ApiResults.Invalid(null, correlation.CorrelationId!); }
+        return V1ApiResults.Map(await mediator.Send(command, cancellationToken).ConfigureAwait(false),
             value => value, correlation.CorrelationId!);
+    }
 
     [HttpPut("{id:int}/active")]
     [ProducesResponseType(typeof(V1SuccessEnvelope<UnitResponse>), 200)]

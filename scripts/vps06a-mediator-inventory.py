@@ -89,14 +89,15 @@ for path in sources:
 
 counts = {k: len(entries) for k, entries in results.items()}
 # Frozen at VPS-06A baseline main ba1c0049; intentional production handler
-# changes in VPS-06B require a reviewed inventory rebaseline, not silent drift.
+# changes require a reviewed inventory rebaseline, not silent drift.
+# Master-write pilot adds one native sender dispatch, typed SQL test sender and repository registration.
 expected = {
     "handler_symbols": 139,
     "request_derivations": 62,
     "pipeline_behaviors": 3,
-    "sender_interfaces": 171,
-    "sender_calls": 495,
-    "registration_calls": 99,
+    "sender_interfaces": 172,
+    "sender_calls": 496,
+    "registration_calls": 100,
 }
 assert counts == expected, f"MediatR source inventory drift: expected {expected}; actual {counts}"
 report = {
