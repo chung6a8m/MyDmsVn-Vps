@@ -142,7 +142,7 @@ jobs:
           export MYDMSVN_MASTER_WRITE_A_SQL="$VPS07B_SQL_CONNECTION_STRING"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
-            -p:Vps04Server=true -p:Vps06bMediator=true -c Release --filter FullyQualifiedName~MasterWriteSqlTests \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter FullyQualifiedName~MasterWriteSqlTests \
             --logger "trx;LogFileName=master-write-sql.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../master-write-sql.trx").find(".//{*}Counters"); assert int(c.attrib["total"]) > 0 and c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"]'
       - name: Preserve master write SQL tests

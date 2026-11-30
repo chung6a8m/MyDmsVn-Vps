@@ -281,12 +281,13 @@ ON dbo.FluentMigratorVersionInfo(Version);");
     private int LegacyCountAndPrefix()
     {
         var version = 0;
+        var maximum = _target <= 13 ? 13 : Vps07bExecutionScope.Count;
         using var cmd = new SqlCommand("SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;", _lock);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             ++version;
-            if (version > Vps07bExecutionScope.Count)
+            if (version > maximum)
                 throw new Vps07bRefusal("Migration.FutureLegacyJournal");
             var actual = reader.GetString(0);
             var expected = Vps07bExecutionScope.ScriptAt(version);
