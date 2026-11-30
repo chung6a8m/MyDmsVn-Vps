@@ -147,7 +147,7 @@ internal static class NativeApiRegistration
                     "Stock card requires warehouseId/productId and accepts UTC Z instants only. " +
                     "Catalog CRUD requires DesktopApiEnabled and an active Bearer session; list defaults pageNumber=1, pageSize=50, includeInactive=false. " +
                     "CRUD IDs are canonical positive Int32 path segments; mutations accept strict JSON with per-entity allowlists and no query. " +
-                    "The master-write-v1 header negotiates the Product Update journal using the WEB5 context and resolution paths. No automatic resend. " +
+                    "The master-write-v1 header negotiates the Catalog write journal using the WEB5 context and resolution paths. No automatic resend. " +
                     "Security and Foundation require DesktopApiEnabled and an active Bearer session; exact query names and strict JSON allowlists. " +
                     "Security revisions are JSON integer/int64 tokens, never strings; the actor is taken only from the admitted session. " +
                     "Auth login accepts exactly username/password JSON strings; refresh and logout use the strict host-only cookie and same-origin AJAX admission. " +

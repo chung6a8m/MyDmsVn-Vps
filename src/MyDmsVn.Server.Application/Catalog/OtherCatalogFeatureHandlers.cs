@@ -10,6 +10,7 @@ using MediatR;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Application.Persistence;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Domain.Catalog;
 
 namespace MyDmsVn.Server.Application.Catalog;
@@ -53,10 +54,12 @@ internal sealed class WarehouseFeatureHandlers :
         uow.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(uow, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateWarehouseAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
             var response = new WarehouseDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.IsActive);
+            await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
@@ -69,8 +72,10 @@ internal sealed class WarehouseFeatureHandlers :
         var authorizedUserId = command.AuthorizedUserId;
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
+        await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
         if (!await uow.Repository<ICatalogWriteRepository>().SetWarehouseActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
             return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
+        await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
     }
@@ -128,10 +133,12 @@ internal sealed class EmployeeFeatureHandlers :
         uow.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(uow, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateEmployeeAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Employee.NotFound", "The employee was not found.");
             var response = new EmployeeDto(persisted.Id, persisted.Code, persisted.Name, persisted.Phone, persisted.UserId, persisted.IsActive);
+            await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
@@ -144,8 +151,10 @@ internal sealed class EmployeeFeatureHandlers :
         var authorizedUserId = command.AuthorizedUserId;
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
+        await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
         if (!await uow.Repository<ICatalogWriteRepository>().SetEmployeeActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
             return Error.NotFound("Employee.NotFound", "The employee was not found.");
+        await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
     }
@@ -210,10 +219,12 @@ internal sealed class CustomerFeatureHandlers :
         uow.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(uow, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateCustomerAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Customer.NotFound", "The customer was not found.");
             var response = new CustomerDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.Phone, persisted.TaxCode, persisted.IsActive);
+            await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
@@ -226,8 +237,10 @@ internal sealed class CustomerFeatureHandlers :
         var authorizedUserId = command.AuthorizedUserId;
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
+        await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
         if (!await uow.Repository<ICatalogWriteRepository>().SetCustomerActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
             return Error.NotFound("Customer.NotFound", "The customer was not found.");
+        await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
     }

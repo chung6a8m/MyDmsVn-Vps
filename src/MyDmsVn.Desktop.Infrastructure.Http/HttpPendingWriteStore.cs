@@ -60,10 +60,11 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
             else if (Protocol == MasterWriteProtocol.Version)
             {
+                var scope = MasterWriteProtocol.Scope(Kind);
                 if (!Guid.TryParseExact(DeploymentEpoch, "D", out var epoch) || epoch == Guid.Empty ||
-                    DeploymentEpoch != epoch.ToString("D") || Kind != MasterWriteProtocol.ProductUpdate ||
-                    !TargetId.HasValue || TargetId.Value > int.MaxValue || Method != "PUT" ||
-                    Route != "/api/v1/catalog/products/" + TargetId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    DeploymentEpoch != epoch.ToString("D") || scope == null ||
+                    TargetId.HasValue != scope.RequiresTarget || TargetId > int.MaxValue ||
+                    Method != scope.Method || Route != scope.RouteFor(TargetId))
                     throw new InvalidOperationException("Desktop.PendingIntentInvalid");
             }
             else if (DeploymentEpoch != null)

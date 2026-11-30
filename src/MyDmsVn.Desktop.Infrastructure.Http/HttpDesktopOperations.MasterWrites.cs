@@ -14,16 +14,14 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 {
     public sealed partial class HttpDesktopOperations
     {
-        internal Task<ApiResponse<T>> SendCatalogUpdateAsync<T>(string kind, int target, HttpMethod method,
-            string route, object body, long? expectedVersion, CancellationToken token)
+        internal Task<ApiResponse<T>> SendCatalogAsync<T>(string kind, int? target, HttpMethod method,
+            string route, object body, object intent, CancellationToken token)
         {
-            if (_settings.Mode != HttpDesktopOperationMode.MasterWriteV1 ||
-                kind != MasterWriteProtocol.ProductUpdate)
-                return SendUnjournaledAsync<T>(kind, target, method, route, body, expectedVersion, token);
+            if (_settings.Mode != HttpDesktopOperationMode.MasterWriteV1)
+                return SendUnjournaledAsync<T>(kind, target, method, route, body, null, token);
 
-            var product = (SaveProductRequest)body;
-            var proof = MasterWriteProtocol.CatalogFingerprint(kind, target, product.Code, product.Name, product.Unit);
-            return SendMasterWriteAsync<T>(kind, target, method, route, body, proof, expectedVersion, token);
+            var proof = MasterWriteProtocol.CatalogRequestFingerprint(kind, target, intent);
+            return SendMasterWriteAsync<T>(kind, target, method, route, body, proof, null, token);
         }
 
         private async Task<ApiResponse<T>> SendMasterWriteAsync<T>(string kind, int? target, HttpMethod method,
@@ -94,6 +92,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     "/api/v2/operations/" + record.OperationId + "/resolution", null,
                     token, generation, headers).ConfigureAwait(false);
                 var data = status.Data;
+                var scope = MasterWriteProtocol.Scope(record.Kind);
                 if (!status.IsSuccess || data == null ||
                     (string?)data["contractVersion"] != record.Protocol ||
                     (string?)data["operationId"] != record.OperationId ||
@@ -101,19 +100,21 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     data["actorUserId"]?.Type != JTokenType.Integer || (int?)data["actorUserId"] != record.ActorUserId ||
                     (string?)data["operationKind"] != record.Kind ||
                     (string?)data["method"] != record.Method ||
-                    (string?)data["routeScope"] != "/api/v1/catalog/products/{id}" ||
-                    data["requestTargetId"]?.Type != JTokenType.Integer || (long?)data["requestTargetId"] != record.TargetId ||
+                    scope == null || (string?)data["routeScope"] != scope.Route ||
+                    !MatchesMasterWriteTarget(data["requestTargetId"], record.TargetId) ||
                     (string?)data["requestFingerprint"] != record.Fingerprint ||
                     (string?)data["state"] != "COMMITTED" ||
-                    data["resultId"]?.Type != JTokenType.Integer || (long?)data["resultId"] != record.TargetId ||
+                    data["resultId"]?.Type != JTokenType.Integer || (int?)data["resultId"] is not int resultId || resultId <= 0 ||
+                    (record.TargetId.HasValue && resultId != record.TargetId.Value) ||
                     !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
 
                 Clear(record);
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "JournalCommitted");
                 return new DesktopWriteRecoveryResult("COMMITTED",
-                    "The server confirmed result ID " + record.TargetId!.Value.ToString(CultureInfo.InvariantCulture) +
-                    ". Reload the current catalog before another change.", true);
+                    "The server confirmed result ID " + resultId.ToString(CultureInfo.InvariantCulture) +
+                    ". Desktop will load the current catalog when you close this dialog.", true,
+                    operationKind: record.Kind, resultId: resultId);
             }
             catch (Exception error) when (error is JsonException || error is ArgumentException ||
                 error is FormatException || error is OverflowException || error is InvalidCastException)
@@ -122,6 +123,10 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
             finally { _gate.Release(); }
         }
+
+        private static bool MatchesMasterWriteTarget(JToken? field, long? target) =>
+            target.HasValue ? field?.Type == JTokenType.Integer && (long?)field == target :
+            field == null || field.Type == JTokenType.Null;
 
         private static DesktopWriteRecoveryResult MasterWriteUnknown() => new DesktopWriteRecoveryResult("UNKNOWN",
             "No exact authorized journal result is available. The write remains fenced.");

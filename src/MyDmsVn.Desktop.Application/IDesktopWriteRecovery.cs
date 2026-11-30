@@ -38,18 +38,22 @@ namespace MyDmsVn.Desktop.Application
     public sealed class DesktopWriteRecoveryResult
     {
         public DesktopWriteRecoveryResult(string state, string explanation,
-            bool fenceReleased = false, string? caseId = null)
+            bool fenceReleased = false, string? caseId = null, string? operationKind = null, int? resultId = null)
         {
             State = state;
             Explanation = explanation;
             FenceReleased = fenceReleased;
             CaseId = caseId;
+            OperationKind = operationKind;
+            ResultId = resultId;
         }
 
         public string State { get; }
         public string Explanation { get; }
         public bool FenceReleased { get; }
         public string? CaseId { get; }
+        public string? OperationKind { get; }
+        public int? ResultId { get; }
     }
 
     /// <summary>

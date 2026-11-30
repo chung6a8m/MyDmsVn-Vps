@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Application.Catalog;
+using MyDmsVn.Contracts;
 using Xunit;
 using LiveFixture = MyDmsVn.Server.AspNetCoreHost.Tests.Vps05cDesktopRouteLiveParityTests.DesktopLiveFixture;
 
@@ -22,7 +23,8 @@ public sealed class Vps10CatalogCrudTests
         const string version = MyDmsVn.Contracts.MasterWriteProtocol.Version;
         var fingerprint = MyDmsVn.Contracts.MasterWriteProtocol.CatalogFingerprint(
             MyDmsVn.Contracts.MasterWriteProtocol.ProductUpdate, 2, "P", "Updated", "kg");
-        using var unprotected = await fixture.SendAsync("POST", Catalog + "products", body,
+        using var unprotected = await fixture.SendAsync("POST", "/api/v1/security/import/preview",
+            "{\"targetType\":\"User\",\"targetId\":2,\"json\":\"{}\"}",
             operationKey: id, operationEpoch: epoch, operationFingerprint: fingerprint, masterWriteProtocol: version);
         Assert.Equal(HttpStatusCode.BadRequest, unprotected.StatusCode);
         using var mismatch = await fixture.SendAsync("PUT", Catalog + "products/3", body,
@@ -35,6 +37,39 @@ public sealed class Vps10CatalogCrudTests
         var command = Assert.IsType<UpdateProductCommand>(fixture.LastRequest);
         Assert.Equal(id, command.Operation!.Identity.OperationId.ToString("D"));
         Assert.Equal(2, command.Operation.Identity.TargetId);
+    }
+
+    [Theory]
+    [InlineData("products", "P", "Product", "{\"unit\":\"kg\"}")]
+    [InlineData("warehouses", "W", "Warehouse", "{\"address\":null}")]
+    [InlineData("employees", "E", "Employee", "{\"userId\":12,\"phone\":null}")]
+    [InlineData("customers", "C", "Customer", "{\"address\":null,\"phone\":\"5\",\"taxCode\":null}")]
+    public async Task Every_catalog_mutation_accepts_only_its_canonical_proof(string family, string code, string name, string additional)
+    {
+        await using var fixture = await LiveFixture.StartAsync(web45Enabled: true);
+        var body = "{\"code\":\"" + code + "\",\"name\":\"" + name + "\"," + additional[1..];
+        var intent = family switch
+        {
+            "products" => new object?[] { code, name, "kg" },
+            "warehouses" => new object?[] { code, name, null },
+            "employees" => new object?[] { code, name, null, 12 },
+            _ => new object?[] { code, name, null, "5", null }
+        };
+        var epoch = System.Guid.NewGuid().ToString("D");
+        foreach (var (action, method, suffix, target, request, fields) in new[]
+        {
+            ("Create", "POST", "", (int?)null, body, intent),
+            ("Update", "PUT", "/2", (int?)2, body, intent),
+            ("SetActive", "PUT", "/2/active", (int?)2, "{\"isActive\":false}", new object?[] { false })
+        })
+        {
+            var proof = MasterWriteProtocol.CatalogFingerprint("Catalog." + family + "." + action, target, fields);
+            using var reply = await fixture.SendAsync(method, Catalog + family + suffix, request,
+                operationKey: System.Guid.NewGuid().ToString("D"), operationEpoch: epoch,
+                operationFingerprint: proof, masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+        }
+        Assert.Equal(3, fixture.HandlerCalls);
     }
 
     private const string Catalog = "/api/v1/catalog/";

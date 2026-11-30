@@ -16,7 +16,7 @@ internal static class MasterWriteRequest
         return true;
     }
 
-    internal static MasterWriteIntent? Catalog(HttpContext context, string kind, int? target, params object?[] fields)
+    internal static MasterWriteIntent? Catalog(HttpContext context, string kind, int? target, object typedRequest)
     {
         var request = context.Request;
         if (!Selected(request))
@@ -32,7 +32,7 @@ internal static class MasterWriteRequest
         if (!options.Web5Enabled || !admission.SessionId.HasValue) throw new V1BindingException();
         var id = OperationRequest.GuidValue(OperationRequest.Header(request, "Idempotency-Key")!, true);
         var epoch = OperationRequest.GuidValue(OperationRequest.Header(request, "X-MyDmsVn-Deployment-Epoch")!, false);
-        var proof = MasterWriteProtocol.CatalogFingerprint(kind, target, fields);
+        var proof = MasterWriteProtocol.CatalogRequestFingerprint(kind, target, typedRequest);
         if (proof != OperationRequest.Header(request, "X-MyDmsVn-Operation-Fingerprint")) throw new V1BindingException();
         return new MasterWriteIntent(new MasterWriteIdentity(id, epoch, kind, target, Convert.FromHexString(proof)),
             admission.SessionId.Value);

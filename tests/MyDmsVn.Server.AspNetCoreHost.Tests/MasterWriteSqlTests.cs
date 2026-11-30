@@ -122,6 +122,54 @@ INSERT dbo.Products(Code,Name,Unit) OUTPUT INSERTED.ProductId VALUES(@code,N'ini
             return result;
         }
         Assert.Equal(product, (await Read()).ResultId);
+
+        var createKind = "Catalog.products.Create";
+        var createId = Guid.NewGuid();
+        var createCode = "new-" + suffix;
+        var create = new SaveProductRequest(createCode, "created", "kg");
+        var createProof = Convert.FromHexString(MasterWriteProtocol.CatalogRequestFingerprint(createKind, null, create));
+        MasterWriteIntent Intent(string kind, Guid id, int? target, object body) =>
+            new(new MasterWriteIdentity(id, epoch, kind, target,
+                Convert.FromHexString(MasterWriteProtocol.CatalogRequestFingerprint(kind, target, body))), session);
+        var mediator = request.ServiceProvider.GetRequiredService<IMediator>();
+        var created = await mediator.Send(new CreateProductCommand(create)
+        {
+            Operation = Intent(createKind, createId, null, create)
+        }, test);
+        Assert.False(created.IsError);
+        var createdId = created.Value.Id;
+        var activeKind = "Catalog.products.SetActive";
+        var activeId = Guid.NewGuid();
+        var changed = await mediator.Send(new SetProductActiveCommand(createdId, false)
+        {
+            Operation = Intent(activeKind, activeId, createdId, false)
+        }, test);
+        Assert.False(changed.IsError);
+        var collision = await mediator.Send(new SetProductActiveCommand(createdId, true)
+        {
+            Operation = Intent(activeKind, activeId, createdId, true)
+        }, test);
+        Assert.Equal("Idempotency.KeyConflict", collision.FirstError.Code);
+        Assert.Equal(false, await Sql("SELECT IsActive FROM dbo.Products WHERE ProductId=@id;", ("@id", createdId)));
+        Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.Products WHERE Code=@code;", ("@code", createCode)));
+        using (var unit = await request.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>().CreateAsync(test))
+        {
+            unit.BeginTransaction();
+            var recovered = await unit.Repository<IMasterWriteJournal>().ReadAsync(createId, epoch, createProof, actor, session, test);
+            Assert.Equal(createdId, recovered.ResultId);
+            Assert.Null(recovered.TargetId);
+            unit.Commit();
+        }
+        // The existing uniqueness conflict must roll back without a journal result.
+        var conflictingUpdate = new SaveProductRequest(createCode, "conflict", "kg");
+        var conflictId = Guid.NewGuid();
+        var conflict = await mediator.Send(new UpdateProductCommand(product, conflictingUpdate)
+        {
+            Operation = Intent(MasterWriteProtocol.ProductUpdate, conflictId, product, conflictingUpdate)
+        }, test);
+        Assert.Equal("Product.DuplicateCode", conflict.FirstError.Code);
+        Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", conflictId)));
+        Assert.Equal("updated", await Sql("SELECT Name FROM dbo.Products WHERE ProductId=@id;", ("@id", product)));
         await Sql("UPDATE dbo.MasterWriteJournal SET ExpiresAtUtc=DATEADD(second,-1,SYSUTCDATETIME()) WHERE OperationId=@id;", ("@id", operationId));
         Assert.Equal("Operation.ResultExpired", (await Assert.ThrowsAsync<WebOperationException>(Read)).Code);
         Assert.Equal("Operation.ResultExpired", (await Update(restarted, operationId)).FirstError.Code);

@@ -11,12 +11,13 @@ using MediatR;
 #endif
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Persistence;
+using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Domain.Catalog;
 
 namespace MyDmsVn.Server.Application.Catalog;
 
-public sealed class CreateWarehouseCommand : AuthorizedActorApplicationRequest<WarehouseDto>
+public sealed class CreateWarehouseCommand : CatalogWriteCommand<WarehouseDto>
 {
     public CreateWarehouseCommand(SaveWarehouseRequest request) =>
         Request = request ?? throw new ArgumentNullException(nameof(request));
@@ -24,7 +25,7 @@ public sealed class CreateWarehouseCommand : AuthorizedActorApplicationRequest<W
     public override string PermissionKey => PermissionKeys.CatalogWarehousesWrite;
 }
 
-public sealed class CreateEmployeeCommand : AuthorizedActorApplicationRequest<EmployeeDto>
+public sealed class CreateEmployeeCommand : CatalogWriteCommand<EmployeeDto>
 {
     public CreateEmployeeCommand(SaveEmployeeRequest request) =>
         Request = request ?? throw new ArgumentNullException(nameof(request));
@@ -32,7 +33,7 @@ public sealed class CreateEmployeeCommand : AuthorizedActorApplicationRequest<Em
     public override string PermissionKey => PermissionKeys.CatalogEmployeesWrite;
 }
 
-public sealed class CreateCustomerCommand : AuthorizedActorApplicationRequest<CustomerDto>
+public sealed class CreateCustomerCommand : CatalogWriteCommand<CustomerDto>
 {
     public CreateCustomerCommand(SaveCustomerRequest request) =>
         Request = request ?? throw new ArgumentNullException(nameof(request));
@@ -133,8 +134,10 @@ internal sealed class CreateWarehouseCommandHandler
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             entity.Id = await unitOfWork.Repository<ICatalogWriteRepository>()
                 .InsertWarehouseAsync(entity, cancellationToken).ConfigureAwait(false);
+            await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, entity.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
         }
         catch (CatalogWriteConflictException)
@@ -175,8 +178,10 @@ internal sealed class CreateCustomerCommandHandler
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             entity.Id = await unitOfWork.Repository<ICatalogWriteRepository>()
                 .InsertCustomerAsync(entity, cancellationToken).ConfigureAwait(false);
+            await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, entity.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
         }
         catch (CatalogWriteConflictException)
@@ -241,8 +246,10 @@ internal sealed class CreateEmployeeCommandHandler
         unitOfWork.BeginTransaction();
         try
         {
+            await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, command.AuthorizedUserId, cancellationToken).ConfigureAwait(false);
             employee.Id = await unitOfWork.Repository<ICatalogWriteRepository>()
                 .InsertEmployeeAsync(employee, cancellationToken).ConfigureAwait(false);
+            await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, employee.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
         }
         catch (CatalogWriteConflictException exception)

@@ -34,23 +34,32 @@ public sealed class WarehousesController(IMediator mediator, IRequestCorrelation
             value => value, correlation.CorrelationId!);
 
     [HttpPost]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<WarehouseDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Create([FromBody] WarehouseSaveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new CreateWarehouseCommand(request.ToApplication()), cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+    public Task<IActionResult> Create([FromBody] WarehouseSaveBody request, CancellationToken cancellationToken)
+    {
+        var intent = request.ToApplication();
+        return CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!,
+            new CreateWarehouseCommand(intent), "Catalog.warehouses.Create", null, intent, cancellationToken);
+    }
 
     [HttpPut("{id:int}")]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<WarehouseDto>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> Update([FromRoute] int id, [FromBody] WarehouseSaveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new UpdateWarehouseCommand(id, request.ToApplication()), cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+    public Task<IActionResult> Update([FromRoute] int id, [FromBody] WarehouseSaveBody request, CancellationToken cancellationToken)
+    {
+        var intent = request.ToApplication();
+        return CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!,
+            new UpdateWarehouseCommand(id, intent), "Catalog.warehouses.Update", id, intent, cancellationToken);
+    }
 
     [HttpPut("{id:int}/active")]
+    [MasterWriteSupported]
     [ProducesResponseType(typeof(V1SuccessEnvelope<UnitResponse>), 200)]
     [ProducesResponseType(typeof(V1ErrorEnvelope), 409)]
-    public async Task<IActionResult> SetActive([FromRoute] int id, [FromBody] CatalogActiveBody request, CancellationToken cancellationToken) =>
-        V1ApiResults.Map(await mediator.Send(new SetWarehouseActiveCommand(id, request.IsActive), cancellationToken).ConfigureAwait(false),
-            value => value, correlation.CorrelationId!);
+    public Task<IActionResult> SetActive([FromRoute] int id, [FromBody] CatalogActiveBody request, CancellationToken cancellationToken) =>
+        CatalogWriteAction.Send(HttpContext, mediator, correlation.CorrelationId!, new SetWarehouseActiveCommand(id, request.IsActive),
+            "Catalog.warehouses.SetActive", id, request.IsActive, cancellationToken);
 }
