@@ -1,0 +1,56 @@
+name: Windows laptop product — audit and binary package
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LAPTOP_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  windows-audit:
+    name: Native Windows protected audit (A verification)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.LAPTOP_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Require exact source HEAD
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne $env:LAPTOP_SOURCE_SHA) { throw 'Laptop.SourceShaMismatch' }
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.404'
+      - name: Locked restore of native Host tests
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        shell: pwsh
+        run: |
+          if ((dotnet --version).Trim() -cne '10.0.404') { throw 'Laptop.SdkMismatch' }
+          dotnet restore ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw 'Laptop.RestoreFailed' }
+      - name: Execute real Windows audit cases
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        shell: pwsh
+        run: |
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -c Release -f net10.0 --no-restore --filter FullyQualifiedName~ProtectedAuditWindowsTests --logger 'trx;LogFileName=windows-audit.trx' --results-directory "$env:RUNNER_TEMP/windows-laptop-trx"
+          if ($LASTEXITCODE -ne 0) { throw 'Laptop.WindowsAuditFailed' }
+          [xml]$trx = Get-Content -LiteralPath "$env:RUNNER_TEMP/windows-laptop-trx/windows-audit.trx"
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -ne 38 -or [int]$counts.executed -ne [int]$counts.total -or [int]$counts.passed -ne [int]$counts.total -or [int]$counts.failed -ne 0 -or [int]$counts.notExecuted -ne 0) { throw 'Laptop.WindowsAuditIncomplete' }
+          Write-Host "WINDOWS_AUDIT_PASS total=$($counts.total) executed=$($counts.executed) passed=$($counts.passed) failed=0 skipped=0"
+      - name: Preserve Windows A test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-audit-${{ env.LAPTOP_SOURCE_SHA }}
+          path: ${{ runner.temp }}/windows-laptop-trx/*.trx
+          if-no-files-found: warn
