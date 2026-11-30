@@ -96,7 +96,7 @@ function Assert-LaptopTrialConfiguration {
         foreach ($property in $Configuration.PSObject.Properties.Name) { if ($property -cnotin $allowed) { Refuse-LaptopTrial 'ConfigurationInvalid' } }
         $uri = $null
         if ($Configuration.schemaVersion -ne 1 -or -not [Uri]::TryCreate($Configuration.origin, [UriKind]::Absolute, [ref] $uri) -or
-            $uri.Scheme -cne 'https' -or $uri.Host -notin @('localhost', '127.0.0.1', '[::1]') -or $uri.UserInfo.Length -ne 0 -or
+            $uri.Scheme -cne 'https' -or $uri.Host -notin @('localhost', '127.0.0.1') -or $uri.UserInfo.Length -ne 0 -or
             $Configuration.origin -cne $uri.GetLeftPart([UriPartial]::Authority) -or ($uri.IsDefaultPort -and $Configuration.origin.EndsWith(':443'))) { Refuse-LaptopTrial 'OriginInvalid' }
         if ([string]::IsNullOrWhiteSpace($Configuration.superuserUsername) -or $Configuration.superuserUsername.Length -gt 100 -or
             [string]::IsNullOrWhiteSpace($Configuration.certificatePath) -or [string]::IsNullOrWhiteSpace($Configuration.certificatePassword)) { Refuse-LaptopTrial 'ConfigurationInvalid' }
@@ -345,6 +345,98 @@ function Assert-LaptopTrialHealth($State) {
         Refuse-LaptopTrial 'HttpsHealthRefused'
     } finally { $hostProcess.process.Dispose() }
 }
+function Read-LaptopTrialDerLength([byte[]] $Bytes, [ref] $Offset) {
+    if ($Offset.Value -ge $Bytes.Length) { Refuse-LaptopTrial 'CertificateInvalid' }
+    $length = [long] $Bytes[$Offset.Value]
+    $Offset.Value++
+    if ($length -lt 128) { return $length }
+
+    $octets = $length -band 0x7f
+    if ($octets -eq 0 -or $octets -gt 4 -or $Offset.Value + $octets -gt $Bytes.Length -or
+        $Bytes[$Offset.Value] -eq 0) { Refuse-LaptopTrial 'CertificateInvalid' }
+    $length = 0L
+    for ($i = 0; $i -lt $octets; $i++) {
+        $length = ($length -shl 8) -bor $Bytes[$Offset.Value]
+        $Offset.Value++
+    }
+    if ($length -lt 128) { Refuse-LaptopTrial 'CertificateInvalid' }
+    return $length
+}
+function Test-LaptopTrialCertificateName($Certificate, [Uri] $Origin) {
+    # The SAN is a DER SEQUENCE of GeneralName values. Compare dNSName [2]
+    # and iPAddress [7] separately, without subject/CN or text formatting.
+    $extension = @($Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })
+    if ($extension.Count -ne 1) { return $false }
+    $bytes = $extension[0].RawData
+    if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x30) { Refuse-LaptopTrial 'CertificateInvalid' }
+    $offset = 1
+    $length = Read-LaptopTrialDerLength $bytes ([ref] $offset)
+    if ($length -ne $bytes.Length - $offset) { Refuse-LaptopTrial 'CertificateInvalid' }
+
+    $dns = $Origin.HostNameType -eq [UriHostNameType]::Dns
+    $expectedIp = if (-not $dns) { [BitConverter]::ToString([Net.IPAddress]::Parse($Origin.DnsSafeHost).GetAddressBytes()) }
+    $matched = $false
+    while ($offset -lt $bytes.Length) {
+        $tag = $bytes[$offset]; $offset++
+        $length = Read-LaptopTrialDerLength $bytes ([ref] $offset)
+        if ($length -gt $bytes.Length - $offset) { Refuse-LaptopTrial 'CertificateInvalid' }
+        if ($dns -and $tag -eq 0x82) {
+            $name = [Text.Encoding]::ASCII.GetString($bytes, $offset, $length)
+            if ([string]::Equals($name, $Origin.DnsSafeHost, [StringComparison]::OrdinalIgnoreCase)) { $matched = $true }
+        } elseif (-not $dns -and $tag -eq 0x87 -and $length -in @(4, 16)) {
+            if ([BitConverter]::ToString($bytes, $offset, $length) -ceq $expectedIp) { $matched = $true }
+        }
+        $offset += $length
+    }
+    return $matched
+}
+function Read-LaptopTrialServerCertificate($Configuration) {
+    Assert-LaptopTrialPrivatePath $Configuration.certificatePath
+    $certificate = $null
+    try {
+        $bytes = [IO.File]::ReadAllBytes($Configuration.certificatePath)
+        if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($bytes) -ne 'Pfx') { Refuse-LaptopTrial 'CertificateInvalid' }
+        $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $bytes, $Configuration.certificatePassword, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+        $now = [DateTime]::UtcNow
+        if (-not $certificate.HasPrivateKey -or $certificate.NotAfter.ToUniversalTime() -le $now -or
+            $certificate.NotBefore.ToUniversalTime() -gt $now) { Refuse-LaptopTrial 'CertificateInvalid' }
+
+        $serverAuth = '1.3.6.1.5.5.7.3.1'
+        foreach ($extension in $certificate.Extensions) {
+            if ($extension -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] -and
+                @($extension.EnhancedKeyUsages | Where-Object Value -eq $serverAuth).Count -eq 0) {
+                Refuse-LaptopTrial 'CertificateServerAuthenticationRequired'
+            }
+            if ($extension -is [Security.Cryptography.X509Certificates.X509KeyUsageExtension] -and
+                ($extension.KeyUsages -band [Security.Cryptography.X509Certificates.X509KeyUsageFlags]'DigitalSignature, KeyEncipherment, KeyAgreement') -eq 0) {
+                Refuse-LaptopTrial 'CertificateServerAuthenticationRequired'
+            }
+        }
+        if (-not (Test-LaptopTrialCertificateName $certificate ([Uri] $Configuration.origin))) {
+            Refuse-LaptopTrial 'CertificateOriginMismatch'
+        }
+
+        $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+        try {
+            [void] $chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new($serverAuth))
+            if (-not $chain.Build($certificate)) {
+                foreach ($status in $chain.ChainStatus) {
+                    if (($status.Status -band [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotValidForUsage) -ne 0) {
+                        Refuse-LaptopTrial 'CertificateServerAuthenticationRequired'
+                    }
+                }
+                Refuse-LaptopTrial 'CertificateNotTrusted'
+            }
+        } finally { $chain.Dispose() }
+        # Persist the same bytes that were checked, even if the input changes.
+        return ,$bytes
+    } catch {
+        if ($_.Exception.Message -match '^LaptopTrial\.[A-Za-z0-9]+$') { throw }
+        Refuse-LaptopTrial 'CertificateInvalid'
+    } finally { if ($null -ne $certificate) { $certificate.Dispose() } }
+}
+
 function Initialize-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [string] $ConfigurationPath) {
     Assert-LaptopTrialWindows
     $package = Test-LaptopTrialPackage $PackageRoot
@@ -354,14 +446,7 @@ function Initialize-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, 
     try { $config = Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json } catch { Refuse-LaptopTrial 'ConfigurationInvalid' }
     Assert-LaptopTrialConfiguration $config
     $dotnet = Get-LaptopTrialDotNet $config
-    Assert-LaptopTrialPrivatePath $config.certificatePath
-    $certificate = $null
-    try {
-        $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($config.certificatePath, $config.certificatePassword, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
-        if (-not $certificate.HasPrivateKey -or $certificate.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow -or $certificate.NotBefore.ToUniversalTime() -gt [DateTime]::UtcNow) { Refuse-LaptopTrial 'CertificateInvalid' }
-        $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
-        try { if (-not $chain.Build($certificate)) { Refuse-LaptopTrial 'CertificateNotTrusted' } } finally { $chain.Dispose() }
-    } catch { Refuse-LaptopTrial 'CertificateInvalid' } finally { if ($null -ne $certificate) { $certificate.Dispose() } }
+    $certificateBytes = Read-LaptopTrialServerCertificate $config
     $database = Get-LaptopTrialDatabaseIdentity $config
     $state = [pscustomobject]@{ schemaVersion = 1; instanceId = [Guid]::NewGuid().ToString('N'); ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; stateRoot = $root; packageRoot = $package.Root; packageHash = $package.ManifestHash; sourceSha = $package.SourceSha; configuration = $config; database = $database; jwtKey = ''; dotnetPath = $dotnet; certificateHash = ''; hostProcess = $null; desktopProcess = $null }
     $binding = Get-LaptopTrialBinding $state $database
@@ -376,7 +461,10 @@ function Initialize-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, 
         New-LaptopTrialPrivateDirectory $root
         foreach ($name in @('audit', 'logs')) { New-LaptopTrialPrivateDirectory (Join-Path $root $name) }
         $audit = Join-Path $root 'audit\security.jsonl'; [IO.File]::WriteAllBytes($audit, [byte[]] @()); Set-LaptopTrialPrivateAcl $audit $false
-        $pfx = Join-Path $root 'host.pfx'; [IO.File]::Copy($config.certificatePath, $pfx, $false); Set-LaptopTrialPrivateAcl $pfx $false
+        $pfx = Join-Path $root 'host.pfx'
+        $pfxStream = [IO.File]::Open($pfx, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $pfxStream.Write($certificateBytes, 0, $certificateBytes.Length) } finally { $pfxStream.Dispose() }
+        Set-LaptopTrialPrivateAcl $pfx $false
         $state.configuration.certificatePath = $pfx; $state.certificateHash = Get-LaptopTrialHash $pfx
         $random = [Security.Cryptography.RandomNumberGenerator]::Create(); $bytes = New-Object byte[] 32
         try { $random.GetBytes($bytes); $state.jwtKey = [Convert]::ToBase64String($bytes) } finally { $random.Dispose(); [Array]::Clear($bytes, 0, $bytes.Length) }

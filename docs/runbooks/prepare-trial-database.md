@@ -10,7 +10,7 @@ The examples below use `MyDmsVn_LaptopTrial`, `mydmsvn_trial_migration`, `mydmsv
 - The existing SQL Server instance, a SQL administrative query client for the preparation commands, and authority to prepare only the selected trial database and its identities. The intended B engine is SQL Server 2017 Developer; record the actual engine version. SQL2022 CI is a different environment.
 - Verified SQL TLS: use the hostname present in the SQL Server certificate, a trusted certificate chain, `Encrypt=True` and `TrustServerCertificate=False`. A newly installed SQL instance's automatically generated self-signed certificate is not sufficient unless its trust and identity have been deliberately configured. The package does not change shared instance network settings, certificates, authentication mode or Windows services.
 - A restricted runtime identity distinct from the migration identity. The SQL-login examples require SQL authentication to have been configured on the instance. The Host independently refuses elevated or unlisted runtime privileges.
-- A trusted localhost HTTPS certificate with its private key exported as a password-protected PFX. The Host binds only the configured loopback HTTPS origin. No reverse proxy or IIS is required.
+- A trusted TLS server certificate for the selected loopback origin with its private key exported as a password-protected PFX. The Host binds only the configured loopback HTTPS origin. No reverse proxy or IIS is required.
 
 Microsoft's runtime installation reference distinguishes the core and ASP.NET shared frameworks: [Install .NET on Windows](https://learn.microsoft.com/dotnet/core/install/windows). SQL language prerequisites are described in [STRING_AGG](https://learn.microsoft.com/sql/t-sql/functions/string-agg-transact-sql) and [OPENJSON](https://learn.microsoft.com/sql/t-sql/functions/openjson-transact-sql): the product uses SQL2017 string aggregation and JSON operations that require database compatibility level 130 or higher. A fresh SQL2017 database below uses level 140.
 
@@ -73,21 +73,32 @@ try {
 
 `migrate schema13` is the actual packaged command. It verifies both journals and the native schema. Exit 2 means invalid arguments/approval, 4 means preflight refusal and 1 means an unresolved failure. Stop on failure; never switch to the legacy DbUp migration commands or edit journal rows.
 
-Next bootstrap the initial application superuser with the shipped security administration executable. This command is only for an empty `Users` table and unbound `SystemSecuritySettings` table:
+Next bootstrap the initial application superuser with the shipped security administration executable. Use this command only for an empty `Users` table and unbound `SystemSecuritySettings` table. In the SQL administrative client, select the application database on the intended instance and verify both returned names:
+
+```sql
+SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')) AS ServerName,
+       DB_NAME() AS DatabaseName;
+```
+
+Use the returned instance name for `--server`. It may differ from the DNS alias, listener or port used in the private connection file. Use the exact database name for `--target`. If both migration environment settings are present, bootstrap refuses before opening SQL. Choose the intended source and clear any stale setting from the current PowerShell session before retrying.
 
 ```powershell
+# Verify this shell has no direct migration setting before selecting a protected file.
+if (-not [string]::IsNullOrWhiteSpace($env:MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING)) {
+    throw 'Select the migration source and clear the stale direct setting before continuing.'
+}
 # This owner-protected file contains only the selected migration connection string.
 $env:MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE = 'C:\private\migration.connection'
 $env:Security__SuperuserUsername = 'trial_owner'
 try {
-    .\security-admin\MyDmsVn.Server.DbMigrator.exe security bootstrap-superuser --target MyDmsVn_LaptopTrial
+    .\security-admin\MyDmsVn.Server.DbMigrator.exe security bootstrap-superuser --server 'LAPTOP\SQL2017' --target MyDmsVn_LaptopTrial
     if ($LASTEXITCODE -ne 0) { throw 'Bootstrap did not complete; inspect its safe error and retain the database.' }
 } finally {
     Remove-Item Env:MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE, Env:Security__SuperuserUsername -ErrorAction SilentlyContinue
 }
 ```
 
-The executable asks you to type the database name and enter a new password with masked console input. Piped/redirected enrollment passwords are refused. Keep this application username consistent with `superuserUsername` in the trial configuration. No default application password is shipped.
+The executable reports the selected source (`EnvironmentFile` for this example) and verifies the live instance and database over the maintenance connection. Type the full displayed target, such as `LAPTOP\SQL2017 / MyDmsVn_LaptopTrial`, then enter a new password with masked console input. The verified SQL session is used for enrollment. A database-only target or confirmation and piped or redirected enrollment input are refused. Keep this application username consistent with `superuserUsername` in the trial configuration. No default application password is shipped.
 
 Finally, in the SQL administrative client, enable **SQLCMD mode**, select the intended database and execute the two shipped scripts in order with these SQLCMD variables:
 
@@ -116,7 +127,7 @@ Copy `config\trial.example.json` to a private location **outside the package**. 
 | Field | Meaning |
 | --- | --- |
 | `schemaVersion` | `1` |
-| `origin` | Canonical loopback HTTPS origin, for example `https://localhost:50443`; no trailing slash/path, credentials or query |
+| `origin` | Canonical loopback HTTPS origin with `localhost` or `127.0.0.1`, for example `https://localhost:50443`. Omit trailing slash, path, credentials and query. |
 | `sqlConnectionString` | Restricted runtime connection to the prepared application database, with verified SQL TLS |
 | `superuserUsername` | Existing bound application superuser; no password is stored here |
 | `certificatePath` | Absolute local path to the trusted HTTPS PFX |
@@ -140,6 +151,8 @@ foreach ($path in @('C:\private\trial.json', 'C:\private\localhost.pfx')) {
 
 The launcher refuses reparse points in these paths. Its new state directory and persisted configuration use current-user ACLs and DPAPI. Initialization copies the PFX into that protected state. Subsequent actions use the saved configuration, not changing plaintext input files.
 
+The certificate must have a DNS subject alternative name (SAN) for `localhost` or an IP address SAN for `127.0.0.1`, according to the selected origin. The subject Common Name and a DNS SAN containing a numeric IP address do not satisfy the check. Use one of these two origins for compatibility with Windows PowerShell 5.1 and the .NET Framework Desktop URL handling.
+
 If you do not already have a trusted localhost certificate, the following **explicit operator action** creates one using Windows certificate cmdlets. It changes only the current user's certificate stores; review the thumbprint and retain it for eventual manual removal. Choose private, initially absent export paths and a private PFX password:
 
 ```powershell
@@ -153,7 +166,7 @@ Import-Certificate -FilePath 'C:\private\localhost.cer' -CertStoreLocation 'Cert
 $certificate.Thumbprint
 ```
 
-Apply the private ACL above and put the same PFX password in your private configuration. This localhost certificate is for the Host; it does not automatically configure or authorize the SQL Server certificate. The launcher never installs certificates or changes a trust store and never disables chain/hostname validation.
+For `https://127.0.0.1:<port>`, create the certificate with `-Subject 'CN=MyDmsVn Laptop Trial' -TextExtension '2.5.29.17={text}IPAddress=127.0.0.1'` in place of `-DnsName 'localhost'`. Apply the private ACL above and put the same PFX password in your private configuration. This localhost certificate is for the Host; it does not automatically configure or authorize the SQL Server certificate. The launcher never installs certificates or changes a trust store and never disables chain/hostname validation.
 
 ## Initialize, run and preserve data
 
@@ -167,7 +180,9 @@ From the extracted package, choose a new canonical local state directory outside
 .\Invoke-MyDmsVnLaptopTrial.ps1 -Action Resume -StateRoot C:\private\trial-state
 ```
 
-`Initialize` validates configuration, runtime availability, certificate trust and the actual SQL/database identity. `Start` then runs the actual Host's pre-listen schema, principal, superuser and protected-audit admission. It accepts readiness only when the verified Host process owns the loopback TCP listener and HTTPS health succeeds, then opens Desktop. Sign in with an existing application account.
+`Initialize` validates configuration, runtime availability, the PFX and the actual SQL instance and database. Correct `CertificateInvalid` by checking the PFX password, private key and validity dates. For `CertificateServerAuthenticationRequired`, choose a TLS server certificate. For `CertificateOriginMismatch`, choose a PFX with the required DNS or IP SAN. For `CertificateNotTrusted`, verify the Windows trust chain for the selected certificate. These certificate refusals occur before a state directory or origin reservation is created.
+
+`Start` then runs the actual Host's pre-listen schema, principal, superuser and protected-audit admission. It accepts readiness only when the verified Host process owns the loopback TCP listener and HTTPS health succeeds, then opens Desktop. Sign in with an existing application account.
 
 `-NoDesktop` is available with Start/Resume for a bounded automated Host check. `Verify -DesktopSmoke` additionally renders the published Desktop login form and exits; that does not exercise login or business workflows. Ordinary Verify reads identity/health and does not insert trial business records.
 

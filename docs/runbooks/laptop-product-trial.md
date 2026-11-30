@@ -14,7 +14,7 @@ The package contains Desktop `net48/x86`, native Host `net10.0`, the FluentMigra
 
 1. Download the `mydmsvn-laptop-product-<source SHA>` artifact from the selected successful [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml). Extract the inner `mydmsvn-laptop-<source SHA>.zip` into a new local directory. Keep the source SHA, manifest and scoped CI report with the chosen product.
 2. Install .NET Framework 4.8 and both x64 .NET 10 shared runtimes: `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App`. Use 64-bit Windows PowerShell 5.1 or supported PowerShell on Windows. The runtime launcher checks these prerequisites without calling an SDK.
-3. Follow [database and private configuration preparation](prepare-trial-database.md). It covers a fresh named database or supported existing schema, distinct migration/runtime principals, the actual packaged migration and bootstrap commands, verified SQL TLS, a trusted localhost PFX and private configuration ACLs. Initialize requires a prepared schema13 database; it does not migrate or provision one.
+3. Follow [database and private configuration preparation](prepare-trial-database.md). It covers a fresh named database or supported existing schema, distinct migration/runtime principals, the actual packaged migration and bootstrap commands, verified SQL TLS, a trusted TLS server PFX whose DNS or IP SAN matches the selected loopback origin and private configuration ACLs. Initialize requires a prepared schema13 database; it does not migrate or provision one.
 4. Select a new absolute local state directory outside the package, for example `C:\private\trial-state`. Each trial database/profile uses its own HTTPS authority/port. Initialization persists an origin/database reservation because Desktop pending-operation storage is scoped to the Windows user and HTTPS authority.
 
 The manifest detects changed, missing, extra and unsafe payload paths, and saved state pins its exact hash. Obtain the initial package from the selected trusted CI artifact; a hash manifest alone is not a publisher signature. Leave the package unchanged and keep secrets in private files outside it.
@@ -33,10 +33,12 @@ From the extracted package directory:
 
 | Action | Behavior |
 | --- | --- |
-| Initialize | Validate package, runtimes, private configuration, trusted PFX and actual SQL identity; create new private ACL/DPAPI state and reserve the origin/database binding. Refuse existing state. |
+| Initialize | Validate package, runtimes, private configuration, PFX private key, validity, TLS server use, trust and origin identity, plus actual SQL identity; create new private ACL/DPAPI state and reserve the origin/database binding. Refuse existing state. |
 | Start / Resume | Revalidate the saved package/configuration/database; run the Host's schema, restricted-principal, superuser and protected-audit admission before listening. Require verified HTTPS health on a loopback port owned by that Host, then launch Desktop. |
 | Verify | Check package, process ownership, database identity and HTTPS/audit readiness. Return the actual SQL version and bounded result; it does not exercise business workflows. |
 | Stop | Ask the owned Desktop to close, then stop the owned Host. Retain database, configuration, audit and pending operations. Refuse a process identity mismatch. |
+
+Use an HTTPS origin on `localhost` (DNS SAN) or `127.0.0.1` (IP address SAN). A certificate refusal leaves the selected state directory and origin reservation uncreated. See [database and certificate preparation](prepare-trial-database.md) for the safe error codes and corrections.
 
 `Start`/`Resume -NoDesktop` runs only the Host for a selected automated check. `Verify -DesktopSmoke` additionally opens and closes the login form; it is not an attended GUI, login or business test. Commands for the same state are serialized. If Desktop has an open confirmation/dialog, close it normally and retry Stop.
 
