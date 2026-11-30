@@ -204,7 +204,9 @@ function Write-LaptopTrialProtectedJson([string] $Path, $Value, [switch] $Create
         $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough)
         try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         Set-LaptopTrialPrivateAcl $temporary $false
-        if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary, $Path, $null) } else { [IO.File]::Move($temporary, $Path) }
+        # PowerShell converts $null to an empty string for this .NET string
+        # parameter; .NET Framework requires a true null to omit the backup.
+        if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) } else { [IO.File]::Move($temporary, $Path) }
         Assert-LaptopTrialPrivatePath $Path
     } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
 }

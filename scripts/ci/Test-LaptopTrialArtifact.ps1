@@ -84,7 +84,13 @@ $migrator = Run-Product $dotnet @((Join-Path $package 'migrator\MyDmsVn.Server.F
 if ($migrator.ExitCode -ne 2 -or $migrator.Error -notmatch '^Migration\.OperatorApprovalRequired:') { throw 'LaptopArtifact.MigrationGuardFailed' }
 $checks.Add('Actual FluentMigrator: refuses missing operator approval before SQL')
 $catalogResult = Run-Product (Join-Path $package 'security-admin\MyDmsVn.Server.DbMigrator.exe') @('permissions', 'list', '--format', 'json') @{}
-if ($catalogResult.ExitCode -ne 0) { throw 'LaptopArtifact.SecurityAdminFailed' }
+if ($catalogResult.ExitCode -ne 0) {
+    # This command is SQL-free, with all product credentials removed from its
+    # environment. Preserve the actual loader/command failure for diagnosis.
+    Write-Output ('LAPTOP_ADMIN_EXIT: ' + $catalogResult.ExitCode)
+    Write-Output $catalogResult.Error.Substring(0, [Math]::Min(4096, $catalogResult.Error.Length))
+    throw 'LaptopArtifact.SecurityAdminFailed'
+}
 $catalog = $catalogResult.Out | ConvertFrom-Json
 if ($catalog.catalogDigest -cnotmatch '^[0-9a-f]{64}$' -or @($catalog.items).Count -eq 0) { throw 'LaptopArtifact.PermissionCatalogEmpty' }
 $checks.Add('Actual net48 security admin: nonempty permission catalog')

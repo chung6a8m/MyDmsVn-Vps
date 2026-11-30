@@ -176,6 +176,9 @@ try {
         Write-LaptopTrialProtectedJson -Path $secretPath -Value @{ privateValue = 'not-plaintext'; schemaVersion = 1 }
         Check ((Read-LaptopTrialProtectedJson -Path $secretPath).privateValue -ceq 'not-plaintext') 'actual Windows DPAPI round trip'
         Check (-not ([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($secretPath))).Contains('not-plaintext')) 'private state is not plaintext'
+        Write-LaptopTrialProtectedJson -Path $secretPath -Value @{ privateValue = 'replacement-private-value'; schemaVersion = 1 }
+        Check ((Read-LaptopTrialProtectedJson -Path $secretPath).privateValue -ceq 'replacement-private-value') 'existing Windows DPAPI state is atomically replaced and decrypts'
+        Check (@(Get-ChildItem -LiteralPath $state -File).Count -eq 1) 'state replacement leaves no backup or temporary file'
         Assert-LaptopTrialPrivatePath -Path $state
         Assert-LaptopTrialPrivatePath -Path $secretPath
         $before = (Get-FileHash -LiteralPath $secretPath).Hash
