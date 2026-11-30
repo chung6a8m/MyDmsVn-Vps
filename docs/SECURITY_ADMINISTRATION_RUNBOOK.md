@@ -6,7 +6,7 @@
 
 The legacy `src/MyDmsVn.Server.DbMigrator/Program.cs` dispatches:
 
-- `security bootstrap-superuser` — bootstrap elevated administrator.
+- `security bootstrap-superuser --server <instance-name> --target <database-name>` — bootstrap the first administrator for an empty, unbound user store. Supply the live SQL instance name and exact catalog, then confirm both and enter the password interactively. See the [bootstrap procedure](runbooks/prepare-trial-database.md#fresh-database).
 - `security recover-superuser` — recovery path.
 - `security rename-superuser` — rename path.
 - `permissions` — permission catalog command.

@@ -28,6 +28,12 @@ try {
     $result | ConvertTo-Json -Depth 4
 } catch {
     $code = if ($_.Exception.Message -cmatch '^LaptopTrial\.[A-Za-z0-9]+$') { $_.Exception.Message } else { 'LaptopTrial.OperationFailed' }
-    [ordered]@{ action = $Action; status = 'REFUSED'; code = $code; notice = 'No database reset or automatic cleanup was attempted. Retain state and inspect the package instructions.' } | ConvertTo-Json
+    $notice = switch ($code) {
+        'LaptopTrial.InitializationAdmissionFailed' { 'Restore access to the parent directory and retry Initialize with the same inputs. Preserve any existing directory at the selected state path for diagnosis.' }
+        { $_ -in @('LaptopTrial.InitializationIncomplete', 'LaptopTrial.InitializationStateWriteFailed') } { 'Keep the private state and reservation. Correct the storage problem and rerun Initialize with the same configuration.' }
+        { $_ -in @('LaptopTrial.ProcessReceiptWriteFailed', 'LaptopTrial.LaunchRecoveryRequired', 'LaptopTrial.FailedStartCleanupRefused') } { 'Keep the private state and logs. Restore private state access and retry Resume or Stop to reconcile process ownership.' }
+        default { 'Retain the database, state and logs. Inspect the package instructions.' }
+    }
+    [ordered]@{ action = $Action; status = 'REFUSED'; code = $code; notice = $notice } | ConvertTo-Json
     exit 2
 }

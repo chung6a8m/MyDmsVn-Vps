@@ -32,6 +32,27 @@ public sealed class SuperuserBootstrapEngine
             throw new ArgumentException("A maintenance connection is required.", nameof(maintenanceConnectionString));
         }
 
+        var username = ValidateEnrollment(configuredUsername, displayName, password, utcNow);
+        using var connection = new SqlConnection(maintenanceConnectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await BootstrapCoreAsync(
+            connection, username, displayName, password, utcNow, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task<int> BootstrapOnOpenConnectionAsync(
+        SqlConnection connection,
+        string configuredUsername,
+        string displayName,
+        string password,
+        DateTime utcNow,
+        CancellationToken cancellationToken) =>
+        BootstrapCoreAsync(
+            connection, ValidateEnrollment(configuredUsername, displayName, password, utcNow),
+            displayName, password, utcNow, cancellationToken);
+
+    private static string ValidateEnrollment(
+        string configuredUsername, string displayName, string password, DateTime utcNow)
+    {
         if (string.IsNullOrWhiteSpace(configuredUsername) ||
             string.IsNullOrWhiteSpace(displayName) ||
             string.IsNullOrWhiteSpace(password) ||
@@ -40,10 +61,18 @@ public sealed class SuperuserBootstrapEngine
             throw new ArgumentException("Valid superuser enrollment values are required.");
         }
 
-        var username = configuredUsername.Trim();
+        return configuredUsername.Trim();
+    }
+
+    private async Task<int> BootstrapCoreAsync(
+        SqlConnection connection,
+        string username,
+        string displayName,
+        string password,
+        DateTime utcNow,
+        CancellationToken cancellationToken)
+    {
         var normalizedUsername = UsernameNormalizer.Normalize(username);
-        using var connection = new SqlConnection(maintenanceConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         DatabaseMigrationPrincipalValidator.Validate(connection);
         using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
         try

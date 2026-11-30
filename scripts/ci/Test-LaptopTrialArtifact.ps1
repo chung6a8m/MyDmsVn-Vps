@@ -113,11 +113,45 @@ $catalog = $catalogResult.Out | ConvertFrom-Json
 if ($catalog.catalogDigest -cnotmatch '^[0-9a-f]{64}$' -or @($catalog.items).Count -eq 0) { throw 'LaptopArtifact.PermissionCatalogEmpty' }
 $checks.Add('Actual net48 security admin: nonempty permission catalog')
 
-$desktop = Run-Product (Join-Path $package 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test') @{
+$bootstrap = Run-Product (Join-Path $package 'security-admin\MyDmsVn.Server.DbMigrator.exe') @(
+    'security', 'bootstrap-superuser', '--server', 'FIXTURE\SQL', '--target', 'FixtureDB'
+) @{
+    MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING = 'Server=never-open-fixture;Database=FixtureDB;Password=bootstrap-fixture-secret'
+    MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE = (Join-Path $scratch 'nonexistent-fixture.connection')
+}
+if ($bootstrap.ExitCode -ne 2 -or $bootstrap.Error -notmatch '^SecurityBootstrap\.Failed: Both MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING and MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE are set\.' -or
+    -not [string]::IsNullOrWhiteSpace($bootstrap.Out) -or $bootstrap.Error.Contains('bootstrap-fixture-secret')) { throw 'LaptopArtifact.BootstrapSourceGuardFailed' }
+$checks.Add('Actual net48 security admin: ambiguous migration sources refused before SQL')
+
+$desktop = Run-Product (Join-Path $package 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test', '--LaptopTrialLaunchId=00000000000000000000000000000000') @{
     MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:59443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
 }
 if ($desktop.ExitCode -ne 0) { throw 'LaptopArtifact.DesktopSmokeFailed' }
 $checks.Add('Actual net48 x86 Desktop: login-form smoke and clean exit')
+
+# Exercise the shipped entry point against a bound, incomplete local profile.
+# This must stop before attempting SQL, runtime startup or any process change.
+$pendingRoot = Join-Path $scratch 'pending-profile'
+New-LaptopTrialPrivateDirectory $pendingRoot
+$pendingFile = Join-Path $pendingRoot 'initialize.bin'
+Write-LaptopTrialProtectedJson $pendingFile ([pscustomobject]@{
+    schemaVersion = 1; stateRoot = $pendingRoot; packageRoot = $package; packageHash = $admitted.ManifestHash
+    ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    configuration = [pscustomobject]@{
+        schemaVersion = 1; origin = 'https://localhost:59443'; superuserUsername = 'fixture'
+        sqlConnectionString = 'Server=fixture;Initial Catalog=MyDmsVnTrial;Encrypt=True;TrustServerCertificate=False'
+        certificatePath = (Join-Path $pendingRoot 'host.pfx'); certificatePassword = 'fixture'
+    }
+}) -CreateOnly
+$pendingHash = (Get-FileHash -LiteralPath $pendingFile).Hash
+$windowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$pending = Run-Product $windowsPowerShell @('-NoProfile', '-NonInteractive', '-File', (Join-Path $package 'Invoke-MyDmsVnLaptopTrial.ps1'), '-Action', 'Verify', '-StateRoot', $pendingRoot) $runtimeEnvironment
+$pendingResult = $pending.Out | ConvertFrom-Json
+if ($pending.ExitCode -ne 2 -or $pendingResult.status -cne 'REFUSED' -or $pendingResult.code -cne 'LaptopTrial.InitializationIncomplete' -or
+    (Get-FileHash -LiteralPath $pendingFile).Hash -cne $pendingHash -or (Test-Path -LiteralPath (Join-Path $pendingRoot 'state.bin'))) {
+    throw 'LaptopArtifact.PendingProfileRefusalFailed'
+}
+$checks.Add('Shipped launcher refuses a bound incomplete profile and preserves its receipt')
 
 # Mutate a copy, preserving the deliverable. This executes the shipped validator.
 $tampered = Join-Path $scratch 'tampered-package'
