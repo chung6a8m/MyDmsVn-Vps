@@ -18,6 +18,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         private string? _accessToken;
         private DateTime _expiresUtc;
         private long _version;
+        private bool _expiredByRefresh;
         private TimeSpan _lastActivity;
         private Func<Task>? _revoke;
 
@@ -147,7 +148,14 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
         }
 
-        internal void RequireReauthentication(long generation, Action? beforeNotification = null)
+        internal bool ExpiredByRefresh(long generation)
+        {
+            lock (_sync)
+                return _state == DesktopSessionState.Expired && _version == generation + 1 && _expiredByRefresh;
+        }
+
+        internal void RequireReauthentication(long generation, Action? beforeNotification = null,
+            bool refreshFailed = false)
         {
             var changed = false;
             lock (_sync)
@@ -157,6 +165,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     _version++;
                     _state = DesktopSessionState.Expired;
                     ClearUnsafe();
+                    _expiredByRefresh = refreshFailed;
                     changed = true;
                 }
             }
@@ -232,6 +241,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         private void ClearUnsafe()
         {
+            _expiredByRefresh = false;
             _user = null;
             _accessToken = null;
             _expiresUtc = DateTime.MinValue;

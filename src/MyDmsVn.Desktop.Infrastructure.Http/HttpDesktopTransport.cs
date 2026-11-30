@@ -121,20 +121,30 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         internal async Task<ApiResponse<T>> SendAsync<T>(
             HttpMethod method, string route, object? body, CancellationToken cancellationToken,
             long? expectedSessionVersion, IReadOnlyDictionary<string, string>? additionalHeaders,
-            Action? beforeConnectionReauthentication)
+            Action? beforeRefreshReauthentication)
         {
             if (method == null) throw new ArgumentNullException(nameof(method));
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                PreserveAfterSharedRefresh(expectedSessionVersion, beforeRefreshReauthentication);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             if (!_session.TryCapture(expectedSessionVersion, out var generation,
                 out var token, out var expiresUtc))
+            {
+                PreserveAfterSharedRefresh(expectedSessionVersion, beforeRefreshReauthentication);
                 return SessionChanged<T>();
+            }
 
             if (expiresUtc <= DateTime.UtcNow.AddSeconds(30))
             {
-                if (!await RefreshAsync(generation, cancellationToken, beforeConnectionReauthentication).ConfigureAwait(false))
+                if (!await RefreshAsync(generation, cancellationToken, beforeRefreshReauthentication).ConfigureAwait(false))
                     return SessionChanged<T>();
                 if (!_session.TryCapture(generation, out _, out token, out _))
+                {
+                    PreserveAfterSharedRefresh(generation, beforeRefreshReauthentication);
                     return SessionChanged<T>();
+                }
             }
 
             var response = await RequestAsync<T>(method, route, body, token,
@@ -156,14 +166,27 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 null, cancellationToken);
 
         private async Task<bool> RefreshAsync(long generation, CancellationToken cancellationToken,
-            Action? beforeConnectionReauthentication)
+            Action? beforeRefreshReauthentication)
         {
-            await _authGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _authGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Another request's failed refresh can expire this generation
+                // and cancel the queued Sales save through the session event.
+                PreserveAfterSharedRefresh(generation, beforeRefreshReauthentication);
+                throw;
+            }
             RefreshAttempt? attempt = null;
             try
             {
                 if (!_session.TryCapture(generation, out _, out _, out var expiresUtc))
+                {
+                    PreserveAfterSharedRefresh(generation, beforeRefreshReauthentication);
                     return false;
+                }
                 if (expiresUtc > DateTime.UtcNow.AddSeconds(30))
                     return true;
 
@@ -185,9 +208,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     errorCode = valid ? "Auth.SessionChanged" : "Auth.InvalidRefreshTicket";
                 }
 
-                var connectionFailed = attempt.HttpStatus == null &&
-                    (errorCode == "Http.Unavailable" || errorCode == "Http.Timeout");
-                DiscardRefresh(generation, connectionFailed ? beforeConnectionReauthentication : null);
+                // This refresh can have reached the Host. The protected request
+                // is still local because SendAsync has yet to enter RequestAsync for it.
+                DiscardRefresh(generation, beforeRefreshReauthentication);
                 attempt.Record("Failed", errorCode);
                 return false;
             }
@@ -196,13 +219,13 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 // Rotation might already have committed: never allow another
                 // refresh on the old cookie after a caller-initiated cancellation.
                 attempt?.Record("Canceled", "Refresh.Canceled");
-                DiscardRefresh(generation);
+                DiscardRefresh(generation, beforeRefreshReauthentication);
                 throw;
             }
             catch
             {
                 attempt?.Record("Failed", "Refresh.Unexpected");
-                DiscardRefresh(generation);
+                DiscardRefresh(generation, beforeRefreshReauthentication);
                 return false;
             }
             finally
@@ -211,9 +234,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
         }
 
+        private void PreserveAfterSharedRefresh(long? generation, Action? preserveDraft)
+        {
+            if (preserveDraft != null && generation.HasValue && _session.ExpiredByRefresh(generation.Value))
+                preserveDraft();
+        }
+
         private void DiscardRefresh(long generation, Action? beforeNotification = null)
         {
-            try { _session.RequireReauthentication(generation, beforeNotification); }
+            try { _session.RequireReauthentication(generation, beforeNotification, refreshFailed: true); }
             finally
             {
                 // Logout needs a refresh cookie from this family after rotation settles.

@@ -15,6 +15,8 @@
 
 **Current implementation — PR #53, independent from merged PR #52:** native Windows protected audit and source-free packaging/Initialize/Start/Verify/Stop/Resume. The Windows workflow checks real audit behavior, PowerShell private-state/process safety and the actual extracted four-component package without an SDK. First-use database/certificate preparation remains explicit; ordinary actions retain data and never migrate/reset/cleanup. PR #53 remains subject to its source review and final-HEAD CI, and is not merged by this implementation request. No attended B session is requested; historical Linux/SQL and physical observations retain their original scope.
 
+**A follow-up for Issue #45 — Sales draft recovery:** Implemented for source review and final-HEAD CI. Refresh failure before Sales Save dispatch retains the same-actor draft in memory and requires a manual Save after authorization checks. An ambiguous dispatched operation remains fenced pending reconciliation. The original incident remains open. [Operator procedure](../runbooks/laptop-product-trial.md#recover-a-sales-draft-after-signing-in).
+
 ## Historical VPS-00..09 checkpoints
 
 The tables below preserve the recorded checkpoint states and evidence of earlier increments. Conditional review/merge text and physical blockers describe those checkpoints, not new standing prerequisites. The current work disposition above and OWN-VPS-06 govern subsequent work; linked PRs identify their exact final review, CI and merge receipts.

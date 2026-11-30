@@ -183,8 +183,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "Unknown");
-                throw; // commit could have happened before cancellation
+                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId,
+                    notDispatched ? "NotDispatched" : "Unknown");
+                throw; // Cancellation after dispatch cannot determine the outcome.
             }
 
             if (notDispatched)

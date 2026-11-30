@@ -225,8 +225,12 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             using (AcquireMutationLock())
             {
                 var stored = Load();
-                if (stored == null || stored.OperationId != expected.OperationId ||
-                    stored.Fingerprint != expected.Fingerprint)
+                if (stored == null || stored.Version != expected.Version ||
+                    stored.OperationId != expected.OperationId || stored.Fingerprint != expected.Fingerprint ||
+                    stored.ActorUserId != expected.ActorUserId || stored.Protocol != expected.Protocol ||
+                    stored.Kind != expected.Kind || stored.Method != expected.Method || stored.Route != expected.Route ||
+                    stored.TargetId != expected.TargetId || stored.DeploymentEpoch != expected.DeploymentEpoch ||
+                    stored.CreatedUtc != expected.CreatedUtc)
                     throw new InvalidOperationException("Desktop.PendingWriteChanged");
                 _beforeClearDelete?.Invoke();
                 File.Delete(_file);
