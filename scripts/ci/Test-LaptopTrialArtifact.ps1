@@ -113,6 +113,16 @@ $catalog = $catalogResult.Out | ConvertFrom-Json
 if ($catalog.catalogDigest -cnotmatch '^[0-9a-f]{64}$' -or @($catalog.items).Count -eq 0) { throw 'LaptopArtifact.PermissionCatalogEmpty' }
 $checks.Add('Actual net48 security admin: nonempty permission catalog')
 
+$bootstrap = Run-Product (Join-Path $package 'security-admin\MyDmsVn.Server.DbMigrator.exe') @(
+    'security', 'bootstrap-superuser', '--server', 'FIXTURE\SQL', '--target', 'FixtureDB'
+) @{
+    MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING = 'Server=never-open-fixture;Database=FixtureDB;Password=bootstrap-fixture-secret'
+    MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE = (Join-Path $scratch 'nonexistent-fixture.connection')
+}
+if ($bootstrap.ExitCode -ne 2 -or $bootstrap.Error -notmatch '^SecurityBootstrap\.Failed: Both MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING and MYDMSVN_MIGRATION_SQLSERVER_CONNECTION_STRING_FILE are set\.' -or
+    -not [string]::IsNullOrWhiteSpace($bootstrap.Out) -or $bootstrap.Error.Contains('bootstrap-fixture-secret')) { throw 'LaptopArtifact.BootstrapSourceGuardFailed' }
+$checks.Add('Actual net48 security admin: ambiguous migration sources refused before SQL')
+
 $desktop = Run-Product (Join-Path $package 'desktop\MyDmsVn.Desktop.App.exe') @('--smoke-test') @{
     MYDMSVN_DESKTOP_API_ORIGIN = 'https://localhost:59443'; MYDMSVN_DESKTOP_OPERATION_MODE = 'web5'
 }

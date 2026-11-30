@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([switch] $Windows)
+param(
+    [switch] $Windows,
+    [Security.Cryptography.X509Certificates.StoreLocation] $FixtureTrustStore = 'CurrentUser'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,6 +22,101 @@ function Refuses([scriptblock] $Action, [string] $Name) {
         $refused = $true
     }
     Check $refused $Name
+}
+function Test-InitializeCertificate($Module, $Configuration, [string] $Package, [string] $Scratch) {
+    $fixtures = [Collections.Generic.List[object]]::new()
+    $trust = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $FixtureTrustStore)
+    $trusted = [Collections.Generic.List[object]]::new()
+    $originRoot = Join-Path $Scratch 'certificate-origins'
+    New-LaptopTrialPrivateDirectory -Path $originRoot
+    try {
+        Write-Host ('LAPTOP_CERT_FIXTURES: preparing trust in ' + $FixtureTrustStore)
+        $trust.Open('ReadWrite')
+        $name = 'MyDmsVn certificate fixture ' + [Guid]::NewGuid().ToString('N')
+        $addresses = '2.5.29.17={text}DNS=' + ('x' * 60) + '.invalid&DNS=' + ('y' * 60) + '.invalid&DNS=localhost&IPAddress=127.0.0.1'
+        $certificate = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject ('CN=' + $name) -TextExtension $addresses -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($certificate)
+        $trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData))
+        $trust.Add($trusted[0])
+        $other = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject 'CN=localhost' -TextExtension '2.5.29.17={text}DNS=elsewhere.invalid&DNS=127.0.0.1' -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($other)
+        $trusted.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($other.RawData))
+        $trust.Add($trusted[1])
+        Write-Host 'LAPTOP_CERT_FIXTURES: trust installed'
+        $client = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $name) -TextExtension @($addresses, '2.5.29.37={text}1.3.6.1.5.5.7.3.2') -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($client)
+        $wrongUsage = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $name) -KeyUsage CrlSign -TextExtension @($addresses, '2.5.29.37={text}1.3.6.1.5.5.7.3.1') -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($wrongUsage)
+        $expired = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject ('CN=' + $name) -TextExtension $addresses -NotBefore (Get-Date).AddDays(-2) -NotAfter (Get-Date).AddDays(-1) -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($expired)
+        $future = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject ('CN=' + $name) -TextExtension $addresses -NotBefore (Get-Date).AddDays(1) -NotAfter (Get-Date).AddDays(2) -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($future)
+        $untrusted = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject ('CN=' + $name) -TextExtension $addresses -CertStoreLocation Cert:\CurrentUser\My
+        $fixtures.Add($untrusted)
+
+        $cases = @(
+            @{ Certificate = $other; Host = 'localhost'; Refusal = 'CertificateOriginMismatch' },
+            @{ Certificate = $other; Host = '127.0.0.1'; Refusal = 'CertificateOriginMismatch' },
+            @{ Certificate = $client; Host = 'localhost'; Refusal = 'CertificateServerAuthenticationRequired' },
+            @{ Certificate = $wrongUsage; Host = 'localhost'; Refusal = 'CertificateServerAuthenticationRequired' },
+            @{ Certificate = $expired; Host = 'localhost'; Refusal = 'CertificateInvalid' },
+            @{ Certificate = $future; Host = 'localhost'; Refusal = 'CertificateInvalid' },
+            @{ Certificate = $certificate; Host = 'localhost'; Refusal = 'CertificateInvalid'; PublicOnly = $true },
+            @{ Certificate = $certificate; Host = 'localhost'; Refusal = 'CertificateInvalid'; WrongPassword = $true },
+            @{ Certificate = $untrusted; Host = 'localhost'; Refusal = 'CertificateNotTrusted' },
+            @{ Certificate = $certificate; Host = 'localhost'; Refusal = ''; ReplaceInput = $true },
+            @{ Certificate = $certificate; Host = '127.0.0.1'; Refusal = '' }
+        )
+        # Override only the SQL lookup, runtime inventory, and the fixture's origin
+        # file location. The real Initialize validates the PFX and writes Windows state.
+        for ($i = 0; $i -lt $cases.Count; $i++) {
+            $case = $cases[$i]
+            $state = Join-Path $Scratch ('certificate-state-' + $i)
+            $origin = Join-Path $originRoot ('certificate-origin-' + $i + '.bin')
+            $config = $Configuration | ConvertTo-Json | ConvertFrom-Json
+            $certificatePath = Join-Path $Scratch ('certificate-' + $i + '.pfx')
+            $configPath = Join-Path $Scratch ('certificate-' + $i + '.json')
+            $config.certificatePath = $certificatePath
+            $config.origin = 'https://' + $case.Host + ':50443'
+            $bytes = if ($case.ContainsKey('PublicOnly')) { $case.Certificate.Export('Cert') } else { $case.Certificate.Export('Pfx', $config.certificatePassword) }
+            [IO.File]::WriteAllBytes($certificatePath, $bytes)
+            if ($case.ContainsKey('WrongPassword')) { $config.certificatePassword = 'fixture-wrong-password' }
+            [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Compress))
+            & $Module { param($pfx, $json) Set-LaptopTrialPrivateAcl $pfx $false; Set-LaptopTrialPrivateAcl $json $false } $certificatePath $configPath
+            $admittedHash = (Get-FileHash -LiteralPath $certificatePath).Hash
+            $replacement = if ($case.ContainsKey('ReplaceInput')) { $other.Export('Pfx', $config.certificatePassword) }
+            $failure = ''
+            $result = $null
+            try {
+                $result = & $Module {
+                    param($p, $s, $c, $reservation, $pfxPath, $changedPfx)
+                    function Get-LaptopTrialDotNet($Configuration) { return 'fixture bypasses runtime discovery' }
+                    function Get-LaptopTrialOriginPath([string] $Origin) { return $reservation }
+                    function Get-LaptopTrialDatabaseIdentity($Configuration) {
+                        if ($null -ne $changedPfx) { [IO.File]::WriteAllBytes($pfxPath, $changedPfx) }
+                        return [pscustomobject]@{ server = 'TEST'; database = 'MyDmsVnTrial'; databaseId = '7'; created = '2026-11-30T00:00:00'; deploymentEpoch = '8d0e0d8f-ced6-4efb-ae0e-7be6b7bba79e'; version = '14.test'; edition = 'fixture' }
+                    }
+                    Initialize-LaptopTrialCore $p $s $c
+                } $Package $state $configPath $origin $certificatePath $replacement
+            } catch { $failure = $_.Exception.Message }
+            if ($case.Refusal) {
+                Check ($failure -ceq ('LaptopTrial.' + $case.Refusal)) ('Initialize returns the expected certificate refusal for case ' + $i + '; actual=' + $failure)
+                Check (-not (Test-Path -LiteralPath $state) -and -not (Test-Path -LiteralPath $origin)) ('certificate refusal leaves state and origin absent for case ' + $i)
+            } else {
+                Check ($null -ne $result -and $result.status -ceq 'PREPARED') ('Initialize accepts the trusted TLS server PFX for ' + $case.Host + '; error=' + $failure)
+                Check ((Test-Path -LiteralPath (Join-Path $state 'state.bin')) -and (Test-Path -LiteralPath $origin)) ('certificate acceptance saves the state and origin for ' + $case.Host)
+                Check ((Get-FileHash -LiteralPath (Join-Path $state 'host.pfx')).Hash -ceq $admittedHash) ('the persisted PFX matches the validated bytes for ' + $case.Host)
+                if ($case.ContainsKey('ReplaceInput')) { Check ((Get-FileHash -LiteralPath $certificatePath).Hash -cne $admittedHash) 'the input PFX replacement did not change the saved certificate' }
+            }
+        }
+    } finally {
+        foreach ($root in $trusted) { $trust.Remove($root); $root.Dispose() }
+        $trust.Dispose()
+        foreach ($fixture in $fixtures) {
+            Remove-Item -LiteralPath ('Cert:\CurrentUser\My\' + $fixture.Thumbprint) -DeleteKey
+            $fixture.Dispose()
+        }
+    }
 }
 function Read-ActiveLog([string] $Path) {
     $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -99,7 +197,7 @@ try {
     }
     Assert-LaptopTrialConfiguration -Configuration $valid
     Check $true 'canonical loopback HTTPS and verified SQL configuration admitted'
-    foreach ($origin in @('http://localhost:50443', 'https://customer.example', 'https://localhost:50443/', 'https://localhost:50443/path', 'https://user:secret@localhost:50443', 'https://localhost:443')) {
+    foreach ($origin in @('http://localhost:50443', 'https://customer.example', 'https://localhost:50443/', 'https://localhost:50443/path', 'https://user:secret@localhost:50443', 'https://localhost:443', 'https://[::1]:50443', 'https://[0000:0000:0000:0000:0000:0000:0000:0001]:50443')) {
         $copy = $valid | ConvertTo-Json | ConvertFrom-Json; $copy.origin = $origin
         Refuses { Assert-LaptopTrialConfiguration -Configuration $copy } ('unsafe origin refused: ' + $origin)
     }
@@ -170,6 +268,7 @@ try {
 
     if ($Windows) {
         if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows test mode requires Windows; it is not skipped.' }
+        Test-InitializeCertificate (Get-Module LaptopTrial.Runtime) $valid $package $scratch
         $state = Join-Path $scratch 'private-state'
         New-LaptopTrialPrivateDirectory -Path $state
         $secretPath = Join-Path $state 'protected.bin'
@@ -285,9 +384,8 @@ $identity | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
             $owned.Dispose()
             if ($originCreated) { Remove-Item -LiteralPath $originFile -Force }
         }
-        $acl = Get-Acl -LiteralPath $secretPath
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'), [Security.AccessControl.FileSystemRights]::Read, [Security.AccessControl.AccessControlType]::Allow))
-        Set-Acl -LiteralPath $secretPath -AclObject $acl
+        & icacls.exe $secretPath /grant '*S-1-5-32-545:(R)' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'TEST FAIL: failed to set fixture DACL' }
         Refuses { Read-LaptopTrialProtectedJson -Path $secretPath } 'broad private-state ACL refused before decryption'
     }
 

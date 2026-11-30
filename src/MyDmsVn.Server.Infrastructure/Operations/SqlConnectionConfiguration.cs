@@ -91,7 +91,15 @@ public sealed class SqlConnectionConfigurationLoader
             throw new ArgumentNullException(nameof(getInstallationFilePath));
     }
 
-    public SqlConnectionConfiguration Load(SqlConnectionConfigurationPurpose purpose)
+    public SqlConnectionConfiguration Load(SqlConnectionConfigurationPurpose purpose) =>
+        Load(purpose, rejectConflictingEnvironmentSources: false);
+
+    public SqlConnectionConfiguration LoadMigrationForBootstrap() =>
+        Load(SqlConnectionConfigurationPurpose.Migration, rejectConflictingEnvironmentSources: true);
+
+    private SqlConnectionConfiguration Load(
+        SqlConnectionConfigurationPurpose purpose,
+        bool rejectConflictingEnvironmentSources)
     {
         var valueVariable = purpose == SqlConnectionConfigurationPurpose.Runtime
             ? RuntimeConnectionStringEnvironmentVariable
@@ -103,6 +111,13 @@ public sealed class SqlConnectionConfigurationLoader
         var environmentValue = _readEnvironment(valueVariable);
         if (!string.IsNullOrWhiteSpace(environmentValue))
         {
+            if (rejectConflictingEnvironmentSources && !string.IsNullOrWhiteSpace(_readEnvironment(fileVariable)))
+            {
+                throw new OperationalConfigurationException(
+                    "Startup.DatabaseConfigurationSourceConflict",
+                    $"Both {valueVariable} and {fileVariable} are set. Set only the selected migration source.");
+            }
+
             return Create(environmentValue!, SqlConnectionConfigurationSource.Environment);
         }
 
