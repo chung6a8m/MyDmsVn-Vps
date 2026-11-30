@@ -226,6 +226,12 @@ namespace MyDmsVn.Desktop.Session.Tests
         [InlineData("legacy", "401", true, true, true)]
         [InlineData("shared-context", "401", true, false, true)]
         [InlineData("shared-legacy", "401", true, false, true)]
+        [InlineData("context-canceled", "503", true, false, true)]
+        [InlineData("context-delayed", "401", true, false, true)]
+        [InlineData("context-delayed", "401", false, false, true)]
+        [InlineData("context-claims", "503", true, false, true)]
+        [InlineData("operation-gate", "401", true, false, true)]
+        [InlineData("before-capture", "503", true, false, false)]
         public async Task Failed_refresh_preserves_unsent_sales_draft_for_manual_save_after_login(
             string stage, string failure, bool sameActor, bool clearFails, bool canWriteAfterLogin)
         {
@@ -240,7 +246,24 @@ namespace MyDmsVn.Desktop.Session.Tests
             var refreshStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var failSharedRefresh = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var shareRefresh = stage.StartsWith("shared-", StringComparison.Ordinal);
-            var web5 = stage == "context" || stage == "dispatch" || stage == "shared-context";
+            var claimBeforeDispose = stage == "context-claims";
+            var holdContext = stage == "context-canceled" || stage == "context-delayed" || claimBeforeDispose;
+            var holdGate = stage == "operation-gate";
+            var expireBeforeCapture = stage == "before-capture";
+            var overlapWithRead = holdContext || holdGate;
+            var web5 = stage != "legacy" && stage != "shared-legacy";
+            var readStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var blockingContextStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseBlockingContext = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var unrelated = new HttpPendingWriteRecord
+            {
+                OperationId = Guid.NewGuid().ToString("D"), ActorUserId = 7, Protocol = "web5",
+                Kind = "Receipt.Post", Method = "POST", Route = "/api/v1/goods-receipts/1/post",
+                TargetId = 1, DeploymentEpoch = epoch, Fingerprint = new string('a', 64),
+                CreatedUtc = DateTime.UtcNow,
+            };
+            var resolutionPath = "/api/v2/operations/" + unrelated.OperationId + "/resolution";
             var store = new TestPendingWriteStore { ClearFails = clearFails };
             HttpPendingWriteRecord? atFailedRefresh = null;
             using var fixture = Create(async (request, token) =>
@@ -252,7 +275,7 @@ namespace MyDmsVn.Desktop.Session.Tests
                             : sameActor ? LoginJson : LoginJson.Replace("\"userId\":7", "\"userId\":8"));
                     case "/api/v1/auth/refresh":
                         refreshes++;
-                        if (stage == "dispatch" && refreshes == 1)
+                        if ((stage == "dispatch" || overlapWithRead) && refreshes <= (claimBeforeDispose ? 2 : 1))
                             return Json(HttpStatusCode.OK, ShortLivedLogin());
 
                         refreshStarted.TrySetResult(true);
@@ -285,6 +308,18 @@ namespace MyDmsVn.Desktop.Session.Tests
                         }
                     case "/api/v2/operations/context":
                         contexts++;
+                        if (claimBeforeDispose && contexts == 1)
+                        {
+                            blockingContextStarted.TrySetResult(true);
+                            await releaseBlockingContext.Task.ConfigureAwait(false);
+                        }
+                        else if (holdContext && logins == 1)
+                        {
+                            readStarted.TrySetResult(true);
+                            if (stage == "context-canceled")
+                                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+                            await releaseRead.Task.ConfigureAwait(false);
+                        }
                         return Json(HttpStatusCode.OK, "{\"data\":{\"deploymentEpoch\":\"" + epoch + "\","
                             + "\"contractVersion\":\"web5-resolution-v1\",\"sameKeyResendEnabled\":false,\"actorUserId\":7}}");
                     case "/api/v1/security/permissions/check":
@@ -304,11 +339,34 @@ namespace MyDmsVn.Desktop.Session.Tests
                             + "\"lines\":[{\"saleLineId\":1,\"lineNo\":1,\"productId\":4,\"unit\":\"each\",\"qty\":2,"
                             + "\"unitPrice\":12.3456,\"lineAmount\":24.6912,\"productIsActive\":true}]}}");
                     default:
-                        throw new InvalidOperationException("Unexpected request");
+                        Assert.Equal(resolutionPath, request.RequestUri.AbsolutePath);
+                        Assert.Equal(HttpMethod.Get, request.Method);
+                        readStarted.TrySetResult(true);
+                        await releaseRead.Task.ConfigureAwait(false);
+                        return Json(HttpStatusCode.ServiceUnavailable,
+                            "{\"error\":{\"code\":\"Service.Unavailable\",\"message\":\"Unavailable\"}}");
                 }
             }, new HttpDesktopOptions(Origin, TimeSpan.FromSeconds(2)));
             Assert.True((await fixture.Transport.LoginAsync(credentials, CancellationToken.None)).IsSuccess);
             using var recovery = new SalesDraftRecovery(fixture.Session);
+            var expiryStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var releaseExpiry = new ManualResetEventSlim();
+            Task<ApiResponse<SalesReceiptDto>>? blockingSave = null;
+            if (claimBeforeDispose)
+            {
+                var otherOperations = new HttpDesktopOperations(fixture.Transport, fixture.Session,
+                    new HttpDesktopOperationSettings(HttpDesktopOperationMode.Web5), new TestPendingWriteStore());
+                var otherSales = (ISalesDraftSaveRecovery)new HttpSalesReceiptApiClient(fixture.Transport, otherOperations)
+                    .ForSession(fixture.Session.Version);
+                var otherDraft = new SaveSalesReceiptRequest(new DateTime(2026, 11, 30), 1, 2, 3, "other draft",
+                    new[] { new SaveSalesReceiptLineRequest(0, 4, 1m, 2m, false) });
+                blockingSave = otherSales.SaveDraftAsync(0, "", otherDraft, () =>
+                {
+                    expiryStarted.TrySetResult(true);
+                    Assert.True(releaseExpiry.Wait(TimeSpan.FromSeconds(5)));
+                }, CancellationToken.None);
+                Assert.Same(blockingContextStarted.Task, await Task.WhenAny(blockingContextStarted.Task, Task.Delay(5000)));
+            }
             var operations = new HttpDesktopOperations(fixture.Transport, fixture.Session,
                 new HttpDesktopOperationSettings(web5 ? HttpDesktopOperationMode.Web5 : HttpDesktopOperationMode.LegacyWeb11), store);
             var sales = new HttpSalesReceiptApiClient(fixture.Transport, operations);
@@ -316,6 +374,15 @@ namespace MyDmsVn.Desktop.Session.Tests
                 new SalesReceiptEditorViewModel(sales, fixture.Session, new ImmediateUiDispatcher(),
                     new HttpDesktopPreviewCalculator(), new MyDmsVn.Desktop.Tests.SalesBuffers(), recovery);
 
+            Task<ApiResponse<JObject>>? pendingRead = null;
+            if (holdGate)
+            {
+                store.Save(unrelated);
+                pendingRead = operations.ResolvePendingAsync<JObject>(CancellationToken.None);
+                Assert.Same(readStarted.Task, await Task.WhenAny(readStarted.Task, Task.Delay(5000)));
+            }
+
+            var loggedInWhileReadWasBlocked = false;
             using (var vm = OpenEditor())
             {
                 vm.SetAccess(true, true, true);
@@ -329,9 +396,58 @@ namespace MyDmsVn.Desktop.Session.Tests
                     concurrentRead = permission.CheckAsync("Sales.Receipts.Read", CancellationToken.None);
                     Assert.Same(refreshStarted.Task, await Task.WhenAny(refreshStarted.Task, Task.Delay(5000)));
                 }
+                var permissionsDuringSave = new HttpPermissionApiClient(fixture.Transport);
+                if (expireBeforeCapture)
+                {
+                    // HasPending reads the store after taking the operation semaphore and before TryCapture.
+                    store.BeforeLoad = () =>
+                    {
+                        store.BeforeLoad = null;
+                        var decision = permissionsDuringSave.CheckAsync("Sales.Receipts.Read", CancellationToken.None)
+                            .GetAwaiter().GetResult();
+                        Assert.Equal("Auth.SessionChanged", decision.Error!.Code);
+                    };
+                }
                 var save = vm.SaveAsync(cancelSave.Token);
                 try
                 {
+                    if (holdContext)
+                    {
+                        Assert.Same(readStarted.Task, await Task.WhenAny(readStarted.Task, Task.Delay(5000)));
+                        Assert.Null(store.Load());
+                        store.Save(unrelated); // Another process records its own intent while this context GET is in flight.
+                    }
+                    if (overlapWithRead)
+                    {
+                        Assert.False(save.IsCompleted);
+                        var competingRead = claimBeforeDispose
+                            ? Task.Run(() => permissionsDuringSave.CheckAsync("Sales.Receipts.Read", CancellationToken.None))
+                            : permissionsDuringSave.CheckAsync("Sales.Receipts.Read", CancellationToken.None);
+                        if (claimBeforeDispose)
+                        {
+                            Assert.Same(expiryStarted.Task, await Task.WhenAny(expiryStarted.Task, Task.Delay(5000)));
+                            releaseRead.TrySetResult(true);
+                            Assert.Same(save, await Task.WhenAny(save, Task.Delay(5000)));
+                            releaseExpiry.Set();
+                        }
+                        Assert.Equal("Auth.SessionChanged", (await competingRead).Error!.Code);
+                        Assert.Equal(DesktopSessionState.Expired, fixture.Session.State);
+                        Assert.Empty(vm.Lines);
+                        Assert.Null(vm.Note);
+                        Assert.Equal(0, writes);
+                        Assert.Same(unrelated, store.Load());
+                        if (stage == "context-delayed")
+                        {
+                            // Another sign-in can finish while the canceled read still owns its handler.
+                            Assert.False(save.IsCompleted);
+                            Assert.True(recovery.HasDraft);
+                            Assert.True((await fixture.Transport.LoginAsync(credentials, CancellationToken.None)).IsSuccess);
+                            loggedInWhileReadWasBlocked = true;
+                        }
+                        releaseRead.TrySetResult(true);
+                        if (pendingRead != null)
+                            Assert.Equal("Operation.OutcomeUnknown", (await pendingRead).Error!.Code);
+                    }
                     if (concurrentRead != null)
                     {
                         Assert.False(save.IsCompleted);
@@ -350,14 +466,21 @@ namespace MyDmsVn.Desktop.Session.Tests
                 finally
                 {
                     failSharedRefresh.TrySetResult(true);
+                    releaseRead.TrySetResult(true);
+                    releaseBlockingContext.TrySetResult(true);
+                    releaseExpiry.Set();
                     body.ReleaseRead.TrySetResult(0);
                 }
 
-                Assert.Equal(DesktopSessionState.Expired, fixture.Session.State);
+                Assert.Equal(loggedInWhileReadWasBlocked ? DesktopSessionState.Authenticated : DesktopSessionState.Expired,
+                    fixture.Session.State);
+                Assert.Empty(vm.Lines);
                 Assert.Equal(0, writes);
-                Assert.Equal(stage == "dispatch" ? 1 : 0, contexts);
-                Assert.Equal(stage == "dispatch" ? 2 : 1, refreshes);
-                if (stage == "context" || stage == "shared-context") Assert.Null(atFailedRefresh);
+                if (blockingSave != null) Assert.Equal("Auth.SessionChanged", (await blockingSave).Error!.Code);
+                Assert.Equal(claimBeforeDispose ? 2 : stage == "dispatch" || holdContext ? 1 : 0, contexts);
+                Assert.Equal(claimBeforeDispose ? 3 : stage == "dispatch" || overlapWithRead ? 2 : 1, refreshes);
+                if (overlapWithRead) Assert.Same(unrelated, atFailedRefresh);
+                else if (stage == "context" || stage == "shared-context" || expireBeforeCapture) Assert.Null(atFailedRefresh);
                 else
                 {
                     Assert.NotNull(atFailedRefresh);
@@ -366,12 +489,13 @@ namespace MyDmsVn.Desktop.Session.Tests
                     Assert.Equal("/api/v1/sales-receipts", atFailedRefresh.Route);
                     Assert.Equal(web5 ? epoch : null, atFailedRefresh.DeploymentEpoch);
                 }
-                if (clearFails) Assert.Same(atFailedRefresh, store.Load());
+                if (clearFails || overlapWithRead) Assert.Same(atFailedRefresh, store.Load());
                 else Assert.Null(store.Load());
-                Assert.True(recovery.HasDraft);
+                Assert.Equal(!loggedInWhileReadWasBlocked || sameActor, recovery.HasDraft);
             }
 
-            Assert.True((await fixture.Transport.LoginAsync(credentials, CancellationToken.None)).IsSuccess);
+            if (!loggedInWhileReadWasBlocked)
+                Assert.True((await fixture.Transport.LoginAsync(credentials, CancellationToken.None)).IsSuccess);
             using var reopened = OpenEditor();
             var permissions = new HttpPermissionApiClient(fixture.Transport);
             var read = await permissions.CheckAsync("Sales.Receipts.Read", CancellationToken.None);
@@ -399,8 +523,14 @@ namespace MyDmsVn.Desktop.Session.Tests
             Assert.Equal(4, restoredLine.ProductId);
             Assert.Equal(2m, restoredLine.Quantity);
             Assert.Equal(12.3456m, restoredLine.UnitPrice);
-            Assert.Equal(stage == "dispatch" ? 2 : 1, refreshes);
+            Assert.Equal(claimBeforeDispose ? 3 : stage == "dispatch" || overlapWithRead ? 2 : 1, refreshes);
             Assert.Equal(0, writes);
+            if (overlapWithRead)
+            {
+                Assert.Same(unrelated, store.Load());
+                // Model resolution of the unrelated case before making the operator's Save available.
+                store.Clear(unrelated);
+            }
             await reopened.SaveAsync();
             Assert.Equal(clearFails ? 0 : 1, writes);
             if (clearFails) Assert.Same(atFailedRefresh, store.Load());
@@ -596,6 +726,7 @@ namespace MyDmsVn.Desktop.Session.Tests
         [InlineData("lost-ack")]
         [InlineData("401")]
         [InlineData("canceled")]
+        [InlineData("shared-refresh")]
         public async Task Ambiguous_sales_write_keeps_the_original_fence_through_failed_recovery_refresh(string outcome)
         {
             const string epoch = "11111111-2222-4333-8444-555555555555";
@@ -606,17 +737,21 @@ namespace MyDmsVn.Desktop.Session.Tests
             var store = new TestPendingWriteStore();
             string? sentOperationId = null;
             var writeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseWrite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var refreshDuringWrite = outcome == "shared-refresh";
             using var cancelSave = new CancellationTokenSource();
             using var fixture = Create(async (request, token) =>
             {
                 switch (request.RequestUri!.AbsolutePath)
                 {
                     case "/api/v1/auth/login":
-                        return Json(HttpStatusCode.OK, ++logins == 1 ? LoginJson : ShortLivedLogin());
+                        return Json(HttpStatusCode.OK, ++logins == 1 && !refreshDuringWrite ? LoginJson : ShortLivedLogin());
                     case "/api/v1/auth/logout":
                         return Json(HttpStatusCode.OK, "{\"data\":{}}");
                     case "/api/v1/auth/refresh":
                         refreshes++;
+                        if (refreshDuringWrite && refreshes <= 2)
+                            return Json(HttpStatusCode.OK, ShortLivedLogin());
                         return Json(HttpStatusCode.ServiceUnavailable,
                             "{\"error\":{\"code\":\"Service.Unavailable\",\"message\":\"Unavailable\"}}");
                     case "/api/v2/operations/context":
@@ -631,7 +766,9 @@ namespace MyDmsVn.Desktop.Session.Tests
                         if (outcome == "401")
                             return Json(HttpStatusCode.Unauthorized,
                                 "{\"error\":{\"code\":\"Auth.Unauthorized\",\"message\":\"Rejected session\"}}");
-                        if (outcome == "lost-ack")
+                        if (refreshDuringWrite)
+                            await releaseWrite.Task.ConfigureAwait(false);
+                        if (outcome == "lost-ack" || refreshDuringWrite)
                             throw new HttpRequestException("Simulated lost ACK");
                         await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
                         throw new InvalidOperationException("Write should have been canceled");
@@ -649,6 +786,21 @@ namespace MyDmsVn.Desktop.Session.Tests
                 new[] { new SaveSalesReceiptLineRequest(0, 4, 2m, 12.3456m, false) });
             var save = recovery.SaveDraftAsync(0, "", body, () => draftPreservations++, cancelSave.Token);
             Assert.Same(writeStarted.Task, await Task.WhenAny(writeStarted.Task, Task.Delay(5000)));
+            if (refreshDuringWrite)
+            {
+                var dispatchFence = store.Load();
+                Assert.NotNull(dispatchFence);
+                try
+                {
+                    var permission = await new HttpPermissionApiClient(fixture.Transport)
+                        .CheckAsync("Sales.Receipts.Read", CancellationToken.None);
+                    Assert.Equal("Auth.SessionChanged", permission.Error!.Code);
+                    Assert.False(save.IsCompleted);
+                    Assert.Same(dispatchFence, store.Load());
+                    Assert.Equal(0, draftPreservations);
+                }
+                finally { releaseWrite.TrySetResult(true); }
+            }
             if (outcome == "canceled")
             {
                 cancelSave.Cancel();
@@ -683,7 +835,7 @@ namespace MyDmsVn.Desktop.Session.Tests
             Assert.Same(original, store.Load());
             Assert.Equal(0, draftPreservations);
             Assert.Equal(1, writes);
-            Assert.Equal(1, refreshes);
+            Assert.Equal(refreshDuringWrite ? 4 : 1, refreshes);
         }
 
         [Theory]
@@ -1018,7 +1170,12 @@ namespace MyDmsVn.Desktop.Session.Tests
         {
             private HttpPendingWriteRecord? _record;
             public bool ClearFails { get; set; }
-            public HttpPendingWriteRecord? Load() => _record;
+            public Action? BeforeLoad { get; set; }
+            public HttpPendingWriteRecord? Load()
+            {
+                BeforeLoad?.Invoke();
+                return _record;
+            }
             public void Save(HttpPendingWriteRecord record)
             {
                 if (_record != null) throw new InvalidOperationException("Pending already exists");

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +12,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
     public sealed class HttpDesktopSession : IDesktopSession, IDesktopSessionActivity, IAsyncDesktopSignOut
     {
         private readonly object _sync = new object();
+        private readonly List<RefreshExpiryObserver> _refreshExpiryObservers = new List<RefreshExpiryObserver>();
         private readonly DesktopSessionOptions _options;
         private readonly IMonotonicClock _clock;
         private DesktopSessionState _state;
@@ -150,20 +152,43 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         internal bool ExpiredByRefresh(long generation)
         {
+            lock (_sync) return ExpiredByRefreshUnsafe(generation);
+        }
+
+        private bool ExpiredByRefreshUnsafe(long generation) =>
+            _state == DesktopSessionState.Expired && _version == generation + 1 && _expiredByRefresh;
+
+        internal IDisposable? ObserveRefreshExpiry(long generation, Action callback)
+        {
             lock (_sync)
-                return _state == DesktopSessionState.Expired && _version == generation + 1 && _expiredByRefresh;
+            {
+                if (_state == DesktopSessionState.Authenticated && _version == generation)
+                {
+                    var observer = new RefreshExpiryObserver(this, callback);
+                    _refreshExpiryObservers.Add(observer);
+                    return observer;
+                }
+
+                if (!ExpiredByRefreshUnsafe(generation)) return null;
+            }
+
+            callback();
+            return null;
         }
 
         internal void RequireReauthentication(long generation, Action? beforeNotification = null,
             bool refreshFailed = false)
         {
             var changed = false;
+            RefreshExpiryObserver[]? observers = null;
             lock (_sync)
             {
                 if (_state == DesktopSessionState.Authenticated && _version == generation)
                 {
                     _version++;
                     _state = DesktopSessionState.Expired;
+                    if (refreshFailed && _refreshExpiryObservers.Count != 0)
+                        observers = _refreshExpiryObservers.ToArray();
                     ClearUnsafe();
                     _expiredByRefresh = refreshFailed;
                     changed = true;
@@ -171,7 +196,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             }
 
             if (!changed) return;
-            try { beforeNotification?.Invoke(); }
+            try
+            {
+                // Save the local snapshot before the session event cancels and scrubs the editor.
+                // Call outside the session lock because draft recovery reads session state.
+                if (observers != null)
+                    foreach (var observer in observers)
+                        observer.Notify();
+                beforeNotification?.Invoke();
+            }
             finally { SessionChanged?.Invoke(this, EventArgs.Empty); }
         }
 
@@ -239,8 +272,29 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             return true;
         }
 
+        private sealed class RefreshExpiryObserver : IDisposable
+        {
+            private readonly HttpDesktopSession _session;
+            private readonly Action _callback;
+
+            internal RefreshExpiryObserver(HttpDesktopSession session, Action callback)
+            {
+                _session = session;
+                _callback = callback;
+            }
+
+            internal void Notify() => _callback();
+
+            public void Dispose()
+            {
+                // Once the expiry transition has taken the observer, it owns delivery.
+                lock (_session._sync) _session._refreshExpiryObservers.Remove(this);
+            }
+        }
+
         private void ClearUnsafe()
         {
+            _refreshExpiryObservers.Clear();
             _expiredByRefresh = false;
             _user = null;
             _accessToken = null;
