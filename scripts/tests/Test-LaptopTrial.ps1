@@ -133,7 +133,7 @@ function Write-FixtureManifest([string] $Root) {
     })
     [ordered]@{
         schemaVersion = 1; packageKind = 'MyDmsVn.LaptopTrial'; sourceSha = ('a' * 40)
-        desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 13
+        desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 18
         files = $entries
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Root 'package-manifest.json') -Encoding UTF8
 }
@@ -156,7 +156,7 @@ try {
         'migrator/MyDmsVn.Server.FluentMigrator.Cli.runtimeconfig.json',
         'security-admin/MyDmsVn.Server.DbMigrator.exe',
         'sql/Provision-MyDmsVnWebPrincipals.sql', 'sql/Provision-MyDmsVnDesktopApiGrants.sql',
-        'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md'
+        'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md'
     )
     foreach ($relative in $required) {
         $file = Join-Path $package $relative

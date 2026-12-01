@@ -6,6 +6,8 @@ public sealed class Customer
 {
     public int Id { get; set; }
 
+    public byte[]? RowVersion { get; set; }
+
     public string Code { get; set; } = string.Empty;
 
     public string Name { get; set; } = string.Empty;

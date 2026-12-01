@@ -14,7 +14,7 @@ namespace MyDmsVn.Server.Infrastructure.Operations;
 
 public sealed class SqlMasterWriteJournal(
     ISqlExecutionContext context, ICurrentUserAccessor current, IPermissionRegistry registry,
-    SuperuserIdentityPolicy? superuser = null) : IMasterWriteJournal
+    SuperuserIdentityPolicy? superuser = null) : IMasterWriteJournal, ICatalogConflictJournal
 {
     private MasterWriteIntent? _admitted;
     private int _actor;
@@ -101,6 +101,30 @@ public sealed class SqlMasterWriteJournal(
         _admitted = null;
     }
 
+    public async Task<bool> TryCompleteCatalogConflictAsync(MasterWriteIntent intent, int actor, byte[] expected, CancellationToken token)
+    {
+        if (_intentDigest != null || !CatalogRowVersion.IsVersionedMutation(intent.Identity.Kind) ||
+            intent.Identity.TargetId is not int target || target <= 0 || expected.Length != 8)
+            throw new WebOperationException("Operation.ResultUnavailable");
+        // CompletionParameters enforces the exact admitted in-memory intent/actor.
+        var identity = CompletionParameters(intent, actor, target).Where(p => p.ParameterName != "@result");
+        using (var available = SqlRead.Command(context.Connection, context.Transaction,
+            "SELECT OBJECT_ID(N'dbo.RecordCatalogVersionConflict',N'P');"))
+            if (await available.ExecuteScalarAsync(token).ConfigureAwait(false) is not int)
+                return false; // historical schema17 test/runtime boundary
+        var parameters = identity.Concat(new[]
+        {
+            SqlRead.P("@expected", SqlDbType.VarBinary, expected),
+            SqlRead.P("@decision", SqlDbType.UniqueIdentifier, Guid.NewGuid())
+        }).ToArray();
+        using var command = SqlRead.Command(context.Connection, context.Transaction,
+            "EXEC dbo.RecordCatalogVersionConflict @operation,@epoch,@actor,@kind,@target,@proof,@expected,@decision;",
+            parameters);
+        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        _admitted = null;
+        return true;
+    }
+
     public async Task CompleteSecurityAsync(MasterWriteIntent intent, int actor, int resultId, MasterWriteSecurityResult result, CancellationToken token)
     {
         if (_intentDigest == null) throw new WebOperationException("Operation.ResultUnavailable");
@@ -165,7 +189,7 @@ public sealed class SqlMasterWriteJournal(
         if (!await IsTerminalAvailableAsync(token).ConfigureAwait(false))
             throw new WebOperationException("Operation.NotObserved");
         using var command = SqlRead.Command(context.Connection, context.Transaction, @"
-SELECT OperationKind, RequestTargetId, DecisionId, CaseId, DecidedAtUtc
+SELECT OperationKind, RequestTargetId, DecisionId, CaseId, DecidedAtUtc, ReasonCode
 FROM dbo.MasterWriteTerminalAudit
 WHERE OperationId=@operation AND DeploymentEpoch=@epoch AND ActorUserId=@actor AND PublicProof=@proof;",
             SqlRead.P("@operation", SqlDbType.UniqueIdentifier, id),
@@ -174,7 +198,10 @@ WHERE OperationId=@operation AND DeploymentEpoch=@epoch AND ActorUserId=@actor A
             SqlRead.P("@proof", SqlDbType.Binary, proof));
         var result = await SqlRead.SingleOrDefaultAsync(command, r => new MasterWriteResult(r.GetString(0),
             r.IsDBNull(1) ? (int?)null : r.GetInt32(1), null, terminal: new WebOperationTerminalDecision(
-                r.GetGuid(2), r.GetString(3), DateTime.SpecifyKind(r.GetDateTime(4), DateTimeKind.Utc))),
+                r.GetGuid(2), r.GetString(3), DateTime.SpecifyKind(r.GetDateTime(4), DateTimeKind.Utc)),
+                catalogConflict: r.GetString(5) == CatalogRowVersion.TerminalReason &&
+                    CatalogRowVersion.IsVersionedMutation(r.GetString(0)) && !r.IsDBNull(1) &&
+                    r.GetString(3) == "rv-conflict-" + id.ToString("D")),
             token).ConfigureAwait(false);
         if (result == null) throw new WebOperationException("Operation.NotObserved");
         await AuthorizeAsync(actor, result.Kind, token).ConfigureAwait(false);

@@ -25,6 +25,12 @@ namespace MyDmsVn.Desktop.Application
             SaveSalesReceiptRequest request, System.Action preserveDraft, CancellationToken cancellationToken);
     }
 
+    public interface IVersionedCatalogApiClient<TDto, TSave>
+    {
+        Task<ApiResponse<TDto>> UpdateVersionedAsync(int id, TSave request, string expectedRowVersion, CancellationToken cancellationToken);
+        Task<ApiResponse<UnitResponse>> SetActiveVersionedAsync(int id, bool isActive, string expectedRowVersion, CancellationToken cancellationToken);
+    }
+
     public interface IProductApiClient
     {
         Task<ApiResponse<PagedResult<ProductDto>>> ListAsync(CatalogListRequest request, CancellationToken cancellationToken);

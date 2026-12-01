@@ -16,13 +16,20 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
     public sealed partial class HttpDesktopOperations
     {
         internal Task<ApiResponse<T>> SendCatalogAsync<T>(string kind, int? target, HttpMethod method,
-            string route, object body, object intent, CancellationToken token)
+            string route, object body, object intent, CancellationToken token, string? expectedRowVersion = null)
         {
+            if (expectedRowVersion != null &&
+                (!target.HasValue || !CatalogRowVersion.TryDecode(expectedRowVersion, out _) ||
+                 _settings.Mode != HttpDesktopOperationMode.MasterWriteV1))
+                return Task.FromResult(Fail<T>("Catalog.RowVersionRequired", "Reload from a compatible Catalog Host before saving."));
+
             if (_settings.Mode != HttpDesktopOperationMode.MasterWriteV1)
                 return SendUnjournaledAsync<T>(kind, target, method, route, body, null, token);
 
-            var proof = MasterWriteProtocol.CatalogRequestFingerprint(kind, target, intent);
-            return SendMasterWriteAsync<T>(kind, target, method, route, body, proof, null, token);
+            var proof = expectedRowVersion == null
+                ? MasterWriteProtocol.CatalogRequestFingerprint(kind, target, intent)
+                : CatalogRowVersion.VersionedFingerprint(kind, target!.Value, intent, expectedRowVersion);
+            return SendMasterWriteAsync<T>(kind, target, method, route, body, proof, null, token, expectedRowVersion);
         }
 
         internal Task<ApiResponse<T>> SendSecurityAsync<T>(string? kind, string legacyKind, int? target,
@@ -46,7 +53,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         }
 
         private async Task<ApiResponse<T>> SendMasterWriteAsync<T>(string kind, int? target, HttpMethod method,
-            string route, object body, string proof, long? expectedVersion, CancellationToken token)
+            string route, object body, string proof, long? expectedVersion, CancellationToken token, string? expectedRowVersion = null)
         {
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
@@ -71,6 +78,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     !(data["supportedKinds"] is JArray kinds) ||
                     !kinds.Any(item => item.Type == JTokenType.String && (string?)item == kind))
                     return Fail<T>("Operation.InvalidContext", "The server does not support this protected write.");
+                if (kind.StartsWith("Catalog.", StringComparison.Ordinal) && target.HasValue)
+                {
+                    var advertised = data?["catalogConcurrency"];
+                    var versioned = advertised?.Type == JTokenType.String && (string?)advertised == CatalogRowVersion.Capability;
+                    if ((advertised != null && advertised.Type != JTokenType.Null && !versioned) ||
+                        versioned != (expectedRowVersion != null))
+                        return Fail<T>("Catalog.RowVersionRequired", "Reload from a compatible Catalog Host before saving.");
+                    if (versioned) headers[CatalogRowVersion.Header] = expectedRowVersion!;
+                }
                 token.ThrowIfCancellationRequested();
                 if (!_session.IsCurrent(generation)) return HttpDesktopTransport.SessionChanged<T>();
 
@@ -106,7 +122,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 if (data == null) return MasterWriteUnknown(diagnostic);
                 var certificate = ReadCertificate(snapshot, data, generation);
                 if (certificate != null) return RememberCertificate(certificate);
-                if ((string?)data["state"] != "COMMITTED" || !Absent(data["terminal"]) ||
+                if ((string?)data["state"] != "COMMITTED" || !Absent(data["terminal"]) || !Absent(data["rejectionCode"]) ||
                     data["resultId"]?.Type != JTokenType.Integer || (int?)data["resultId"] is not int resultId || resultId <= 0 ||
                     (record.TargetId.HasValue && resultId != record.TargetId.Value) ||
                     !ValidMasterWriteOutcome(record.Kind, data["security"]) || !_session.IsCurrent(generation))
@@ -164,8 +180,37 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             return (data, null);
         }
 
-        private async Task<bool> RefreshMasterWriteBaselineAsync(HttpPendingWriteRecord record,
+        // Called while SendMasterWriteAsync owns the operation gate. Never
+        // recursively enter CheckAsync and never send a second mutation.
+        private async Task<bool> TryResolveCatalogConflictAsync(HttpPendingWriteRecord record,
             long generation, CancellationToken token)
+        {
+            try
+            {
+                var snapshot = Pending;
+                if (snapshot == null || !Matches(record, snapshot) ||
+                    _session.CurrentUser?.UserId != record.ActorUserId || !_session.IsCurrent(generation))
+                    return false;
+                var (data, _) = await ReadMasterWriteAsync(record, generation, token).ConfigureAwait(false);
+                var certificate = ReadCertificate(snapshot, data, generation);
+                if (certificate?.RejectionCode != CatalogRowVersion.ConflictCode ||
+                    !await RefreshMasterWriteBaselineAsync(record, generation, token, true).ConfigureAwait(false) ||
+                    !TryClearForSession(record, generation))
+                    return false;
+                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "CertifiedCatalogConflict");
+                return true;
+            }
+            catch (Exception error) when (error is JsonException || error is ArgumentException ||
+                error is FormatException || error is OverflowException || error is InvalidCastException ||
+                error is System.IO.IOException || error is UnauthorizedAccessException || error is CryptographicException ||
+                error is InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        private async Task<bool> RefreshMasterWriteBaselineAsync(HttpPendingWriteRecord record,
+            long generation, CancellationToken token, bool requireCatalogVersion = false)
         {
             var route = record.Route;
             if (record.Kind.StartsWith("Security.User.", StringComparison.Ordinal)) route = "/api/v1/security/users";
@@ -182,8 +227,10 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     subject["assignmentRevision"]?.Type == JTokenType.Integer);
             }
             return read.Data is JObject catalog && (record.TargetId.HasValue
-                ? MatchesMasterWriteTarget(catalog["id"], record.TargetId)
-                : catalog["items"] is JArray);
+                ? MatchesMasterWriteTarget(catalog["id"], record.TargetId) &&
+                    (!requireCatalogVersion || (catalog["rowVersion"]?.Type == JTokenType.String &&
+                        CatalogRowVersion.TryDecode((string?)catalog["rowVersion"], out _)))
+                : !requireCatalogVersion && catalog["items"] is JArray);
         }
 
         private static bool ValidMasterWriteOutcome(string kind, JToken? outcome)

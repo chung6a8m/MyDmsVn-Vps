@@ -233,6 +233,39 @@ jobs:
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSchema17CandidateSqlTests' \
             --logger "trx;LogFileName=rv02-schema17.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-schema17.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "2"'
+          cd "$GITHUB_WORKSPACE"
+          # A separate empty schema18 path and an existing schema17 -> schema18
+          # path must produce the same full fingerprint and both exact journals.
+          fresh18=MyDmsVnVps07bCiCatalogRvFresh18
+          sql "CREATE DATABASE [$fresh18] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          export MYDMSVN_RV02_FRESH18_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh18}"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_RV02_FRESH18_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema18 | tee rv02-schema18-fresh.txt
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_RV02_UPGRADE_SQL"
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          dotnet "$VPS07B_CLI_DLL" migrate schema18 | tee rv02-schema18-upgrade.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema18 | tee rv02-schema18-repeat.txt
+          sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          hash18=$(sed -n 's/^RV02_SCHEMA18_FULL_SHA256: //p' rv02-schema18-fresh.txt)
+          [[ "$hash18" =~ ^[A-F0-9]{64}$ ]]
+          test "$hash18" = "$(sed -n 's/^RV02_SCHEMA18_FULL_SHA256: //p' rv02-schema18-upgrade.txt)"
+          test "$hash18" = "$(sed -n 's/^RV02_SCHEMA18_FULL_SHA256: //p' rv02-schema18-repeat.txt)"
+          printf 'RV02_SCHEMA18_FULL_FINGERPRINT=%s\n' "$hash18" | tee rv02-schema18-fingerprint.txt
+          # Exercise real HTTP writes as a restricted SQL login, not sa.
+          runtime_password="Rv18!Aa9$(openssl rand -hex 20)"
+          echo "::add-mask::$runtime_password"
+          sql "CREATE LOGIN rv18_runtime WITH PASSWORD=N'$runtime_password'; USE [$existing]; CREATE USER rv18_runtime FOR LOGIN rv18_runtime; CREATE USER rv18_migration WITHOUT LOGIN;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=rv18_runtime MigrationUser=rv18_migration < "deployment/sql/$grants"
+          done
+          export MYDMSVN_RV02_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=rv18_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteCatalogRuntimeSqlTests|FullyQualifiedName~MasterWriteCatalogConflictSchemaSqlTests' \
+            --logger "trx;LogFileName=rv02-runtime.trx" --results-directory "$GITHUB_WORKSPACE"
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-runtime.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "6"'
       - name: Preserve RV02A candidate schema proof
         if: always()
         uses: actions/upload-artifact@v6
@@ -247,6 +280,11 @@ jobs:
             rv02-repeat.txt
             rv02-schema17-fingerprint.txt
             rv02-schema17.trx
+            rv02-runtime.trx
+            rv02-schema18-fresh.txt
+            rv02-schema18-upgrade.txt
+            rv02-schema18-repeat.txt
+            rv02-schema18-fingerprint.txt
           if-no-files-found: error
       - name: Preserve master write SQL tests
         if: always()

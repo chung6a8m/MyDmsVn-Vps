@@ -30,8 +30,12 @@ namespace MyDmsVn.Desktop.Application
         protected override Task<ApiResponse<PagedResult<CustomerDto>>> ListAsync(CatalogListRequest request, CancellationToken cancellationToken) => _client.ListAsync(request, cancellationToken);
         protected override Task<ApiResponse<CustomerDto>> GetAsync(int id, CancellationToken cancellationToken) => _client.GetAsync(id, cancellationToken);
         protected override Task<ApiResponse<CustomerDto>> CreateAsync(CancellationToken cancellationToken) => _client.CreateAsync(new SaveCustomerRequest(Code, Name, Address, Phone, TaxCode), cancellationToken);
-        protected override Task<ApiResponse<CustomerDto>> UpdateAsync(int id, CancellationToken cancellationToken) => _client.UpdateAsync(id, new SaveCustomerRequest(Code, Name, Address, Phone, TaxCode), cancellationToken);
-        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => _client.SetActiveAsync(id, isActive, cancellationToken);
+        protected override Task<ApiResponse<CustomerDto>> UpdateAsync(int id, CancellationToken cancellationToken) => (EditorRowVersion != null && _client is IVersionedCatalogApiClient<CustomerDto, SaveCustomerRequest> versioned
+                ? versioned.UpdateVersionedAsync(id, new SaveCustomerRequest(Code, Name, Address, Phone, TaxCode), EditorRowVersion, cancellationToken)
+                : _client.UpdateAsync(id, new SaveCustomerRequest(Code, Name, Address, Phone, TaxCode), cancellationToken));
+        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => ActiveRowVersion != null && _client is IVersionedCatalogApiClient<CustomerDto, SaveCustomerRequest> versioned
+            ? versioned.SetActiveVersionedAsync(id, isActive, ActiveRowVersion, cancellationToken)
+            : _client.SetActiveAsync(id, isActive, cancellationToken);
         protected override int GetId(CustomerDto item) => item.Id;
         protected override CustomerDto WithActiveStatus(CustomerDto item, bool isActive) => new CustomerDto(item.Id, item.Code, item.Name, item.Address, item.Phone, item.TaxCode, isActive);
         protected override void PopulateEditor(CustomerDto item) { Code = item.Code; Name = item.Name; Address = item.Address; Phone = item.Phone; TaxCode = item.TaxCode; }

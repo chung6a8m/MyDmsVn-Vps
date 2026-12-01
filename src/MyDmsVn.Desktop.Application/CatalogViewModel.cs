@@ -45,6 +45,23 @@ namespace MyDmsVn.Desktop.Application
         private Guid _editorIdentity = Guid.NewGuid();
         private long _editorRevision;
         private bool _projectingEditor;
+        // Accepted edit baseline, never replaced by background list refresh.
+        protected string? EditorRowVersion { get; private set; }
+        private string? _activeRowVersion;
+        protected string? ActiveRowVersion => _activeRowVersion;
+        private bool _versionReloadRequired;
+        public bool VersionReloadRequired => _versionReloadRequired;
+        public void RequireRecoveredVersionReload(int id)
+        {
+            ThrowIfDisposed();
+            if (SelectedId == id && EditorRowVersion != null) RequireVersionReload(true);
+        }
+
+        private void RequireVersionReload(bool required)
+        {
+            _versionReloadRequired = required;
+            OnPropertyChanged(nameof(VersionReloadRequired));
+        }
         private IReadOnlyDictionary<string, string> _acceptedFields =
             new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -141,7 +158,7 @@ namespace MyDmsVn.Desktop.Application
             ThrowIfDisposed();
             return new CatalogEditSnapshot(_editorIdentity, SelectedId, _editorRevision,
                 IsDirty, _acceptedFields.ToDictionary(pair => pair.Key, pair => pair.Value,
-                    StringComparer.Ordinal));
+                    StringComparer.Ordinal), EditorRowVersion);
         }
 
         public Task ActivateAsync(CancellationToken cancellationToken) =>
@@ -205,6 +222,8 @@ namespace MyDmsVn.Desktop.Application
             _editorIdentity = Guid.NewGuid();
             SelectedId = null;
             SelectedItem = default;
+            EditorRowVersion = null;
+            RequireVersionReload(false);
             ResetValidation();
             _projectingEditor = true;
             try { ClearEditor(); }
@@ -251,7 +270,16 @@ namespace MyDmsVn.Desktop.Application
         }
 
         public Task SetActiveAsync(int id, bool isActive, CancellationToken cancellationToken) =>
-            WithFeedback("active", WorkspaceOperationKind.Write, () => SetActiveWithFeedbackAsync(id, isActive, cancellationToken));
+            WithFeedback("active", WorkspaceOperationKind.Write, () =>
+            {
+                // Capture the exact selected list row before the async boundary.
+                _activeRowVersion = null;
+                foreach (var item in Items)
+                    if (GetId(item) == id)
+                    { _activeRowVersion = item is ICatalogVersionedDto versioned ? versioned.RowVersion : null; break; }
+                if (SelectedId == id) _activeRowVersion = EditorRowVersion;
+                return SetActiveWithFeedbackAsync(id, isActive, cancellationToken);
+            });
 
         private async Task SetActiveWithFeedbackAsync(
             int id,
@@ -323,6 +351,8 @@ namespace MyDmsVn.Desktop.Application
                             _editorIdentity = Guid.NewGuid();
                             SelectedId = GetId(response.Data!);
                             SelectedItem = response.Data;
+                            EditorRowVersion = response.Data is ICatalogVersionedDto versioned ? versioned.RowVersion : null;
+                            RequireVersionReload(false);
                             _projectingEditor = true;
                             try { PopulateEditor(response.Data!); }
                             finally { _projectingEditor = false; }
@@ -505,6 +535,16 @@ namespace MyDmsVn.Desktop.Application
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var selectedId = snapshot.SelectedId;
+                if (selectedId.HasValue && VersionReloadRequired)
+                {
+                    await _dispatcher.InvokeAsync(() => ApplyApiError(new ApiError(ApiStatusCode.Conflict,
+                        CatalogRowVersion.ConflictCode, "Reload and review this record before saving.")),
+                        CancellationToken.None).ConfigureAwait(false);
+                    return Outcome(WorkspaceSaveStatus.Rejected);
+                }
+                if (snapshot.EditorIdentity != _editorIdentity || snapshot.Revision != _editorRevision ||
+                    !string.Equals(snapshot.RowVersion, EditorRowVersion, StringComparison.Ordinal))
+                    return Outcome(WorkspaceSaveStatus.Rejected);
                 var operation = selectedId.HasValue
                     ? CatalogChangeOperation.Updated
                     : CatalogChangeOperation.Created;
@@ -519,11 +559,12 @@ namespace MyDmsVn.Desktop.Application
                         {
                             if (IsEditorCurrent(editorGeneration))
                             {
+                                if (response.Error!.Code == CatalogRowVersion.ConflictCode) RequireVersionReload(true);
                                 ApplyApiError(response.Error!);
                             }
                         },
                         CancellationToken.None).ConfigureAwait(false);
-                    return Outcome(WorkspaceSaveStatus.Rejected);
+                    return Outcome(response.Error?.Code == "Operation.OutcomeUnknown" ? WorkspaceSaveStatus.Unknown : WorkspaceSaveStatus.Rejected);
                 }
 
                 saved = true;
@@ -537,6 +578,7 @@ namespace MyDmsVn.Desktop.Application
                             {
                                 SelectedId = entityId;
                                 SelectedItem = response.Data;
+                                EditorRowVersion = response.Data is ICatalogVersionedDto versioned ? versioned.RowVersion : null;
                                 _acceptedFields = CaptureAcceptedFields(response.Data!).ToDictionary(
                                     pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
                                 if (_editorIdentity == snapshot.EditorIdentity &&
@@ -602,13 +644,24 @@ namespace MyDmsVn.Desktop.Application
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (SelectedId == id && VersionReloadRequired)
+                {
+                    await _dispatcher.InvokeAsync(() => ApplyApiError(new ApiError(ApiStatusCode.Conflict,
+                        CatalogRowVersion.ConflictCode, "Reload and review this record before changing its status.")),
+                        CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
                 var response = await SetActiveCoreAsync(id, isActive, cancellationToken)
                     .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!response.IsSuccess)
                 {
                     await _dispatcher.InvokeAsync(
-                        () => ApplyApiError(response.Error!),
+                        () =>
+                        {
+                            if (SelectedId == id && response.Error!.Code == CatalogRowVersion.ConflictCode) RequireVersionReload(true);
+                            ApplyApiError(response.Error!);
+                        },
                         cancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -632,7 +685,10 @@ namespace MyDmsVn.Desktop.Application
                 await _dispatcher.InvokeAsync(() =>
                 {
                     if (SelectedId == id && SelectedItem != null)
+                    {
                         SelectedItem = WithActiveStatus(SelectedItem, isActive);
+                        if (EditorRowVersion != null) RequireVersionReload(true);
+                    }
                 }, cancellationToken).ConfigureAwait(false);
                 await LoadAsync(cancellationToken).ConfigureAwait(false);
             }

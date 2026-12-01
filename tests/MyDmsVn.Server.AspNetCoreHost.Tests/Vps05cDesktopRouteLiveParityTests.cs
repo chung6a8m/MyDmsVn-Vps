@@ -780,7 +780,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             bool web6ReceiptFailure = false, string? operationVariant = null,
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
             string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
-            (string Connection, CurrentUser User, Guid Session)? realSql = null)
+            (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -822,7 +822,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             builder.Services.AddSingleton<ISecurityAuditSink>(state);
             if (realSql is { } sql)
             {
-                builder.Services.AddSqlPersistence(sql.Connection);
+                builder.Services.AddSqlPersistence(sql.Connection, catalogRowVersion);
             }
             else
             {
@@ -890,7 +890,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public async Task<HttpResponseMessage> SendAsync(string method, string path, string? body,
             bool authenticated = true, bool withOrigin = false,
             string? operationKey = null, string? operationEpoch = null, string? operationFingerprint = null,
-            bool duplicateOperationKey = false, string? masterWriteProtocol = null)
+            bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (authenticated)
@@ -909,6 +909,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             if (operationEpoch != null) request.Headers.TryAddWithoutValidation("X-MyDmsVn-Deployment-Epoch", operationEpoch);
             if (operationFingerprint != null) request.Headers.TryAddWithoutValidation("X-MyDmsVn-Operation-Fingerprint", operationFingerprint);
             if (masterWriteProtocol != null) request.Headers.TryAddWithoutValidation(MyDmsVn.Contracts.MasterWriteProtocol.Header, masterWriteProtocol);
+            if (expectedRowVersion != null) request.Headers.TryAddWithoutValidation(CatalogRowVersion.Header, expectedRowVersion);
             if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
             return await _client.SendAsync(request);
         }

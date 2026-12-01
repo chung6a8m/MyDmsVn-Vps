@@ -24,12 +24,13 @@ public sealed class MasterWriteIntent(MasterWriteIdentity identity, Guid session
 }
 
 public sealed class MasterWriteResult(string kind, int? targetId, int? resultId,
-    MasterWriteSecurityResult? security = null, WebOperationTerminalDecision? terminal = null)
+    MasterWriteSecurityResult? security = null, WebOperationTerminalDecision? terminal = null, bool catalogConflict = false)
 {
     public string Kind { get; } = kind;
     public int? TargetId { get; } = targetId;
     public int? ResultId { get; } = resultId;
     public WebOperationTerminalDecision? Terminal { get; } = terminal;
+    public bool CatalogConflict { get; } = catalogConflict;
     public MasterWriteSecurityResult? Security { get; } = security;
 }
 
@@ -52,8 +53,23 @@ public interface IMasterWriteJournal
     Task<MasterWriteResult> ReadAsync(Guid operationId, Guid epoch, byte[] proof, int actor, Guid session, CancellationToken token);
 }
 
+// Kept separate so historical journal test doubles and schema14..17 retain their contract.
+public interface ICatalogConflictJournal
+{
+    Task<bool> TryCompleteCatalogConflictAsync(MasterWriteIntent intent, int actor, byte[] expected, CancellationToken token);
+}
+
 public static class MasterWriteJournal
 {
+    public static async Task CompleteCatalogConflictAsync(IUnitOfWork unit, MasterWriteIntent? intent,
+        int actor, byte[]? expected, bool certifiedStale, CancellationToken token)
+    {
+        if (!certifiedStale || intent == null || expected == null || expected.Length != 8) return;
+        if (unit.Repository<IMasterWriteJournal>() is ICatalogConflictJournal conflict &&
+            await conflict.TryCompleteCatalogConflictAsync(intent, actor, expected, token).ConfigureAwait(false))
+            unit.Commit();
+    }
+
     public static string Permission(string kind) => kind switch
     {
         "Catalog.products.Create" or MasterWriteProtocol.ProductUpdate or "Catalog.products.SetActive" => PermissionKeys.CatalogProductsWrite,

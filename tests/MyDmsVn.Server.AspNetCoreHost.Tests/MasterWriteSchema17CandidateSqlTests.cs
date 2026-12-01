@@ -28,6 +28,8 @@ public sealed class MasterWriteSchema17CandidateSqlTests
             var admission = await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(sql, token,
                 acceptMasterWrites: true, requireTerminalWrites: true);
             Assert.Equal(SchemaCompatibilityStatus.TooNew, admission.Status);
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(sql, token,
+                requireCatalogRowVersion: true)).IsCompatible);
             return hash;
         }
         Assert.Equal(await Inspect("MYDMSVN_RV02_FRESH_SQL"), await Inspect("MYDMSVN_RV02_UPGRADE_SQL"));
@@ -55,6 +57,8 @@ public sealed class MasterWriteSchema17CandidateSqlTests
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 SqlSchemaDefinitionFingerprint.ReadCatalogRowVersionCandidateAsync(sql, token));
             Assert.Equal("Schema.CatalogRowVersionCandidateDefinitionMismatch", error.Message);
+            Assert.Equal(SchemaCompatibilityStatus.Partial,
+                (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(sql, token, requireCatalogRowVersion: true)).Status);
         }
         finally { await Execute("ALTER TABLE dbo.Products DROP COLUMN Rv02UnexpectedColumn;"); }
         Assert.Equal(SqlSchemaDefinitionFingerprint.Schema17Candidate,

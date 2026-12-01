@@ -16,6 +16,9 @@
     <PackageReference Include="Serilog.Sinks.File" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../MyDmsVn.Server.DbMigrator/Scripts/018_CatalogConflictTerminal.sql" LogicalName="MyDmsVn.SchemaProof.018_CatalogConflictTerminal.sql" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\MyDmsVn.Server.Application\MyDmsVn.Server.Application.csproj" />
     <ProjectReference Include="..\MyDmsVn.Server.Domain\MyDmsVn.Server.Domain.csproj" />
   </ItemGroup>

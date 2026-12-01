@@ -39,7 +39,7 @@ namespace MyDmsVn.Desktop.Application
     {
         public DesktopWriteRecoveryResult(string state, string explanation,
             bool fenceReleased = false, string? caseId = null, string? operationKind = null, int? resultId = null,
-            DesktopWriteCertificate? certificate = null)
+            DesktopWriteCertificate? certificate = null, string? rejectionCode = null)
         {
             State = state;
             Explanation = explanation;
@@ -48,6 +48,7 @@ namespace MyDmsVn.Desktop.Application
             OperationKind = operationKind;
             ResultId = resultId;
             Certificate = certificate;
+            RejectionCode = rejectionCode;
         }
 
         public string State { get; }
@@ -57,15 +58,17 @@ namespace MyDmsVn.Desktop.Application
         public string? OperationKind { get; }
         public int? ResultId { get; }
         public DesktopWriteCertificate? Certificate { get; }
+        public string? RejectionCode { get; }
     }
 
-    public sealed class DesktopWriteCertificate(DesktopPendingWriteInfo pending, string decisionId, string caseId, string decidedAtUtc, long sessionGeneration)
+    public sealed class DesktopWriteCertificate(DesktopPendingWriteInfo pending, string decisionId, string caseId, string decidedAtUtc, long sessionGeneration, string? rejectionCode = null)
     {
         public DesktopPendingWriteInfo Pending { get; } = pending;
         public string DecisionId { get; } = decisionId;
         public string CaseId { get; } = caseId;
         public string DecidedAtUtc { get; } = decidedAtUtc;
         public long SessionGeneration { get; } = sessionGeneration;
+        public string? RejectionCode { get; } = rejectionCode;
     }
 
     public interface IExactDesktopWriteRecovery : IDesktopWriteRecovery

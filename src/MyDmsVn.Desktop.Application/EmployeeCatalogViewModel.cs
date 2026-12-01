@@ -57,8 +57,12 @@ namespace MyDmsVn.Desktop.Application
         protected override Task<ApiResponse<PagedResult<EmployeeDto>>> ListAsync(CatalogListRequest request, CancellationToken cancellationToken) => _client.ListAsync(request, cancellationToken);
         protected override Task<ApiResponse<EmployeeDto>> GetAsync(int id, CancellationToken cancellationToken) => _client.GetAsync(id, cancellationToken);
         protected override Task<ApiResponse<EmployeeDto>> CreateAsync(CancellationToken cancellationToken) => _userIdInputInvalid ? InvalidUserId() : _client.CreateAsync(new SaveEmployeeRequest(Code, Name, Phone, UserId), cancellationToken);
-        protected override Task<ApiResponse<EmployeeDto>> UpdateAsync(int id, CancellationToken cancellationToken) => _userIdInputInvalid ? InvalidUserId() : _client.UpdateAsync(id, new SaveEmployeeRequest(Code, Name, Phone, UserId), cancellationToken);
-        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => _client.SetActiveAsync(id, isActive, cancellationToken);
+        protected override Task<ApiResponse<EmployeeDto>> UpdateAsync(int id, CancellationToken cancellationToken) => _userIdInputInvalid ? InvalidUserId() : (EditorRowVersion != null && _client is IVersionedCatalogApiClient<EmployeeDto, SaveEmployeeRequest> versioned
+                ? versioned.UpdateVersionedAsync(id, new SaveEmployeeRequest(Code, Name, Phone, UserId), EditorRowVersion, cancellationToken)
+                : _client.UpdateAsync(id, new SaveEmployeeRequest(Code, Name, Phone, UserId), cancellationToken));
+        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => ActiveRowVersion != null && _client is IVersionedCatalogApiClient<EmployeeDto, SaveEmployeeRequest> versioned
+            ? versioned.SetActiveVersionedAsync(id, isActive, ActiveRowVersion, cancellationToken)
+            : _client.SetActiveAsync(id, isActive, cancellationToken);
         protected override int GetId(EmployeeDto item) => item.Id;
         protected override EmployeeDto WithActiveStatus(EmployeeDto item, bool isActive) => new EmployeeDto(item.Id, item.Code, item.Name, item.Phone, item.UserId, isActive);
         protected override void PopulateEditor(EmployeeDto item) { Code = item.Code; Name = item.Name; Phone = item.Phone; UserIdText = item.UserId?.ToString() ?? string.Empty; }

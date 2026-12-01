@@ -521,6 +521,134 @@ namespace MyDmsVn.Desktop.Session.Tests
             }
         }
 
+        [Theory]
+        [InlineData("exact")]
+        [InlineData("wrong-proof")]
+        [InlineData("missing-certificate")]
+        [InlineData("wrong-case")]
+        [InlineData("wrong-reason")]
+        [InlineData("missing-baseline")]
+        public async Task Catalog_conflict_clears_only_after_exact_terminal_and_current_baseline(string scenario)
+        {
+            var store = new PendingStore();
+            const string version = "AAAAAAAAAAE=";
+            const string newer = "AAAAAAAAAAI=";
+            var body = new SaveProductRequest("P", "My edit", "kg");
+            var sent = 0;
+            var statusReads = 0;
+            var baselineReads = 0;
+            using var fixture = new Fixture(store, (request, _) =>
+            {
+                if (IsLogin(request)) return Task.FromResult(Login(7));
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/api/v2/operations/context")
+                    return Task.FromResult(CatalogVersionContext());
+                if (request.Method == HttpMethod.Put)
+                {
+                    sent++;
+                    var record = store.Load()!;
+                    Assert.Equal(version, Assert.Single(request.Headers.GetValues(CatalogRowVersion.Header)));
+                    Assert.Equal(CatalogRowVersion.VersionedFingerprint(MasterWriteProtocol.ProductUpdate, 2, body, version), record.Fingerprint);
+                    return Task.FromResult(Json(HttpStatusCode.Conflict,
+                        "{\"error\":{\"code\":\"Catalog.ConcurrencyConflict\",\"message\":\"Stale version\"}}"));
+                }
+                if (path.EndsWith("/resolution", StringComparison.Ordinal))
+                {
+                    statusReads++;
+                    return Task.FromResult(scenario == "missing-certificate" ?
+                        Json(HttpStatusCode.NotFound, "{\"error\":{\"code\":\"Operation.NotObserved\",\"message\":\"Not observed\"}}") :
+                        CatalogConflictStatus(store.Load()!, scenario));
+                }
+                Assert.Equal("/api/v1/catalog/products/2", path);
+                baselineReads++;
+                return Task.FromResult(scenario == "missing-baseline"
+                    ? Json(HttpStatusCode.OK, "{\"data\":{\"id\":2}}")
+                    : Json(HttpStatusCode.OK, "{\"data\":{\"id\":2,\"rowVersion\":\"" + newer + "\"}}"));
+            }, HttpDesktopOperationMode.MasterWriteV1);
+            await fixture.SignIn();
+            var client = new HttpProductApiClient(fixture.Transport, fixture.Operations);
+            var result = await client.UpdateVersionedAsync(2, body, version, CancellationToken.None);
+            Assert.Equal(1, sent);
+            Assert.Equal(1, statusReads);
+            Assert.Equal(scenario == "exact" || scenario == "missing-baseline" ? 1 : 0, baselineReads);
+            Assert.Equal(scenario == "exact" ? CatalogRowVersion.ConflictCode : "Operation.OutcomeUnknown", result.Error!.Code);
+            Assert.Equal(scenario == "exact", store.Load() == null);
+        }
+
+        [Fact]
+        public async Task Lost_catalog_conflict_ack_recovers_same_terminal_after_restart_and_never_resends()
+        {
+            var store = new PendingStore();
+            var body = new SaveProductRequest("P", "My edit", "kg");
+            var sends = 0;
+            using (var first = new Fixture(store, (request, _) =>
+            {
+                if (IsLogin(request)) return Task.FromResult(Login(7));
+                if (request.Method == HttpMethod.Get) return Task.FromResult(CatalogVersionContext());
+                sends++;
+                throw new HttpRequestException("Lost conflict ACK after dispatch");
+            }, HttpDesktopOperationMode.MasterWriteV1))
+            {
+                await first.SignIn();
+                var client = new HttpProductApiClient(first.Transport, first.Operations);
+                Assert.Equal("Operation.OutcomeUnknown", (await client.UpdateVersionedAsync(2, body, "AAAAAAAAAAE=", CancellationToken.None)).Error!.Code);
+            }
+            var original = store.Load()!;
+            var statusReads = 0;
+            using var restarted = new Fixture(store, (request, _) =>
+            {
+                if (IsLogin(request)) return Task.FromResult(Login(7));
+                Assert.Equal(HttpMethod.Get, request.Method);
+                if (request.RequestUri!.AbsolutePath.EndsWith("/resolution", StringComparison.Ordinal))
+                {
+                    statusReads++;
+                    return Task.FromResult(CatalogConflictStatus(original, "exact"));
+                }
+                return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":{\"id\":2,\"rowVersion\":\"AAAAAAAAAAI=\"}}"));
+            }, HttpDesktopOperationMode.MasterWriteV1);
+            await restarted.SignIn();
+            var observed = await restarted.Operations.CheckAsync(CancellationToken.None);
+            Assert.Equal("NOT_EXECUTED", observed.State);
+            Assert.Equal(CatalogRowVersion.ConflictCode, observed.Certificate!.RejectionCode);
+            Assert.False(observed.FenceReleased);
+            Assert.Equal(original.OperationId, store.Load()!.OperationId);
+            var accepted = await restarted.Operations.AcceptCertifiedNotExecutedAsync(observed.Certificate, CancellationToken.None);
+            Assert.True(accepted.FenceReleased);
+            Assert.Equal("NOT_EXECUTED", accepted.State);
+            Assert.Equal(CatalogRowVersion.ConflictCode, accepted.RejectionCode);
+            Assert.Equal(2, accepted.ResultId);
+            Assert.Null(store.Load());
+            Assert.Equal(2, statusReads);
+            Assert.Equal(1, sends);
+        }
+
+        private static HttpResponseMessage CatalogVersionContext() =>
+            Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+            {
+                ["deploymentEpoch"] = Epoch, ["actorUserId"] = 7,
+                ["contractVersion"] = MasterWriteProtocol.Version,
+                ["supportedKinds"] = new JArray(MasterWriteProtocol.ProductUpdate),
+                ["catalogConcurrency"] = CatalogRowVersion.Capability
+            } }.ToString(Formatting.None));
+
+        private static HttpResponseMessage CatalogConflictStatus(HttpPendingWriteRecord record, string scenario) =>
+            Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+            {
+                ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
+                ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
+                ["operationKind"] = record.Kind, ["method"] = record.Method,
+                ["routeScope"] = "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
+                ["requestFingerprint"] = scenario == "wrong-proof" ? new string('f', 64) : record.Fingerprint,
+                ["state"] = "NOT_EXECUTED",
+                ["rejectionCode"] = scenario == "wrong-reason" ? "SomeOtherConflict" : CatalogRowVersion.ConflictCode,
+                ["terminal"] = new JObject
+                {
+                    ["decisionId"] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    ["caseId"] = scenario == "wrong-case" ? "CASE_WRONG" : "rv-conflict-" + record.OperationId,
+                    ["decidedAtUtc"] = "2026-11-16T00:00:00.0000000Z"
+                }
+            } }.ToString(Formatting.None));
+
         private static bool IsLogin(HttpRequestMessage request) =>
             request.RequestUri!.AbsolutePath == "/api/v1/auth/login";
 

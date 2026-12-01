@@ -9,17 +9,21 @@ public enum CatalogWriteConflict
     DuplicateCode = 0,
     EmployeeUserAlreadyLinked = 1,
     EmployeeUserNotFound = 2,
+    ConcurrencyConflict = 3,
 }
 
 public sealed class CatalogWriteConflictException : System.Exception
 {
-    public CatalogWriteConflictException(CatalogWriteConflict conflict)
+    public CatalogWriteConflictException(CatalogWriteConflict conflict, bool certifiedStale = false)
         : base($"Catalog write conflict: {conflict}.")
     {
         Conflict = conflict;
+        CertifiedStale = certifiedStale;
     }
 
     public CatalogWriteConflict Conflict { get; }
+    // Only the zero-row conditional SQL update path may supply this evidence.
+    public bool CertifiedStale { get; }
 }
 
 public interface ICatalogWriteRepository
@@ -52,4 +56,13 @@ public interface ICatalogWriteRepository
     Task<Customer?> UpdateCustomerAsync(Customer customer, CancellationToken cancellationToken);
 
     Task<bool> SetCustomerActiveAsync(int id, bool isActive, System.DateTime updatedAtUtc, int? updatedByUserId, CancellationToken cancellationToken);
+}
+
+// Separate capability avoids changing the frozen legacy repository interface.
+public interface ICatalogVersionedActiveRepository
+{
+    Task<bool> SetProductActiveAsync(int id, bool isActive, System.DateTime updatedAtUtc, int? updatedByUserId, byte[] expectedRowVersion, CancellationToken cancellationToken);
+    Task<bool> SetWarehouseActiveAsync(int id, bool isActive, System.DateTime updatedAtUtc, int? updatedByUserId, byte[] expectedRowVersion, CancellationToken cancellationToken);
+    Task<bool> SetEmployeeActiveAsync(int id, bool isActive, System.DateTime updatedAtUtc, int? updatedByUserId, byte[] expectedRowVersion, CancellationToken cancellationToken);
+    Task<bool> SetCustomerActiveAsync(int id, bool isActive, System.DateTime updatedAtUtc, int? updatedByUserId, byte[] expectedRowVersion, CancellationToken cancellationToken);
 }

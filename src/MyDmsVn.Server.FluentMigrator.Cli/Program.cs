@@ -15,9 +15,9 @@ internal static class Program
         // Never accept a connection string in the process arguments, and never
         // infer a target from whatever migrations happen to be compiled.
         if (args.Length != 2 || args[0] != "migrate" ||
-            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16" && args[1] != "schema17"))
+            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16" && args[1] != "schema17" && args[1] != "schema18"))
         {
-            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17 (isolated CI only for schema17).");
+            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17|schema18 (schema17 candidate isolated CI only).");
             return 2;
         }
         if (Environment.GetEnvironmentVariable("VPS07B_OPERATOR_APPROVAL") !=
@@ -82,6 +82,8 @@ internal static class Program
             session.VerifyAfterRun(target);
             if (target == 17)
                 Console.WriteLine("RV02_SCHEMA17_CANDIDATE_SHA256: " + session.CatalogRowVersionCandidateFingerprint);
+            if (target == 18)
+                Console.WriteLine("RV02_SCHEMA18_FULL_SHA256: " + session.CatalogConflictFingerprint);
             Console.WriteLine("VPS07B_SQL_VERIFIED: target=schema" + target +
                 "; source=schema" + admitted.Version + "; 2 journals reconciled.");
             return 0;

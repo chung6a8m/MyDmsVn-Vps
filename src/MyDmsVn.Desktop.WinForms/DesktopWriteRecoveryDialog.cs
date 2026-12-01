@@ -127,7 +127,8 @@ namespace MyDmsVn.Desktop.WinForms
                 var result = await _recovery.CheckAsync(_lifetime.Token);
                 if (IsDisposed) return;
                 _status.Text = result.State + ": " + result.Explanation +
-                    (result.Certificate == null ? "" : Environment.NewLine + "Operator case: " + result.Certificate.CaseId +
+                    (result.Certificate == null ? "" : Environment.NewLine + (result.Certificate.RejectionCode == MyDmsVn.Contracts.CatalogRowVersion.ConflictCode
+                        ? "Catalog conflict case: " : "Operator case: ") + result.Certificate.CaseId +
                         Environment.NewLine + "Decision: " + result.Certificate.DecisionId + " at " + result.Certificate.DecidedAtUtc);
                 if (result.FenceReleased && result.OperationKind != null) RecoveredWrite = result;
                 _certificate = result.Certificate;

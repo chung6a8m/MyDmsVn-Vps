@@ -30,7 +30,7 @@ A increment under review. The [Product Update pilot](https://github.com/chung6a8
 
 ## Catalog optimistic concurrency
 
-[Catalog rowversion](catalog-rowversion.md) — Owner-requested 2026-12-01. RV-01 foundation: CI VERIFIED on `58a5767` (PR #61, not merged). RV-02A isolated migration candidate: NOT VERIFIED; RV-02B coordinated schema/API/Desktop activation: NOT STARTED. Catalog writes are not yet protected by rowversion. B: NOT REQUESTED.
+[Catalog rowversion](catalog-rowversion.md) — Owner-requested 2026-12-01. RV-01 foundation: CI VERIFIED on `58a5767` (PR #61, not merged). RV-02A isolated migration candidate: CI VERIFIED on `309e016` (PR #62, not merged). RV-02B initial versioned runtime: 12/12 CI on `9af0363`. [PR #63](https://github.com/chung6a8m/MyDmsVn-Vps/pull/63) adds schema18 exact admission, durable terminal conflict recovery, restricted-principal tests and package cutover. Final-HEAD CI and merge remain required; no deployed database is changed. B: NOT REQUESTED.
 
 ## Historical VPS-00..09 checkpoints
 

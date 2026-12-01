@@ -209,6 +209,22 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (!result.IsSuccess)
             {
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "Unknown");
+                // A bare 409 is never sufficient. Read the durable disposition under
+                // the original operation identity and current authenticated session.
+                if (record.Protocol == MasterWriteProtocol.Version && headers != null &&
+                    headers.ContainsKey(CatalogRowVersion.Header) &&
+                    result.Error?.Code == CatalogRowVersion.ConflictCode)
+                {
+                    if (await TryResolveCatalogConflictAsync(record, generation, token).ConfigureAwait(false))
+                        return ApiResponse<T>.Failure(new ApiError(ApiStatusCode.Conflict,
+                            CatalogRowVersion.ConflictCode,
+                            "This record has changed. Nothing was saved by this operation. Your edits are retained; reload the record and review before saving a new intent.",
+                            correlationId: result.Error.CorrelationId));
+                    return ApiResponse<T>.Failure(new ApiError(ApiStatusCode.Conflict,
+                        "Operation.OutcomeUnknown",
+                        "The server reported a Catalog version conflict, but its terminal certificate was not verified. Your editor remains unchanged; check the pending operation before saving.",
+                        correlationId: record.OperationId));
+                }
                 return Unknown<T>(record);
             }
             Clear(record); // no silent success if the file cannot be removed
@@ -310,17 +326,21 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     : await ReadJournalAsync(record, cancellationToken).ConfigureAwait(false);
                 var fresh = ReadCertificate(certificate.Pending, data, generation);
                 if (fresh == null || fresh.DecisionId != certificate.DecisionId || fresh.CaseId != certificate.CaseId ||
-                    fresh.DecidedAtUtc != certificate.DecidedAtUtc || !_session.IsCurrent(generation))
+                    fresh.DecidedAtUtc != certificate.DecidedAtUtc || fresh.RejectionCode != certificate.RejectionCode || !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
-                if (master && !await RefreshMasterWriteBaselineAsync(record, generation, cancellationToken).ConfigureAwait(false))
+                if (master && !await RefreshMasterWriteBaselineAsync(record, generation, cancellationToken,
+                    fresh.RejectionCode == CatalogRowVersion.ConflictCode).ConfigureAwait(false))
                     return new DesktopWriteRecoveryResult("UNKNOWN",
                         "The certificate matched, but the current authorized baseline could not be loaded. The write remains fenced.");
                 if (!TryClearForSession(record, generation)) return MasterWriteUnknown();
                 _lastCertificate = null;
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "CertifiedNotExecuted");
                 return new DesktopWriteRecoveryResult("NOT_EXECUTED",
-                    "The original intent is certified NOT_EXECUTED. Continue from current data with a new command.",
-                    true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null);
+                    fresh.RejectionCode == CatalogRowVersion.ConflictCode
+                        ? "The original Catalog edit was rejected because the row version changed. Reload and review the record before a new save."
+                        : "The original intent is certified NOT_EXECUTED. Continue from current data with a new command.",
+                    true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null,
+                    rejectionCode: fresh.RejectionCode);
             }
             catch (Exception error) when (error is JsonException || error is ArgumentException ||
                 error is FormatException || error is OverflowException || error is InvalidCastException)
@@ -334,7 +354,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         {
             _lastCertificate = certificate;
             return new DesktopWriteRecoveryResult("NOT_EXECUTED",
-                "The server recorded an audited NOT_EXECUTED certificate. Confirm it to continue from current data.",
+                certificate.RejectionCode == CatalogRowVersion.ConflictCode
+                    ? "The server durably rejected the stale Catalog version. Confirm the certificate and reload the record before a new save."
+                    : "The server recorded an audited NOT_EXECUTED certificate. Confirm it to continue from current data.",
                 false, certificate.CaseId, certificate: certificate);
         }
 
@@ -345,8 +367,19 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     !Absent(data["resultId"]) || !Absent(data["security"])) ||
                 !(data["terminal"] is JObject terminal) || !ValidTerminal(terminal))
                 return null;
+            string? rejectionCode = null;
+            if (!Absent(data["rejectionCode"]))
+            {
+                if (pending.Protocol != MasterWriteProtocol.Version || !pending.TargetId.HasValue ||
+                    pending.Method != "PUT" || !CatalogRowVersion.IsVersionedMutation(pending.Kind) ||
+                    data["rejectionCode"]?.Type != JTokenType.String ||
+                    (string?)data["rejectionCode"] != CatalogRowVersion.ConflictCode ||
+                    (string?)terminal["caseId"] != "rv-conflict-" + pending.OperationId)
+                    return null;
+                rejectionCode = CatalogRowVersion.ConflictCode;
+            }
             return new DesktopWriteCertificate(pending, (string)terminal["decisionId"]!,
-                (string)terminal["caseId"]!, (string)terminal["decidedAtUtc"]!, generation);
+                (string)terminal["caseId"]!, (string)terminal["decidedAtUtc"]!, generation, rejectionCode);
         }
 
         private bool TryClearForSession(HttpPendingWriteRecord record, long generation)
@@ -355,7 +388,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             {
                 if (!_session.TryRunForCurrent(generation, () => _store.Clear(record))) return false;
             }
-            catch (InvalidOperationException) { return false; }
+            catch (Exception error) when (error is InvalidOperationException || error is IOException ||
+                error is UnauthorizedAccessException || error is CryptographicException) { return false; }
             NotifyPendingCleared();
             return true;
         }

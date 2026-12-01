@@ -64,6 +64,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 "SalesReceipt.InvalidLineOwnership" or "SalesReceipt.InvalidStoredAmount" or
                 "SalesReceipt.InvalidStoredLines" or "SalesReceipt.InvalidUnit" or "SalesReceipt.NotFound" or
                 "SalesReceipt.UnitChanged" or "SalesReceipt.ValuationOutOfRange" => code,
+            CatalogRowVersion.ConflictCode => code,
             "GoodsReceipt.AlreadyPosted" or "GoodsReceipt.ConcurrencyConflict" or "GoodsReceipt.DuplicateProduct" or
                 "GoodsReceipt.Employee" or "GoodsReceipt.InvalidLine" or "GoodsReceipt.InvalidLineCount" or
                 "GoodsReceipt.InvalidQuantity" or "GoodsReceipt.InvalidUnitCost" or "GoodsReceipt.NotFound" or

@@ -176,3 +176,9 @@ public sealed class CatalogRowVersion017 : ImmutableSqlMigration
 {
     protected override string ScriptName => "017_CatalogRowVersion.sql";
 }
+
+[Migration(18, "018_CatalogConflictTerminal.sql")]
+public sealed class CatalogConflict018 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "018_CatalogConflictTerminal.sql";
+}
