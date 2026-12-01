@@ -48,7 +48,39 @@ AND c.column_id=(SELECT MAX(other.column_id) FROM sys.columns other WHERE other.
         return await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
     }
 
-    private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken, bool projectCandidateColumns)
+    // Exact schema18 admission: the entire prior definition fingerprint plus
+    // the only new object/module with its reviewed, immutable definition.
+    // No wildcard exclusion of other procedures or SQL definitions.
+    public static async Task<string?> ReadCatalogConflictSchemaAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var resource = typeof(SqlSchemaDefinitionFingerprint).Assembly.GetManifestResourceStream(
+            "MyDmsVn.SchemaProof.018_CatalogConflictTerminal.sql")
+            ?? throw new InvalidOperationException("Schema.CatalogConflictProofMissing");
+        using var reader = new System.IO.StreamReader(resource, System.Text.Encoding.UTF8, true);
+        var source = reader.ReadToEnd().Replace("\r\n", "\n");
+        var boundary = source.IndexOf("\nGO\n", StringComparison.Ordinal);
+        if (boundary <= 0) throw new InvalidOperationException("Schema.CatalogConflictProofInvalid");
+        var expected = source.Substring(0, boundary).Trim('\r', '\n');
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 30;
+        command.CommandText = @"
+SELECT m.definition FROM sys.objects o JOIN sys.sql_modules m ON o.object_id=m.object_id
+WHERE o.object_id=OBJECT_ID(N'dbo.RecordCatalogVersionConflict',N'P')
+AND o.name COLLATE Latin1_General_100_BIN2=N'RecordCatalogVersionConflict'
+AND o.schema_id=SCHEMA_ID(N'dbo') AND o.type=N'P' AND o.parent_object_id=0 AND o.is_ms_shipped=0
+AND m.uses_ansi_nulls=1 AND m.uses_quoted_identifier=1 AND m.is_schema_bound=0
+AND m.uses_database_collation=0 AND m.is_recompiled=0 AND m.null_on_null_input=0
+AND m.execute_as_principal_id IS NULL;";
+        var actual = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        if (actual == null || !string.Equals(actual.Replace("\r\n", "\n"), expected, StringComparison.Ordinal) ||
+            !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, false, true).ConfigureAwait(false),
+                Schema17Candidate, StringComparison.Ordinal))
+            return null;
+        return await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken,
+        bool projectCandidateColumns, bool projectCatalogConflict = false)
     {
         if (commandTimeout <= 0 || commandTimeout > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeout));
         cancellationToken.ThrowIfCancellationRequested();
@@ -77,6 +109,7 @@ UNION ALL SELECT CONCAT(N'CC|',OBJECT_NAME(object_id),N'|',name,N'|',definition,
 UNION ALL SELECT CONCAT(N'UT|',SCHEMA_NAME(schema_id),N'|',name) FROM sys.types WHERE is_user_defined=1
 )
 SELECT @s=STRING_AGG(CONVERT(nvarchar(max),signature) COLLATE Latin1_General_100_BIN2,N';') WITHIN GROUP(ORDER BY signature COLLATE Latin1_General_100_BIN2) FROM signatures WHERE NOT (
+(@projectCatalogConflict=1 AND (signature COLLATE Latin1_General_100_BIN2=N'O|dbo|RecordCatalogVersionConflict|P' OR signature COLLATE Latin1_General_100_BIN2 LIKE N'M|dbo|RecordCatalogVersionConflict|%')) OR
 signature COLLATE Latin1_General_100_BIN2 LIKE N'O|dbo|FluentMigratorVersionInfo|%' OR
 signature COLLATE Latin1_General_100_BIN2 LIKE N'C|dbo|FluentMigratorVersionInfo|%' OR
 signature COLLATE Latin1_General_100_BIN2 LIKE N'D|dbo|FluentMigratorVersionInfo|%' OR
@@ -88,6 +121,7 @@ signature COLLATE Latin1_General_100_BIN2 LIKE N'ID|FluentMigratorVersionInfo|%'
 );
 SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',@s),2);";
         command.Parameters.Add("@projectCandidateColumns", System.Data.SqlDbType.Bit).Value = projectCandidateColumns;
+        command.Parameters.Add("@projectCatalogConflict", System.Data.SqlDbType.Bit).Value = projectCatalogConflict;
         return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     }
 }

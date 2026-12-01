@@ -16,6 +16,7 @@ public static class Vps07bExecutionScope
         "012_WebOperationJournal.sql", "013_WebOperationTerminalResolution.sql",
         "014_MasterWriteJournal.sql", "015_MasterWriteSecurity.sql", "016_MasterWriteTerminal.sql",
         "017_CatalogRowVersion.sql",
+        "018_CatalogConflictTerminal.sql",
     };
     public static bool IsActive => State.Value != null;
     public static bool IsFresh => State.Value?.Fresh == true;

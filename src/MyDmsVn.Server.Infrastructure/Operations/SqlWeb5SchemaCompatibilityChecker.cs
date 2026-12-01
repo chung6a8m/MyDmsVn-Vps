@@ -14,12 +14,15 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     public static readonly IReadOnlyList<string> SecurityWriteScripts = MasterWriteScripts.Concat(new[] { "015_MasterWriteSecurity.sql" }).ToArray();
     public static readonly IReadOnlyList<string> TerminalWriteScripts = SecurityWriteScripts.Concat(new[] { "016_MasterWriteTerminal.sql" }).ToArray();
     public static readonly IReadOnlyList<string> CatalogRowVersionScripts = TerminalWriteScripts.Concat(new[] { "017_CatalogRowVersion.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> CatalogConflictScripts = CatalogRowVersionScripts.Concat(new[] { "018_CatalogConflictTerminal.sql" }).ToArray();
+    private readonly bool _requireCatalogConflict;
     private readonly bool _requireCatalogRowVersion;
     private readonly string _connectionString;
     private readonly bool _acceptMasterWrites;
     private readonly bool _requireTerminalWrites;
-    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false)
+    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false)
     {
+        _requireCatalogConflict = requireCatalogConflict;
         _requireCatalogRowVersion = requireCatalogRowVersion;
         _connectionString = connectionString;
         _acceptMasterWrites = acceptMasterWrites || requireTerminalWrites;
@@ -29,9 +32,9 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     {
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion).ConfigureAwait(false);
+        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion, _requireCatalogConflict).ConfigureAwait(false);
     }
-    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false)
+    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false)
     {
         using var command = connection.CreateCommand(); command.CommandTimeout = 30;
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
@@ -47,7 +50,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
-        var allowed = requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
+        var allowed = requireCatalogConflict ? CatalogConflictScripts : requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
             !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
@@ -56,6 +59,12 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
         {
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
+        }
+        if (requireCatalogConflict)
+        {
+            if (scripts.Count != CatalogConflictScripts.Count) return Result(SchemaCompatibilityStatus.TooOld);
+            return Result(await SqlSchemaDefinitionFingerprint.ReadCatalogConflictSchemaAsync(connection, cancellationToken).ConfigureAwait(false) != null
+                ? SchemaCompatibilityStatus.Compatible : SchemaCompatibilityStatus.Partial);
         }
         if (requireCatalogRowVersion && scripts.Count != CatalogRowVersionScripts.Count)
             return Result(SchemaCompatibilityStatus.TooOld);
