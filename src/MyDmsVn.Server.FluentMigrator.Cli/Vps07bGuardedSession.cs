@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -46,6 +46,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string RunnerConnectionString { get; }
     public string? CatalogRowVersionCandidateFingerprint { get; private set; }
     public string? CatalogConflictFingerprint { get; private set; }
+    public string? PermissionGenerationCandidateFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -53,6 +54,10 @@ internal sealed class Vps07bGuardedSession : IDisposable
         // the verified full fingerprint and versioned Catalog runtime ship together.
         if (_target == 17 && !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
+        if (_target == 19 && (!IsEphemeralCiSql() ||
+            !new SqlConnectionStringBuilder(RunnerConnectionString).InitialCatalog.StartsWith(
+                "MyDmsVnVps07bCiPermission", StringComparison.Ordinal)))
+            throw new Vps07bRefusal("Migration.PermissionGenerationCandidateCiOnly");
         _lock.Open();
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
@@ -116,8 +121,12 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 18)
+            if (version < 9 || version > 19)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
+            // Until an independently observed full schema19 hash is pinned, never
+            // admit re-entry (even in CI) using a self-reported fingerprint.
+            if (version == 19)
+                throw new Vps07bRefusal("Migration.PermissionGenerationCandidateReentryNotAdmitted");
             VerifyNative(version);
         }
 
@@ -259,6 +268,14 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         if (observed != target)
             throw new Vps07bRefusal("Migration.PostRunJournalCountMismatch");
         VerifyDualJournal(target);
+        if (target == 19)
+        {
+            // Candidate discovery only, after guarded exact-source admission,
+            // migration and dual-journal verification. No production acceptance.
+            PermissionGenerationCandidateFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            return;
+        }
         VerifyNative(target);
     }
 

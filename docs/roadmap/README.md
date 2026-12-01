@@ -34,11 +34,11 @@ A increment under review. The [Product Update pilot](https://github.com/chung6a8
 
 ## VPS-CACHE-01 — Permissions check memory cache
 
-**Owner scope selected on 2026-12-01; design/roadmap recorded; runtime NOT STARTED.** [OWN-VPS-07](../decisions/OWN-VPS-07.md) changes VPS-CACHE-01 from the earlier conversational Catalog lookup proposal to permissions checks for **one native Host**. [Design](../architecture/permissions-memory-cache.md) and [implementation roadmap](vps-cache-01-permissions.md) specify bounded permission-snapshot memory cache below the shared authorization service, with an authoritative SQL Security generation checked before every cache hit. Explicit permissions/check, application authorization and capabilities are in scope; session and transaction-bound SQL authorization remain uncached. No Redis, multi-Host or Catalog cache increment is opened by this plan.
+**Owner scope selected on 2026-12-01; schema19 candidate in development; native permission cache NOT STARTED.** [OWN-VPS-07](../decisions/OWN-VPS-07.md) changes VPS-CACHE-01 from the earlier conversational Catalog lookup proposal to permissions checks for **one native Host**. [Design](../architecture/permissions-memory-cache.md) and [implementation roadmap](vps-cache-01-permissions.md) specify bounded permission-snapshot memory cache below the shared authorization service, with an authoritative SQL Security generation checked before every cache hit. Explicit permissions/check, application authorization and capabilities are in scope; session and transaction-bound SQL authorization remain uncached. No Redis, multi-Host or Catalog cache increment is opened by this plan.
 
 | Increment | Live status | Deliverable / evidence required |
 | --- | --- | --- |
-| VPS-CACHE-01A — SQL Security generation | NOT STARTED | Guarded additive schema, complete writer/rollback/privilege coverage, exact schema and real-SQL contention proof. |
+| VPS-CACHE-01A — SQL Security generation | IN PROGRESS — isolated schema19 candidate; not admitted | Guarded additive schema, complete writer/rollback/privilege coverage, exact schema and real-SQL contention proof. |
 | VPS-CACHE-01B — Native permission cache | NOT STARTED | Dedicated bounded cache, generation protocol, opt-in configuration and policy/boundary parity for all shared consumers. |
 | VPS-CACHE-01C — Races, performance and handoff | NOT STARTED | Independent SQL/concurrency matrix, off/cold/warm measurements, affected package/runbooks and final-HEAD/main evidence. |
 

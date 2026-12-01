@@ -266,6 +266,64 @@ jobs:
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteCatalogRuntimeSqlTests|FullyQualifiedName~MasterWriteCatalogConflictSchemaSqlTests' \
             --logger "trx;LogFileName=rv02-runtime.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-runtime.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "6"'
+      - name: CACHE01A isolated schema19 candidate and SQL generation proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh=MyDmsVnVps07bCiPermissionFresh
+          existing=MyDmsVnVps07bCiPermissionUpgrade
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          sql "CREATE DATABASE [$fresh] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          sql "CREATE DATABASE [$existing] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          export MYDMSVN_CACHE01_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
+          export MYDMSVN_CACHE01_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE01_FRESH_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-fresh.txt
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE01_UPGRADE_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema18
+          runtime_password="Cache01@9$(openssl rand -hex 24)"
+          echo "::add-mask::$runtime_password"
+          sql "CREATE LOGIN cache01_runtime WITH PASSWORD=N'$runtime_password'; USE [$existing]; CREATE USER cache01_runtime FOR LOGIN cache01_runtime; CREATE USER cache01_migration WITHOUT LOGIN;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
+          done
+          sql "USE [$existing]; INSERT dbo.Users(Username,NormalizedUsername,DisplayName,Source,PasswordHash,PasswordSalt,PasswordAlgorithm) VALUES(N'cache01-preserved',N'CACHE01-PRESERVED',N'Preserved user',N'Local',N'test',N'test',N'test');"
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-refusal.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.PermissionGenerationCandidateCiOnly:' cache01-refusal.txt
+          if VPS07B_CI_FAULT=19:4 dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-fault.txt 2>&1; then exit 1; fi
+          grep -Fq 'sql=51750;' cache01-fault.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema18 | tee cache01-rollback.txt
+          grep -Fq 'target=schema18; source=schema18; 2 journals reconciled.' cache01-rollback.txt
+          sql "USE [$existing]; IF OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NOT NULL OR EXISTS (SELECT 1 FROM sys.triggers WHERE name LIKE N'TR[_]%[_]SecurityAuthorizationGeneration') THROW 51919,'CACHE01 rollback leaked schema',1;"
+          dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-upgrade.txt
+          sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          hash=$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-fresh.txt)
+          test "${#hash}" = 64
+          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-upgrade.txt)"
+          if dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-reentry-refusal.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.PermissionGenerationCandidateReentryNotAdmitted:' cache01-reentry-refusal.txt
+          export MYDMSVN_CACHE01_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheGenerationSqlTests' \
+            --logger "trx;LogFileName=cache01-generation.trx" --results-directory "$GITHUB_WORKSPACE"
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "4"'
+      - name: Preserve CACHE01A candidate SQL evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache01-schema19-candidate
+          path: |
+            cache01-*.txt
+            cache01-generation.trx
+          if-no-files-found: warn
       - name: Preserve RV02A candidate schema proof
         if: always()
         uses: actions/upload-artifact@v6

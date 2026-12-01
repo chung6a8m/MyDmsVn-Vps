@@ -18,6 +18,7 @@
   <ItemGroup Condition="'$(MasterWriteSql)' != 'true'">
     <!-- SQL execution is separately required by the disposable schema14 workflow. -->
     <Compile Remove="MasterWrite*SqlTests.cs" />
+    <Compile Remove="PermissionCache*SqlTests.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
     <!-- This suite exercises real Windows ACLs, handles and process locking.
