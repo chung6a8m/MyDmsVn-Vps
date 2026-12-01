@@ -1,6 +1,6 @@
 # MyDmsVn-Vps — execution status (single source of truth)
 
-**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. [OWN-VPS-07](../decisions/OWN-VPS-07.md) selects single-Host permissions-cache scope on 2026-12-01. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
+**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. [OWN-VPS-07](../decisions/OWN-VPS-07.md) selects single-Host permissions-cache scope on 2026-12-01; [OWN-VPS-08](../decisions/OWN-VPS-08.md) approves the single-Host Catalog lookup roadmap and defers multi-Host caching. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
 
 ## Current work disposition — OWN-VPS-06
 
@@ -43,6 +43,22 @@ A increment under review. The [Product Update pilot](https://github.com/chung6a8
 | VPS-CACHE-01C — Races, performance and handoff | NOT STARTED | Independent SQL/concurrency matrix, off/cold/warm measurements, affected package/runbooks and final-HEAD/main evidence. |
 
 The current change is documentation only: no runtime cache, migration, deployment, SQL test or performance result is established. **B: NOT REQUESTED.** OWN-VPS-06 continues to govern A/B/C/D; implementation work starts from a fresh HEAD under the next Owner request. This index remains the only live execution-status authority.
+
+## VPS-CACHE-02 — Catalog lookup memory cache
+
+**Owner scope approved on 2026-12-01; design/roadmap recorded; runtime NOT STARTED.** [OWN-VPS-08](../decisions/OWN-VPS-08.md), [design](../architecture/catalog-lookup-memory-cache.md) and [implementation roadmap](vps-cache-02-catalog-lookups.md) move the earlier Product lookup pilot into VPS-CACHE-02. Scope is one native Host: bounded lookup-only cache, committed SQL generation per Catalog family, unchanged permission/wire/SQL lookup contracts. List/detail/edit/recovery, transaction/journal, inventory and costing remain on existing SQL paths.
+
+| Increment | Live status | Deliverable / evidence required |
+| --- | --- | --- |
+| VPS-CACHE-02A — Product lookup pilot | NOT STARTED | Product generation/writer compatibility, bounded empty-search cache, HTTP/SQL races, off/cold/warm measurements and exact package/runbooks. |
+| VPS-CACHE-02B — Warehouse and bounded query eligibility | NOT STARTED | Warehouse family isolation and equivalent acceptance; searched mode only with reproducible benefit, default disabled. |
+| VPS-CACHE-02C — Customer/Employee expansion | NOT STARTED — CONDITIONAL | Separate per-family go/no-go from measurements; implement/qualify only selected families, otherwise record deferred with evidence. |
+
+Permissions remains the first priority. VPS-CACHE-02 does not require permissions cache to be enabled; each uses its own cache/SQL marker and qualifies the actual combined migration lineage if present. Each 02 increment owns correctness, metrics, memory bounds, concurrency, benchmark and handoff; these are not postponed to 03. This change is documentation only; no runtime, database mutation or cache performance PASS is established. **B: NOT REQUESTED.**
+
+## VPS-CACHE-03 — Multi-Host cache
+
+**DEFERRED** under [OWN-VPS-08](../decisions/OWN-VPS-08.md). Retains the future multi-Host scope; no detailed implementation plan, technology selection, Redis/L2/backplane dependency or execution is opened. Revisit when the Owner requests multi-Host work based on an actual deployment need.
 
 ## Historical VPS-00..09 checkpoints
 
