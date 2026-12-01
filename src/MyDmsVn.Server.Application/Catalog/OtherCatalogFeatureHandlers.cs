@@ -49,7 +49,7 @@ internal sealed class WarehouseFeatureHandlers :
 
     public async Task<ErrorOr<WarehouseDto>> Handle(UpdateWarehouseCommand command, CancellationToken cancellationToken)
     {
-        var entity = new Warehouse { Id = command.Id, Code = command.Request.Code, Name = command.Request.Name, Address = command.Request.Address, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
+        var entity = new Warehouse { Id = command.Id, RowVersion = command.ExpectedRowVersion, Code = command.Request.Code, Name = command.Request.Name, Address = command.Request.Address, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         try
@@ -58,11 +58,13 @@ internal sealed class WarehouseFeatureHandlers :
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateWarehouseAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
-            var response = new WarehouseDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.IsActive);
+            var response = new WarehouseDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(persisted.RowVersion) };
             await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
+        catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         catch (CatalogWriteConflictException)
         { return CatalogErrors.DuplicateCode("Warehouse.DuplicateCode", "A warehouse with this code already exists."); }
     }
@@ -73,8 +75,14 @@ internal sealed class WarehouseFeatureHandlers :
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
-        if (!await uow.Repository<ICatalogWriteRepository>().SetWarehouseActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
-            return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
+        try
+        {
+            if (!await CatalogVersionedActive.SetWarehouseActiveAsync(uow.Repository<ICatalogWriteRepository>(), command.Id,
+                command.IsActive, _clock.UtcNow, authorizedUserId, command.ExpectedRowVersion, cancellationToken).ConfigureAwait(false))
+                return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
+        }
+        catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
@@ -128,7 +136,7 @@ internal sealed class EmployeeFeatureHandlers :
 
     public async Task<ErrorOr<EmployeeDto>> Handle(UpdateEmployeeCommand command, CancellationToken cancellationToken)
     {
-        var entity = new Employee { Id = command.Id, Code = command.Request.Code, Name = command.Request.Name, Phone = command.Request.Phone, UserId = command.Request.UserId, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
+        var entity = new Employee { Id = command.Id, RowVersion = command.ExpectedRowVersion, Code = command.Request.Code, Name = command.Request.Name, Phone = command.Request.Phone, UserId = command.Request.UserId, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         try
@@ -137,11 +145,13 @@ internal sealed class EmployeeFeatureHandlers :
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateEmployeeAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Employee.NotFound", "The employee was not found.");
-            var response = new EmployeeDto(persisted.Id, persisted.Code, persisted.Name, persisted.Phone, persisted.UserId, persisted.IsActive);
+            var response = new EmployeeDto(persisted.Id, persisted.Code, persisted.Name, persisted.Phone, persisted.UserId, persisted.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(persisted.RowVersion) };
             await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
+        catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         catch (CatalogWriteConflictException exception)
         { return MapEmployeeConflict(exception.Conflict); }
     }
@@ -152,8 +162,14 @@ internal sealed class EmployeeFeatureHandlers :
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
-        if (!await uow.Repository<ICatalogWriteRepository>().SetEmployeeActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
-            return Error.NotFound("Employee.NotFound", "The employee was not found.");
+        try
+        {
+            if (!await CatalogVersionedActive.SetEmployeeActiveAsync(uow.Repository<ICatalogWriteRepository>(), command.Id,
+                command.IsActive, _clock.UtcNow, authorizedUserId, command.ExpectedRowVersion, cancellationToken).ConfigureAwait(false))
+                return Error.NotFound("Employee.NotFound", "The employee was not found.");
+        }
+        catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
@@ -214,7 +230,7 @@ internal sealed class CustomerFeatureHandlers :
 
     public async Task<ErrorOr<CustomerDto>> Handle(UpdateCustomerCommand command, CancellationToken cancellationToken)
     {
-        var entity = new Customer { Id = command.Id, Code = command.Request.Code, Name = command.Request.Name, Address = command.Request.Address, Phone = command.Request.Phone, TaxCode = command.Request.TaxCode, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
+        var entity = new Customer { Id = command.Id, RowVersion = command.ExpectedRowVersion, Code = command.Request.Code, Name = command.Request.Name, Address = command.Request.Address, Phone = command.Request.Phone, TaxCode = command.Request.TaxCode, UpdatedAtUtc = _clock.UtcNow, UpdatedByUserId = command.AuthorizedUserId };
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         try
@@ -223,11 +239,13 @@ internal sealed class CustomerFeatureHandlers :
             var persisted = await uow.Repository<ICatalogWriteRepository>().UpdateCustomerAsync(entity, cancellationToken).ConfigureAwait(false);
             if (persisted == null)
                 return Error.NotFound("Customer.NotFound", "The customer was not found.");
-            var response = new CustomerDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.Phone, persisted.TaxCode, persisted.IsActive);
+            var response = new CustomerDto(persisted.Id, persisted.Code, persisted.Name, persisted.Address, persisted.Phone, persisted.TaxCode, persisted.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(persisted.RowVersion) };
             await MasterWriteJournal.CompleteAsync(uow, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             uow.Commit();
             return response;
         }
+        catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         catch (CatalogWriteConflictException)
         { return CatalogErrors.DuplicateCode("Customer.DuplicateCode", "A customer with this code already exists."); }
     }
@@ -238,8 +256,14 @@ internal sealed class CustomerFeatureHandlers :
         using var uow = await _factory.CreateAsync(cancellationToken).ConfigureAwait(false);
         uow.BeginTransaction();
         await MasterWriteJournal.AdmitAsync(uow, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
-        if (!await uow.Repository<ICatalogWriteRepository>().SetCustomerActiveAsync(command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, cancellationToken).ConfigureAwait(false))
-            return Error.NotFound("Customer.NotFound", "The customer was not found.");
+        try
+        {
+            if (!await CatalogVersionedActive.SetCustomerActiveAsync(uow.Repository<ICatalogWriteRepository>(), command.Id,
+                command.IsActive, _clock.UtcNow, authorizedUserId, command.ExpectedRowVersion, cancellationToken).ConfigureAwait(false))
+                return Error.NotFound("Customer.NotFound", "The customer was not found.");
+        }
+        catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;

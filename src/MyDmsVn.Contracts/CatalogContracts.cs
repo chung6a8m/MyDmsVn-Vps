@@ -2,6 +2,11 @@
 
 namespace MyDmsVn.Contracts
 {
+    public interface ICatalogVersionedDto
+    {
+        string? RowVersion { get; }
+    }
+
     public sealed class CatalogListRequest
     {
         public CatalogListRequest(
@@ -50,7 +55,7 @@ namespace MyDmsVn.Contracts
         public bool IsActive { get; }
     }
 
-    public sealed class ProductDto
+    public sealed class ProductDto : ICatalogVersionedDto
     {
         public ProductDto(int id, string code, string name, string unit, bool isActive)
         {
@@ -66,6 +71,7 @@ namespace MyDmsVn.Contracts
         public string Name { get; }
         public string Unit { get; }
         public bool IsActive { get; }
+        public string? RowVersion { get; set; }
     }
 
     public sealed class SaveProductRequest
@@ -82,7 +88,7 @@ namespace MyDmsVn.Contracts
         public string Unit { get; }
     }
 
-    public sealed class WarehouseDto
+    public sealed class WarehouseDto : ICatalogVersionedDto
     {
         public WarehouseDto(int id, string code, string name, string? address, bool isActive)
         {
@@ -98,6 +104,7 @@ namespace MyDmsVn.Contracts
         public string Name { get; }
         public string? Address { get; }
         public bool IsActive { get; }
+        public string? RowVersion { get; set; }
     }
 
     public sealed class SaveWarehouseRequest
@@ -114,7 +121,7 @@ namespace MyDmsVn.Contracts
         public string? Address { get; }
     }
 
-    public sealed class EmployeeDto
+    public sealed class EmployeeDto : ICatalogVersionedDto
     {
         public EmployeeDto(
             int id,
@@ -138,6 +145,7 @@ namespace MyDmsVn.Contracts
         public string? Phone { get; }
         public int? UserId { get; }
         public bool IsActive { get; }
+        public string? RowVersion { get; set; }
     }
 
     public sealed class SaveEmployeeRequest
@@ -156,7 +164,7 @@ namespace MyDmsVn.Contracts
         public int? UserId { get; }
     }
 
-    public sealed class CustomerDto
+    public sealed class CustomerDto : ICatalogVersionedDto
     {
         public CustomerDto(
             int id,
@@ -183,6 +191,7 @@ namespace MyDmsVn.Contracts
         public string? Phone { get; }
         public string? TaxCode { get; }
         public bool IsActive { get; }
+        public string? RowVersion { get; set; }
     }
 
     public sealed class SaveCustomerRequest

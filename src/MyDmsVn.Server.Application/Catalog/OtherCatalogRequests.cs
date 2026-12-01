@@ -145,7 +145,7 @@ internal sealed class CreateWarehouseCommandHandler
             return CatalogErrors.DuplicateCode("Warehouse.DuplicateCode", "A warehouse with this code already exists.");
         }
 
-        return new WarehouseDto(entity.Id, entity.Code, entity.Name, entity.Address, entity.IsActive);
+        return new WarehouseDto(entity.Id, entity.Code, entity.Name, entity.Address, entity.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(entity.RowVersion) };
     }
 }
 
@@ -190,7 +190,7 @@ internal sealed class CreateCustomerCommandHandler
         }
 
         return new CustomerDto(
-            entity.Id, entity.Code, entity.Name, entity.Address, entity.Phone, entity.TaxCode, entity.IsActive);
+            entity.Id, entity.Code, entity.Name, entity.Address, entity.Phone, entity.TaxCode, entity.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(entity.RowVersion) };
     }
 }
 
@@ -270,6 +270,6 @@ internal sealed class CreateEmployeeCommandHandler
             employee.Name,
             employee.Phone,
             employee.UserId,
-            employee.IsActive);
+            employee.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(employee.RowVersion) };
     }
 }

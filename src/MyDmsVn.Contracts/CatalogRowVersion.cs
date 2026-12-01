@@ -7,6 +7,10 @@ namespace MyDmsVn.Contracts;
 public static class CatalogRowVersion
 {
     public const int ByteLength = 8;
+    public const string Header = "X-MyDmsVn-Catalog-RowVersion";
+    public const string Capability = "catalog-rowversion-v1";
+    public const string ConflictCode = "Catalog.ConcurrencyConflict";
+    public static string? EncodeOptional(byte[]? value) => value == null ? null : Encode(value);
     public const string FingerprintDomain = "catalog-rowversion-v1";
 
     public static string Encode(byte[] value)

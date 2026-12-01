@@ -219,7 +219,7 @@ internal sealed class CreateProductCommandHandler
             return CatalogErrors.DuplicateCode("Product.DuplicateCode", "A product with this code already exists.");
         }
 
-        return new ProductDto(product.Id, product.Code, product.Name, product.Unit, product.IsActive);
+        return new ProductDto(product.Id, product.Code, product.Name, product.Unit, product.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(product.RowVersion) };
     }
 }
 
@@ -274,6 +274,7 @@ internal sealed class UpdateProductCommandHandler
         var product = new Product
         {
             Id = command.Id,
+            RowVersion = command.ExpectedRowVersion,
             Code = command.Request.Code,
             Name = command.Request.Name,
             Unit = command.Request.Unit,
@@ -294,11 +295,13 @@ internal sealed class UpdateProductCommandHandler
                 return Error.NotFound("Product.NotFound", "The product was not found.");
             }
 
-            var response = new ProductDto(persisted.Id, persisted.Code, persisted.Name, persisted.Unit, persisted.IsActive);
+            var response = new ProductDto(persisted.Id, persisted.Code, persisted.Name, persisted.Unit, persisted.IsActive) { RowVersion = CatalogRowVersion.EncodeOptional(persisted.RowVersion) };
             await MasterWriteJournal.CompleteAsync(unitOfWork, command.Operation, command.AuthorizedUserId, persisted.Id, cancellationToken).ConfigureAwait(false);
             unitOfWork.Commit();
             return response;
         }
+        catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         catch (CatalogWriteConflictException exception)
             when (exception.Conflict == CatalogWriteConflict.DuplicateCode)
         {
@@ -336,14 +339,15 @@ internal sealed class SetProductActiveCommandHandler
         using var unitOfWork = await _unitOfWorkFactory.CreateAsync(cancellationToken).ConfigureAwait(false);
         unitOfWork.BeginTransaction();
         await MasterWriteJournal.AdmitAsync(unitOfWork, command.Operation, authorizedUserId, cancellationToken).ConfigureAwait(false);
-        var found = await unitOfWork.Repository<ICatalogWriteRepository>()
-            .SetProductActiveAsync(
-                command.Id,
-                command.IsActive,
-                _clock.UtcNow,
-                authorizedUserId,
-                cancellationToken)
-            .ConfigureAwait(false);
+        bool found;
+        try
+        {
+            found = await CatalogVersionedActive.SetProductActiveAsync(unitOfWork.Repository<ICatalogWriteRepository>(),
+                command.Id, command.IsActive, _clock.UtcNow, authorizedUserId, command.ExpectedRowVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
+        { return CatalogErrors.ConcurrencyConflict(); }
         if (!found)
         {
             return Error.NotFound("Product.NotFound", "The product was not found.");
