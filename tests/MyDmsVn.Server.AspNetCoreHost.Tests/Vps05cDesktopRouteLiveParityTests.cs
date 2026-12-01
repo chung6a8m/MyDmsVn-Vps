@@ -784,7 +784,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
             (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false,
             IPermissionGenerationReader? permissionGeneration = null,
-            Action<IServiceCollection>? configureRealSql = null)
+            Action<IServiceCollection>? configureRealSql = null,
+            string? abortAfterCorrelation = null)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -883,6 +884,32 @@ public sealed class Vps05cDesktopRouteLiveParityTests
                     }
                 });
             }
+            if (abortAfterCorrelation != null)
+            {
+                if (!realSql.HasValue) throw new InvalidOperationException("Response fault requires the real-SQL test fixture.");
+                app.Use(async (context, next) =>
+                {
+                    if (!string.Equals(context.Request.Headers["X-Correlation-ID"].ToString(), abortAfterCorrelation, StringComparison.Ordinal))
+                    {
+                        await next().ConfigureAwait(false);
+                        return;
+                    }
+                    // Test-only wire failure: no response body goes to the socket
+                    // until the real handler (including SQL commit) completes.
+                    var original = context.Response.Body;
+                    using var buffered = new MemoryStream();
+                    context.Response.Body = buffered;
+                    try { await next().ConfigureAwait(false); }
+                    finally { context.Response.Body = original; }
+                    if (context.Response.StatusCode == 200)
+                    {
+                        context.Abort();
+                        return;
+                    }
+                    buffered.Position = 0;
+                    await buffered.CopyToAsync(original, context.RequestAborted).ConfigureAwait(false);
+                });
+            }
             app.UseRouting();
             app.UseMiddleware<CoreApiAdmissionMiddleware>();
             app.Use((context, next) => NativeApiRegistration.AdmitDesktopFeatureAsync(context, next));
@@ -899,15 +926,22 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             return new DesktopLiveFixture(app, new HttpClient { BaseAddress = new Uri(address) }, token, errors, state);
         }
 
+        internal string TokenFor(CurrentUser user, Guid session)
+        {
+            var clock = _app.Services.GetRequiredService<IUtcClock>();
+            return new AccessTokenIssuer(_app.Services.GetRequiredService<WebHostOptions>(), clock)
+                .Issue(new WebAuthSessionToken(session, user, "test-only-not-a-refresh-token", clock.UtcNow.AddHours(1), clock.UtcNow.AddHours(2))).Value;
+        }
+
         public async Task<HttpResponseMessage> SendAsync(string method, string path, string? body,
             bool authenticated = true, bool withOrigin = false,
             string? operationKey = null, string? operationEpoch = null, string? operationFingerprint = null,
             bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null,
-            string? correlationId = null)
+            string? correlationId = null, string? bearerOverride = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (authenticated)
-                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearerOverride ?? _token);
             request.Headers.Add("X-Correlation-ID", correlationId ?? Correlation);
             if (withOrigin || method is "POST" or "PUT")
             {

@@ -2,6 +2,9 @@
 using System.Diagnostics;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using MyDmsVn.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Text.Json;
@@ -554,5 +557,128 @@ VALUES(@session,@id,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD(ho
         }
         using var pool = new SqlConnection(connection);
         SqlConnection.ClearPool(pool);
+    }
+
+    [Fact]
+    public async Task NativeSecurityWritersAndLostHttpAckInvalidateWarmMembersOnSameHost()
+    {
+        await using var f = new Fixture();
+        await f.Writer.OpenAsync(f.Token);
+        var actor = await f.User("-ADMIN");
+        var first = await f.User("-U1");
+        var second = await f.User("-U2");
+        var role = await f.Role();
+        var session = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var s2 = Guid.NewGuid();
+        await SeedSession(f, actor, session);
+        await SeedSession(f, first, s1);
+        await SeedSession(f, second, s2);
+        await f.Execute("INSERT dbo.UserPermissions(UserId,PermissionKey,Granted) VALUES(@id,@users,1),(@id,@roles,1);",
+            ("@id", actor), ("@users", PermissionKeys.SecurityUsersManage), ("@roles", PermissionKeys.SecurityRolesManage));
+        var epoch = (await f.Scalar<Guid>("SELECT DeploymentEpoch FROM dbo.WebDeploymentState WHERE Id=1;")).ToString("D");
+        var counts = new HttpCounts();
+        var drop = Guid.NewGuid().ToString("N");
+        var lostOperation = Guid.NewGuid();
+        var lostProof = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var audit = Guid.NewGuid();
+        await using var api = await LiveFixture.StartAsync(
+            realSql: (f.Runtime, CurrentUser.Authenticated(actor, f.Name + "-ADMIN", f.Name + "-ADMIN", true), session),
+            web45Enabled: true, catalogRowVersion: true, masterWriteKey: RandomNumberGenerator.GetBytes(32),
+            configureRealSql: ObserveHttp(f.Runtime, true, counts), abortAfterCorrelation: drop);
+        var one = api.TokenFor(CurrentUser.Authenticated(first, f.Name + "-U1", f.Name + "-U1", true), s1);
+        var two = api.TokenFor(CurrentUser.Authenticated(second, f.Name + "-U2", f.Name + "-U2", true), s2);
+        const string check = "/api/v1/security/permissions/check?key=Catalog.Products.Read";
+        async Task<bool> Read(string bearer)
+        {
+            using var reply = await api.SendAsync("GET", check, null, bearerOverride: bearer);
+            Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+            using var json = JsonDocument.Parse(await reply.Content.ReadAsStringAsync(f.Token));
+            return json.RootElement.GetProperty("data").GetProperty("isAllowed").GetBoolean();
+        }
+        async Task Both(bool expected1, bool expected2)
+        {
+            Assert.Equal(expected1, await Policy(f.Raw, first, f.Name + "-U1").IsAllowedAsync(Key, f.Token));
+            Assert.Equal(expected2, await Policy(f.Raw, second, f.Name + "-U2").IsAllowedAsync(Key, f.Token));
+            Assert.Equal(expected1, await Read(one));
+            Assert.Equal(expected2, await Read(two));
+            var loads = counts.Raw;
+            Assert.Equal(expected1, await Read(one));
+            Assert.Equal(expected2, await Read(two));
+            Assert.Equal(loads, counts.Raw);
+        }
+        Task<long> UserRevision(int id) => f.Scalar<long>("SELECT AssignmentRevision FROM dbo.Users WHERE UserId=@id;", ("@id", id));
+        Task<long> RoleRevision() => f.Scalar<long>("SELECT AssignmentRevision FROM dbo.Roles WHERE RoleId=@id;", ("@id", role));
+        async Task Mutate(object body)
+        {
+            using var response = await api.SendAsync("POST", "/api/v1/security/mutations", JsonSerializer.Serialize(body),
+                operationKey: Guid.NewGuid().ToString("D"), operationEpoch: epoch,
+                operationFingerprint: Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        await Both(false, false);
+        foreach (var member in new[] { first, second })
+            await Mutate(new { target = 0, operation = 4, targetId = member, relatedId = role, isActive = true,
+                expectedRevision = await UserRevision(member), expectedRelatedRevision = await RoleRevision() });
+        await Both(false, false);
+        var import = JsonSerializer.Serialize(new { schemaVersion = 1, targetType = "Role", targetId = role,
+            entries = new[] { new { permissionKey = Key, decision = "Allow" } } });
+        using (var preview = await api.SendAsync("POST", "/api/v1/security/import/preview",
+            JsonSerializer.Serialize(new { targetType = 1, targetId = role, json = import })))
+        {
+            Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+            using var body = JsonDocument.Parse(await preview.Content.ReadAsStringAsync(f.Token));
+            var data = body.RootElement.GetProperty("data");
+            using var applied = await api.SendAsync("POST", "/api/v1/security/import/apply",
+                JsonSerializer.Serialize(new { targetType = 1, targetId = role, json = import,
+                    expectedTargetRevision = data.GetProperty("targetRevision").GetInt64(),
+                    expectedCatalogDigest = data.GetProperty("catalogDigest").GetString() }),
+                operationKey: Guid.NewGuid().ToString("D"), operationEpoch: epoch,
+                operationFingerprint: Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        }
+        await Both(true, true);
+        var revisionBefore = await RoleRevision();
+        var generationBefore = await f.Generation();
+        var lostBody = JsonSerializer.Serialize(new { target = 1, operation = 5, targetId = role,
+            permissionKey = Key, decision = false, expectedRevision = revisionBefore, correlationId = audit });
+        // Real Kestrel aborts the selected response after the SQL handler returns.
+        // No result object is delivered to the caller; a new read is required.
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => api.SendAsync("POST", "/api/v1/security/mutations", lostBody,
+            operationKey: lostOperation.ToString("D"), operationEpoch: epoch, operationFingerprint: lostProof,
+            masterWriteProtocol: MasterWriteProtocol.Version, correlationId: drop));
+        Assert.True(await f.Generation() > generationBefore);
+        Assert.Equal(revisionBefore + 1, await RoleRevision());
+        Assert.Equal(0, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.RolePermissions WHERE RoleId=@id AND PermissionKey=@key;", ("@id", role), ("@key", Key)));
+        Assert.Equal(1, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", lostOperation)));
+        Assert.Equal(1, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.MasterWriteSecurityResult WHERE OperationId=@id;", ("@id", lostOperation)));
+        Assert.Equal(1, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.SecurityAuditEvents WHERE CorrelationId=@id;", ("@id", audit)));
+        await Both(false, false);
+        using (var resolved = await api.SendAsync("GET", "/api/v2/operations/" + lostOperation.ToString("D") + "/resolution", null,
+            operationEpoch: epoch, operationFingerprint: lostProof, masterWriteProtocol: MasterWriteProtocol.Version))
+        {
+            Assert.Equal(HttpStatusCode.OK, resolved.StatusCode);
+            using var result = JsonDocument.Parse(await resolved.Content.ReadAsStringAsync(f.Token));
+            var data = result.RootElement.GetProperty("data");
+            Assert.Equal("Security.Role.SetPermission", data.GetProperty("operationKind").GetString());
+            Assert.Equal(role, data.GetProperty("resultId").GetInt32());
+            Assert.Equal(revisionBefore + 1, data.GetProperty("security").GetProperty("revision").GetInt64());
+        }
+        await Mutate(new { target = 1, operation = 5, targetId = role, permissionKey = Key, decision = true, expectedRevision = await RoleRevision() });
+        await Both(true, true);
+        await Mutate(new { target = 1, operation = 2, targetId = role, isActive = false, expectedRevision = await RoleRevision() });
+        await Both(false, false);
+        await Mutate(new { target = 1, operation = 2, targetId = role, isActive = true, expectedRevision = await RoleRevision() });
+        await Both(true, true);
+        await Mutate(new { target = 0, operation = 5, targetId = first, permissionKey = Key, decision = false, expectedRevision = await UserRevision(first) });
+        await Both(false, true);
+        await Mutate(new { target = 0, operation = 4, targetId = second, relatedId = role, isActive = false,
+            expectedRevision = await UserRevision(second), expectedRelatedRevision = await RoleRevision() });
+        await Both(false, false);
+        await Mutate(new { target = 0, operation = 2, targetId = first, isActive = false, expectedRevision = await UserRevision(first) });
+        using var denied = await api.SendAsync("GET", check, null, bearerOverride: one);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        output.WriteLine("CACHE01C_LOST_HTTP_ACK_JSON: " + JsonSerializer.Serialize(new { correlation = drop, audit, operation = lostOperation,
+            generationBefore, generationAfter = await f.Generation(), journalRows = 1, securityResultRows = 1, auditRows = 1 }));
     }
 }

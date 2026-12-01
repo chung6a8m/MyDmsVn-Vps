@@ -384,7 +384,7 @@ jobs:
           import json, pathlib, xml.etree.ElementTree as X
           root = X.parse("../../cache01c-acceptance.trx")
           counters = root.find(".//{*}Counters").attrib
-          assert counters["total"] == counters["passed"] == counters["executed"] == "8"
+          assert counters["total"] == counters["passed"] == counters["executed"] == "9"
           assert counters["failed"] == counters["notExecuted"] == "0"
           rows = []
           for line in "".join(root.getroot().itertext()).splitlines():
