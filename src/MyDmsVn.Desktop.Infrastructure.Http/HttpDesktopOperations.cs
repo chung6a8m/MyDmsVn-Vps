@@ -209,6 +209,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (!result.IsSuccess)
             {
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "Unknown");
+                // A bare conflict response is not an independently verified terminal
+                // outcome. Preserve the exact fence, but explain the version conflict.
+                if (record.Protocol == MasterWriteProtocol.Version && headers != null &&
+                    headers.ContainsKey(CatalogRowVersion.Header) &&
+                    result.Error?.Code == CatalogRowVersion.ConflictCode)
+                    return ApiResponse<T>.Failure(new ApiError(ApiStatusCode.Conflict,
+                        "Operation.OutcomeUnknown",
+                        "The server reported a Catalog version conflict. Your editor remains unchanged. Resolve the pending operation before reloading and saving a new intent.",
+                        correlationId: record.OperationId));
                 return Unknown<T>(record);
             }
             Clear(record); // no silent success if the file cannot be removed

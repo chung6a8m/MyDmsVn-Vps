@@ -233,6 +233,10 @@ jobs:
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSchema17CandidateSqlTests' \
             --logger "trx;LogFileName=rv02-schema17.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-schema17.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "2"'
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteCatalogRuntimeSqlTests' \
+            --logger "trx;LogFileName=rv02-runtime.trx" --results-directory "$GITHUB_WORKSPACE"
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-runtime.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "4"'
       - name: Preserve RV02A candidate schema proof
         if: always()
         uses: actions/upload-artifact@v6
@@ -247,6 +251,7 @@ jobs:
             rv02-repeat.txt
             rv02-schema17-fingerprint.txt
             rv02-schema17.trx
+            rv02-runtime.trx
           if-no-files-found: error
       - name: Preserve master write SQL tests
         if: always()

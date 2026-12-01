@@ -3,7 +3,7 @@ using System;
 namespace MyDmsVn.Contracts;
 
 /// <summary>Opaque SQL Server rowversion wire token, shared by net48 and net10.
-/// This foundation is not yet an active Catalog HTTP contract.</summary>
+/// Explicitly negotiated by the exact-schema17 Catalog runtime.</summary>
 public static class CatalogRowVersion
 {
     public const int ByteLength = 8;

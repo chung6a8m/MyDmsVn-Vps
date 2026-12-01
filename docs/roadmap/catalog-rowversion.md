@@ -20,7 +20,8 @@ Scope: Products, Warehouses, Employees and Customers. A work; B NOT REQUESTED.
 
 ## RV-02A — guarded schema17 migration and SQL fingerprint candidate
 
-Implemented in a stacked draft; NOT VERIFIED. Actual RV-01 proof: 12/12 workflow success,
+CI VERIFIED on `309e01617a3508e91dc11a6bb5988a4712ea63c6`: 12/12 workflows,
+4/4 existing master-write SQL and 2/2 schema17 candidate tests. [SQL proof](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46558723350/job/142340336841). Actual RV-01 proof: 12/12 workflow success,
 1274/1274 Host tests and 4/4 dedicated master-write SQL tests on `58a5767`:
 [real SQL run](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46556401689).
 No B trial requested.
@@ -40,11 +41,29 @@ SQL error 1934 (sqlcmd QUOTED_IDENTIFIER OFF during Employees seed).
 The review fix pins this observed candidate hash (not Host admission), makes seed
 DML atomic with the required SQL SET profile, requires the actual injected SQL
 51750 rollback result and exact schema16 recheck, adds non-CI refusal evidence
-and a schema-drift negative test. Final-head CI remains required.
+and a schema-drift negative test. The final-head run confirmed all three migration paths, the injected 51750 rollback,
+non-CI refusal and drift rejection.
 
 ## RV-02B — activate schema17 and end-to-end Catalog concurrency
 
-Required before enabling the feature, preferably in a coordinated vertical slice:
+Runtime source under review, not yet verified. Exact-schema17 admission is explicit
+via MYDMSVN_CATALOG_ROWVERSION=enabled, requiring coordinated Master Write. CLI remains
+CI-only for schema17; published launcher stays on schema16 until coordinated deployment
+is reviewed. The four families return rowVersion on list/detail/create/update and use
+an atomic expected-version predicate for update and active-state changes. The new
+header is bound to the operation fingerprint, not a replacement for the journal.
+Desktop preserves the accepted editor token and sends it only when the Host advertises
+catalog-rowversion-v1. SQL CI exercises all four families, concurrency, malformed/missing
+tokens, changed-intent replay, independent Host resolution and rollback.
+
+**Outstanding blocker:** a bare 409 is not a terminal certificate. Desktop currently
+retains UNKNOWN on a server-reported conflict and does not silently clear/retry; it
+preserves the edit. The existing authorized NOT_EXECUTED resolution path remains
+available. A dedicated exact terminal conflict disposition and UI reload/review flow,
+updated package/migrator and restricted-principal verification are required before
+production enablement. Do not mark full RV-02B complete on this draft.
+
+Required before enabling the feature:
 
 1. Register the verified migration in the guarded FluentMigrator path. Prove
    fresh schema17 and exact schema16-to-17 with real SQL, including both journals,

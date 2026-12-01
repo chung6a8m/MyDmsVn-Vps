@@ -130,6 +130,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http.Wire
                 foreach (var row in rows) ValidateCatalogTokens(row);
                 return;
             }
+            if (item.Properties().Any(p => string.Equals(p.Name, "rowVersion", StringComparison.OrdinalIgnoreCase) && p.Name != "rowVersion"))
+                throw new JsonSerializationException("Noncanonical Catalog rowversion field.");
             var token = item["rowVersion"];
             if (token != null && (token.Type != JTokenType.String || !CatalogRowVersion.TryDecode((string?)token, out _)))
                 throw new JsonSerializationException("Invalid Catalog rowversion.");
