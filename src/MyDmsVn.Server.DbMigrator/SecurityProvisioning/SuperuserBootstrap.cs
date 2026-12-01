@@ -100,12 +100,14 @@ public sealed class SuperuserBootstrapEngine
 
             var passwordHash = _passwordHasher.Hash(password);
             using var userIdCommand = MaintenanceSql.Command(connection, transaction,
+                "DECLARE @created TABLE (UserId int NOT NULL); " +
                 "INSERT dbo.Users " +
                 "(Username, NormalizedUsername, DisplayName, Source, PasswordHash, PasswordSalt, " +
                 "PasswordAlgorithm, IsActive, CreatedAtUtc) " +
-                "OUTPUT INSERTED.UserId VALUES " +
+                // An enabled AFTER INSERT trigger requires OUTPUT INTO.
+                "OUTPUT INSERTED.UserId INTO @created(UserId) VALUES " +
                 "(@username, @normalizedUsername, @displayName, N'Local', @passwordHash, N'', " +
-                "@algorithm, 1, @utcNow);",
+                "@algorithm, 1, @utcNow); SELECT UserId FROM @created;",
                 MaintenanceSql.Text("@username", username), MaintenanceSql.Text("@normalizedUsername", normalizedUsername),
                 MaintenanceSql.Text("@displayName", displayName.Trim()), MaintenanceSql.Text("@passwordHash", passwordHash),
                 MaintenanceSql.Text("@algorithm", _passwordHasher.Algorithm), MaintenanceSql.P("@utcNow", SqlDbType.DateTime2, utcNow));
