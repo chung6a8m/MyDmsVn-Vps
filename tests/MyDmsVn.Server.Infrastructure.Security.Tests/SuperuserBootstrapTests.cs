@@ -161,6 +161,34 @@ public sealed class SuperuserBootstrapTests
         }
     }
 
+    [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
+    public async Task Bootstrap_returns_the_bound_identity_with_an_enabled_users_insert_trigger()
+    {
+        var database = await CreateFreshDatabaseAsync();
+        try
+        {
+            using (var connection = new SqlConnection(database.ConnectionString))
+            {
+                await connection.ExecuteAsync(
+                    "CREATE TRIGGER dbo.TR_Test_UsersAfterInsert ON dbo.Users " +
+                    "AFTER INSERT AS BEGIN SET NOCOUNT ON; IF NOT EXISTS(SELECT 1 FROM inserted) RETURN; END;");
+            }
+
+            var userId = await CreateEngine().BootstrapAsync(
+                database.ConnectionString, "root.admin", "Root Admin",
+                Guid.NewGuid().ToString("N"), UtcNow, CancellationToken.None);
+            using var verification = new SqlConnection(database.ConnectionString);
+            Assert.Equal(userId, await verification.QuerySingleAsync<int>(
+                "SELECT SuperuserUserId FROM dbo.SystemSecuritySettings WHERE Id=1;"));
+            Assert.Equal(userId, await verification.QuerySingleAsync<int>(
+                "SELECT UserId FROM dbo.Users WHERE NormalizedUsername=N'ROOT.ADMIN';"));
+        }
+        finally
+        {
+            await database.DisposeAsync();
+        }
+    }
+
     private static readonly DateTime UtcNow = new(2026, 10, 17, 3, 0, 0, DateTimeKind.Utc);
 
     private static SuperuserBootstrapEngine CreateEngine() =>
