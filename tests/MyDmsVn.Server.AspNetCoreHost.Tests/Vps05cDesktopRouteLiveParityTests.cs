@@ -28,6 +28,7 @@ using MyDmsVn.Server.Application.Sales;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure;
+using MyDmsVn.Server.Infrastructure.Security.Caching;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using Xunit;
@@ -780,7 +781,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             bool web6ReceiptFailure = false, string? operationVariant = null,
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
             string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
-            (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false)
+            (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false,
+            IPermissionGenerationReader? permissionGeneration = null)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -827,7 +829,14 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             else
             {
                 builder.Services.AddSingleton<IWebAuthSessionStore>(state);
-                builder.Services.AddSingleton<IPermissionStore>(state);
+                if (permissionGeneration == null)
+                    builder.Services.AddSingleton<IPermissionStore>(state);
+                else
+                {
+                    builder.Services.AddSingleton(_ => new PermissionSnapshotMemoryCache(new(true)));
+                    builder.Services.AddScoped<IPermissionStore>(provider => new CachedPermissionStore(
+                        state, permissionGeneration, provider.GetRequiredService<PermissionSnapshotMemoryCache>()));
+                }
                 builder.Services.AddSingleton<IUserStore>(state);
                 builder.Services.AddSingleton<IUserAccountValidator>(state);
                 builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
@@ -998,6 +1007,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             }
             return await _client.SendAsync(request);
         }
+
+        public void RevokeTestSession() => _state.RevokeAsync(string.Empty, CancellationToken.None).GetAwaiter().GetResult();
 
         public void SetWeb6Denied() => _state.Web6Denied = true;
         public void SetWeb6Resolution(string state) => _state.Web6ResolutionState = state;
