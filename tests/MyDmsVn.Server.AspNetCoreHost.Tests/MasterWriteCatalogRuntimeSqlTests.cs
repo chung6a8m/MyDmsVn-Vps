@@ -32,7 +32,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         await using var oracle = new SqlConnection(cs.ConnectionString);
         await oracle.OpenAsync(token);
         Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(oracle, token,
-            requireCatalogRowVersion: true)).IsCompatible);
+            requireCatalogConflict: true)).IsCompatible);
         async Task<object?> Sql(string query, params (string Key, object Value)[] args)
         {
             await using var cmd = new SqlCommand(query, oracle);
@@ -53,7 +53,14 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             ("@actor", actor), ("@read", "Catalog." + permissionFamily + ".Read"),
             ("@write", "Catalog." + permissionFamily + ".Write"), ("@session", session));
         var epoch = (Guid)(await Sql("SELECT DeploymentEpoch FROM dbo.WebDeploymentState WHERE Id=1;"))!;
-        var live = (cs.ConnectionString, CurrentUser.Authenticated(actor, user, user, true), session);
+        var runtimeSource = Environment.GetEnvironmentVariable("MYDMSVN_RV02_RUNTIME_SQL");
+        Assert.False(string.IsNullOrEmpty(runtimeSource));
+        var runtime = new SqlConnectionStringBuilder(runtimeSource) { Pooling = false };
+        Assert.Equal(cs.InitialCatalog, runtime.InitialCatalog);
+        Assert.Equal("rv18_runtime", runtime.UserID);
+        await new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true, requireDesktopApi: true)
+            .ValidateAsync(runtime.ConnectionString, token);
+        var live = (runtime.ConnectionString, CurrentUser.Authenticated(actor, user, user, true), session);
         var prefix = "/api/v1/catalog/" + family;
         var kind = "Catalog." + family;
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -136,6 +143,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         var winnerId = left.StatusCode == HttpStatusCode.OK ? leftId : rightId;
         var loserId = left.StatusCode == HttpStatusCode.OK ? rightId : leftId;
         var winningBody = left.StatusCode == HttpStatusCode.OK ? leftBody : rightBody;
+        var losingBody = left.StatusCode == HttpStatusCode.OK ? rightBody : leftBody;
         var winningName = left.StatusCode == HttpStatusCode.OK ? "left" : "right";
         var current = await Get(second);
         var v2 = current.GetProperty("rowVersion").GetString()!;
@@ -143,10 +151,13 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         Assert.Equal(winningName, current.GetProperty("name").GetString());
         Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", winnerId)));
         Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", loserId)));
+        Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id AND ReasonCode='CatalogConcurrencyConflict';", ("@id", loserId)));
+        Assert.Equal("rv18_runtime", await Sql("SELECT OperatorDatabaseUser FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id;", ("@id", loserId)));
         var staleActiveId = Guid.NewGuid();
         using (var stale = await Send(first, "SetActive", id, staleActiveId, false, v1))
             Assert.Equal(CatalogRowVersion.ConflictCode, (await Json(stale, HttpStatusCode.Conflict)).GetProperty("error").GetProperty("code").GetString());
         Assert.Equal(true, await Sql($"SELECT IsActive FROM dbo.{table} WHERE {key}=@id;", ("@id", id)));
+        Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id AND ReasonCode='CatalogConcurrencyConflict';", ("@id", staleActiveId)));
         using (var active = await Send(second, "SetActive", id, Guid.NewGuid(), false, v2))
             Assert.Equal(HttpStatusCode.OK, active.StatusCode);
         var disabled = await Get(first);
@@ -170,8 +181,46 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             Assert.Equal("COMMITTED", result.GetProperty("state").GetString());
             Assert.Equal(id, result.GetProperty("resultId").GetInt32());
         }
+        // Discard the original conflict response and recover the exact durable
+        // negative disposition on a different Host, after later valid writes.
+        async Task AssertTerminal(Guid operation, string action, object body)
+        {
+            var proof = CatalogRowVersion.VersionedFingerprint(kind + "." + action, id, body, v1);
+            var statusRoute = "/api/v2/operations/" + operation.ToString("D") + "/resolution";
+            using var recovered = await restarted.SendAsync("GET", statusRoute, null,
+                operationEpoch: epoch.ToString("D"), operationFingerprint: proof, masterWriteProtocol: MasterWriteProtocol.Version);
+            var data = (await Json(recovered, HttpStatusCode.OK)).GetProperty("data");
+            Assert.Equal("NOT_EXECUTED", data.GetProperty("state").GetString());
+            Assert.Equal(CatalogRowVersion.ConflictCode, data.GetProperty("rejectionCode").GetString());
+            Assert.Equal(operation.ToString("D"), data.GetProperty("operationId").GetString());
+            Assert.Equal(proof, data.GetProperty("requestFingerprint").GetString());
+            Assert.Equal(id, data.GetProperty("requestTargetId").GetInt32());
+            Assert.Equal("rv-conflict-" + operation.ToString("D"), data.GetProperty("terminal").GetProperty("caseId").GetString());
+            Assert.False(data.TryGetProperty("resultId", out _));
+            using var wrong = await restarted.SendAsync("GET", statusRoute, null,
+                operationEpoch: epoch.ToString("D"), operationFingerprint: new string('e', 64), masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal(HttpStatusCode.NotFound, wrong.StatusCode);
+            using var replay = await Send(restarted, action, id, operation, body, v4);
+            Assert.Equal("Idempotency.KeyConflict", (await Json(replay, HttpStatusCode.Conflict)).GetProperty("error").GetProperty("code").GetString());
+        }
+        await AssertTerminal(loserId, "Update", losingBody);
+        await AssertTerminal(staleActiveId, "SetActive", false);
         Assert.Equal(winningName, await Sql($"SELECT Name FROM dbo.{table} WHERE {key}=@id;", ("@id", id)));
         Assert.Equal(v4, CatalogRowVersion.Encode((byte[])(await Sql($"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))!));
+        // A failure to persist the negative certificate must NOT produce a
+        // certified response; the same original intent remains indeterminate.
+        var terminalFaultId = Guid.NewGuid();
+        var terminalConstraint = "CK_RvTerminal_" + suffix;
+        await Sql($"ALTER TABLE dbo.MasterWriteTerminalAudit WITH NOCHECK ADD CONSTRAINT [{terminalConstraint}] CHECK (OperationId<>'{terminalFaultId:D}');");
+        try
+        {
+            using var failed = await Send(first, "Update", id, terminalFaultId, Body("stale-fault"), v1);
+            Assert.NotEqual(HttpStatusCode.Conflict, failed.StatusCode);
+            Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id;", ("@id", terminalFaultId)));
+            Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", terminalFaultId)));
+            Assert.Equal(v4, CatalogRowVersion.Encode((byte[])(await Sql($"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))!));
+        }
+        finally { await Sql($"ALTER TABLE dbo.MasterWriteTerminalAudit DROP CONSTRAINT [{terminalConstraint}];"); }
         // Real failure after the business write but before journal commit.
         var faultId = Guid.NewGuid();
         var constraint = "CK_Rv02_" + suffix;
@@ -183,6 +232,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             Assert.Equal(winningName, await Sql($"SELECT Name FROM dbo.{table} WHERE {key}=@id;", ("@id", id)));
             Assert.Equal(v4, CatalogRowVersion.Encode((byte[])(await Sql($"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))!));
             Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", faultId)));
+            Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id;", ("@id", faultId)));
         }
         finally { await Sql($"ALTER TABLE dbo.MasterWriteJournal DROP CONSTRAINT [{constraint}];"); }
     }
