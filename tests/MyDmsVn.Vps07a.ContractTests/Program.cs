@@ -22,8 +22,9 @@ var names = new[]
     "014_MasterWriteJournal.sql",
     "015_MasterWriteSecurity.sql",
     "016_MasterWriteTerminal.sql",
+    "017_CatalogRowVersion.sql",
 };
-var expectedBatches = new[] { 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 2, 3, 9, 3, 3, 5 };
+var expectedBatches = new[] { 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 2, 3, 9, 3, 3, 5, 4 };
 var migrations = typeof(ImmutableSqlMigration).Assembly.GetTypes()
     .Where(type => type.IsClass && !type.IsAbstract &&
                    typeof(ImmutableSqlMigration).IsAssignableFrom(type))
@@ -59,6 +60,6 @@ for (var index = 0; index < names.Length; index++)
     catch (NotSupportedException) { }
     totalBatches += batches.Count;
 }
-if (totalBatches != 39)
+if (totalBatches != 43)
     throw new InvalidOperationException("VPS07A_TOTAL_BATCH_COUNT_MISMATCH");
 Console.WriteLine($"VPS07A_CONTRACT_PASS: versions={migrations.Length}; batches={totalBatches}; Down blocked={migrations.Length}");

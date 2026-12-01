@@ -170,3 +170,9 @@ public sealed class MasterWrite016 : ImmutableSqlMigration
 {
     protected override string ScriptName => "016_MasterWriteTerminal.sql";
 }
+
+[Migration(17, "017_CatalogRowVersion.sql")]
+public sealed class CatalogRowVersion017 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "017_CatalogRowVersion.sql";
+}

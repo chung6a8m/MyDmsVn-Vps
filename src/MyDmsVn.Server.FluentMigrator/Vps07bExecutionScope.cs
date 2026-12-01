@@ -15,6 +15,7 @@ public static class Vps07bExecutionScope
         "010_DirectSalesAndValuation.sql", "011_WebAuthSessions.sql",
         "012_WebOperationJournal.sql", "013_WebOperationTerminalResolution.sql",
         "014_MasterWriteJournal.sql", "015_MasterWriteSecurity.sql", "016_MasterWriteTerminal.sql",
+        "017_CatalogRowVersion.sql",
     };
     public static bool IsActive => State.Value != null;
     public static bool IsFresh => State.Value?.Fresh == true;
@@ -37,7 +38,7 @@ public static class Vps07bExecutionScope
     public static IDisposable Enter(bool fresh, int faultVersion = 0, int faultBatch = 0, bool hang = false)
     {
         if (State.Value != null) throw new InvalidOperationException("VPS07B nested run refused.");
-        if (faultVersion is < 0 or > 13 || faultBatch is < 0 or > 9 ||
+        if ((faultVersion < 0 || (faultVersion > 13 && faultVersion != 17)) || faultBatch is < 0 or > 9 ||
             (faultVersion == 0) != (faultBatch == 0))
             throw new InvalidOperationException("VPS07B invalid isolated CI fault request.");
         State.Value = new RunState(fresh, faultVersion, faultBatch, hang);

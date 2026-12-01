@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -44,9 +44,14 @@ internal sealed class Vps07bGuardedSession : IDisposable
     }
 
     public string RunnerConnectionString { get; }
+    public string? CatalogRowVersionCandidateFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
+        // Schema17 is deliberately confined to the disposable CI database until
+        // the verified full fingerprint and versioned Catalog runtime ship together.
+        if (_target == 17 && !IsEphemeralCiSql())
+            throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
         _lock.Open();
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
@@ -110,7 +115,7 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 16)
+            if (version < 9 || version > 17)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
             VerifyNative(version);
         }
@@ -258,6 +263,14 @@ ON dbo.FluentMigratorVersionInfo(Version);");
 
     private void VerifyNative(int version)
     {
+        if (version == 17)
+        {
+            if (_target != 17 || !IsEphemeralCiSql())
+                throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
+            CatalogRowVersionCandidateFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadCatalogRowVersionCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            return;
+        }
         SchemaCompatibilityResult proof = version switch
         {
             9 => SqlSchemaCompatibilityChecker.CheckExactSchema9Async(_lock, CancellationToken.None)

@@ -16,7 +16,36 @@ public static class SqlSchemaDefinitionFingerprint
     public const string Schema14 = "DA520B463F837483A61842510EC159B995BBCBE5245DA158B7801B57823EA817";
     public const string Schema13 = "D0A86EA0CACAB3D68F1188A1166227DFA5DE452572D1719CD55A3FA3C16F02C9";
     public static Task<string> ReadAsync(SqlConnection connection, CancellationToken cancellationToken) => ReadAsync(connection, 30, cancellationToken);
-    public static async Task<string> ReadAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken)
+    public static Task<string> ReadAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken)
+        => ReadCoreAsync(connection, commandTimeout, cancellationToken, false);
+
+    // A-increment discovery only: do not use this as Host schema admission.
+    // Validate the exact four added columns and all the remaining schema16
+    // signatures before emitting the FULL fingerprint for independent review.
+    public static async Task<string> ReadCatalogRowVersionCandidateAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 30;
+        command.CommandText = @"
+SELECT COUNT(*)
+FROM (VALUES(N'Products'),(N'Warehouses'),(N'Employees'),(N'Customers')) AS expected(TableName)
+JOIN sys.tables t ON t.object_id=OBJECT_ID(N'dbo.'+expected.TableName,N'U')
+JOIN sys.columns c ON c.object_id=t.object_id
+WHERE c.name COLLATE Latin1_General_100_BIN2=N'RowVersion'
+AND c.system_type_id=189 AND c.user_type_id=189
+AND c.max_length=8 AND c.precision=0 AND c.scale=0 AND c.is_nullable=0
+AND c.is_identity=0 AND c.is_computed=0 AND c.is_rowguidcol=0
+AND c.is_filestream=0 AND c.is_replicated=0 AND c.is_sparse=0 AND c.is_column_set=0
+AND c.generated_always_type=0 AND c.encryption_type IS NULL AND c.collation_name IS NULL
+AND c.default_object_id=0 AND c.rule_object_id=0
+AND c.column_id=(SELECT MAX(other.column_id) FROM sys.columns other WHERE other.object_id=t.object_id);";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 4 ||
+            !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, true).ConfigureAwait(false), Schema16, StringComparison.Ordinal))
+            throw new InvalidOperationException("Schema.CatalogRowVersionCandidateDefinitionMismatch");
+        return await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken, bool projectCandidateColumns)
     {
         if (commandTimeout <= 0 || commandTimeout > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeout));
         cancellationToken.ThrowIfCancellationRequested();
@@ -29,6 +58,7 @@ DECLARE @s nvarchar(max);
 WITH signatures AS (
 SELECT CONCAT(N'O|',SCHEMA_NAME(schema_id),N'|',name,N'|',type) AS signature FROM sys.objects WHERE is_ms_shipped=0
 UNION ALL SELECT CONCAT(N'C|',OBJECT_SCHEMA_NAME(object_id),N'|',OBJECT_NAME(object_id),N'|',column_id,N'|',name,N'|',TYPE_NAME(user_type_id),N'|',max_length,N'|',precision,N'|',scale,N'|',is_nullable,N'|',is_identity,N'|',is_computed,N'|',is_ansi_padded,N'|',is_rowguidcol,N'|',is_filestream,N'|',is_replicated,N'|',is_sparse,N'|',is_column_set,N'|',generated_always_type,N'|',ISNULL(encryption_type,0),N'|',collation_name) FROM sys.columns WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
+AND (@projectCandidateColumns=0 OR NOT (OBJECT_SCHEMA_NAME(object_id)=N'dbo' AND OBJECT_NAME(object_id) IN (N'Products',N'Warehouses',N'Employees',N'Customers') AND name COLLATE Latin1_General_100_BIN2=N'RowVersion'))
 UNION ALL SELECT CONCAT(N'D|',OBJECT_SCHEMA_NAME(parent_object_id),N'|',OBJECT_NAME(parent_object_id),N'|',name,N'|',parent_column_id,N'|',definition) FROM sys.default_constraints WHERE is_ms_shipped=0
 UNION ALL SELECT CONCAT(N'K|',OBJECT_SCHEMA_NAME(parent_object_id),N'|',OBJECT_NAME(parent_object_id),N'|',name,N'|',is_disabled,N'|',is_not_trusted,N'|',is_not_for_replication,N'|',definition) FROM sys.check_constraints WHERE is_ms_shipped=0
 UNION ALL SELECT CONCAT(N'F|',OBJECT_SCHEMA_NAME(parent_object_id),N'|',OBJECT_NAME(parent_object_id),N'|',name,N'|',OBJECT_SCHEMA_NAME(referenced_object_id),N'|',OBJECT_NAME(referenced_object_id),N'|',is_disabled,N'|',is_not_trusted,N'|',is_not_for_replication,N'|',delete_referential_action,N'|',update_referential_action) FROM sys.foreign_keys WHERE is_ms_shipped=0
@@ -54,6 +84,7 @@ signature COLLATE Latin1_General_100_BIN2 LIKE N'IC|dbo|FluentMigratorVersionInf
 signature COLLATE Latin1_General_100_BIN2 LIKE N'ID|FluentMigratorVersionInfo|%'
 );
 SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',@s),2);";
+        command.Parameters.Add("@projectCandidateColumns", System.Data.SqlDbType.Bit).Value = projectCandidateColumns;
         return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     }
 }
