@@ -783,7 +783,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
             string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
             (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false,
-            IPermissionGenerationReader? permissionGeneration = null)
+            IPermissionGenerationReader? permissionGeneration = null,
+            Action<IServiceCollection>? configureRealSql = null)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -826,6 +827,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             if (realSql is { } sql)
             {
                 builder.Services.AddSqlPersistence(sql.Connection, catalogRowVersion);
+                configureRealSql?.Invoke(builder.Services);
             }
             else
             {

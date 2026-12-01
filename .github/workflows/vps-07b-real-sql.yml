@@ -384,7 +384,7 @@ jobs:
           import json, pathlib, xml.etree.ElementTree as X
           root = X.parse("../../cache01c-acceptance.trx")
           counters = root.find(".//{*}Counters").attrib
-          assert counters["total"] == counters["passed"] == counters["executed"] == "6"
+          assert counters["total"] == counters["passed"] == counters["executed"] == "8"
           assert counters["failed"] == counters["notExecuted"] == "0"
           rows = []
           for line in "".join(root.getroot().itertext()).splitlines():
@@ -399,7 +399,22 @@ jobs:
               expected = {"off":(0,200),"cold":(400,200),"warm":(200,0)}[row["mode"]]
               assert (row["probes"],row["rawSnapshots"]) == expected
           pathlib.Path("../../cache01c-store-benchmark.json").write_text(json.dumps(rows, indent=2))
-          print("CACHE01C_STORE_MEASUREMENTS_RECORDED: 9 rows, 200 samples each; not HTTP or production measurements.")
+          print("CACHE01C_STORE_MEASUREMENTS_RECORDED: 9 rows, 200 samples each.")
+          http_rows = []
+          for line in "".join(root.getroot().itertext()).splitlines():
+              if "CACHE01C_HTTP_JSON: " in line:
+                  row, _ = json.JSONDecoder().raw_decode(line.split("CACHE01C_HTTP_JSON: ",1)[1])
+                  http_rows.append(row)
+          assert len(http_rows) == 9
+          assert {(r["round"],r["mode"]) for r in http_rows} == {(n,m) for n in range(1,4) for m in ("off","cold-first","warm")}
+          for row in http_rows:
+              n = 1 if row["mode"] == "cold-first" else 200
+              assert len(row["samples"]) == row["checks"] == row["sessionValidations"] == n
+              assert all(v >= 0 for v in row["samples"])
+              expected = {"off":(0,200),"cold-first":(2,1),"warm":(200,0)}[row["mode"]]
+              assert (row["probes"],row["rawSnapshots"]) == expected
+          pathlib.Path("../../cache01c-http-benchmark.json").write_text(json.dumps(http_rows, indent=2))
+          print("CACHE01C_HTTP_MEASUREMENTS_RECORDED: loopback Kestrel; off/warm 200 samples each and one first cold request per round.")
           PY
 
       - name: Preserve CACHE01A candidate SQL evidence
@@ -413,6 +428,7 @@ jobs:
             cache01b-smoke.trx
             cache01c-acceptance.trx
             cache01c-store-benchmark.json
+            cache01c-http-benchmark.json
             cache01-baseline-*.trx
             cache01-baseline.json
           if-no-files-found: warn

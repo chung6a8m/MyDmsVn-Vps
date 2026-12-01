@@ -11,6 +11,8 @@ using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.DbMigrator.SecurityProvisioning;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure.Identity;
+using MyDmsVn.Server.Infrastructure.Persistence;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.Infrastructure.Operations;
 using Xunit;
 
@@ -65,6 +67,10 @@ public sealed class PermissionCacheProvisioningSqlTests
         using var errors = new StringWriter();
         var secret = new FixtureSecretReader();
         int id;
+        var raw = new SqlIdentityStore(new SqlConnectionFactory(runtime));
+        using var memory = new PermissionSnapshotMemoryCache(new(true));
+        var cached = new CachedPermissionStore(raw, new SqlPermissionGenerationReader(runtime), memory);
+        const string permission = PermissionKeys.CatalogProductsRead;
         try
         {
             Environment.SetEnvironmentVariable(SuperuserConfigurationLoader.EnvironmentVariable, original);
@@ -75,6 +81,9 @@ public sealed class PermissionCacheProvisioningSqlTests
             id = await Scalar<int>("SELECT UserId FROM dbo.Users WHERE NormalizedUsername=N'CACHE01-OWNER';");
             Assert.Equal(id, await Scalar<int>("SELECT SuperuserUserId FROM dbo.SystemSecuritySettings WHERE Id=1;"));
             Assert.Equal(2L, await Scalar<long>("SELECT Generation FROM dbo.SecurityAuthorizationGeneration WHERE Id=1;"));
+            var initial = await cached.GetSnapshotAsync(id, permission, token);
+            Assert.True(new SuperuserIdentityPolicy(original).Matches(id, initial.DatabaseUsername, initial.BoundSuperuserUserId, initial.BoundNormalizedUsername));
+            Assert.Same(initial, await cached.GetSnapshotAsync(id, permission, token));
 
             using var renameConfirmation = new StringReader(database + Environment.NewLine + id + Environment.NewLine);
             Assert.Equal(0, SuperuserMaintenanceCommand.RunRename(
@@ -83,12 +92,20 @@ public sealed class PermissionCacheProvisioningSqlTests
             Assert.Equal(id, await Scalar<int>("SELECT UserId FROM dbo.Users WHERE NormalizedUsername=N'CACHE01-OWNER-RENAMED';"));
             Assert.Equal("CACHE01-OWNER-RENAMED", await Scalar<string>("SELECT BoundNormalizedUsername FROM dbo.SystemSecuritySettings WHERE Id=1;"));
             Assert.Equal(4L, await Scalar<long>("SELECT Generation FROM dbo.SecurityAuthorizationGeneration WHERE Id=1;"));
+            var afterRename = await cached.GetSnapshotAsync(id, permission, token);
+            Assert.NotSame(initial, afterRename);
+            Assert.False(new SuperuserIdentityPolicy(original).Matches(id, afterRename.DatabaseUsername, afterRename.BoundSuperuserUserId, afterRename.BoundNormalizedUsername));
+            Assert.True(new SuperuserIdentityPolicy(renamed).Matches(id, afterRename.DatabaseUsername, afterRename.BoundSuperuserUserId, afterRename.BoundNormalizedUsername));
+            Assert.Same(afterRename, await cached.GetSnapshotAsync(id, permission, token));
             Environment.SetEnvironmentVariable(SuperuserConfigurationLoader.EnvironmentVariable, renamed);
             using var recoveryConfirmation = new StringReader(database + Environment.NewLine + id + Environment.NewLine);
             Assert.Equal(0, SuperuserMaintenanceCommand.RunRecovery(
                 new[] { "--target", database, "--expected-user-id", id.ToString() },
                 loader, secret, recoveryConfirmation, output, errors, DateTime.UtcNow));
             Assert.Equal(5L, await Scalar<long>("SELECT Generation FROM dbo.SecurityAuthorizationGeneration WHERE Id=1;"));
+            var recovered = await cached.GetSnapshotAsync(id, permission, token);
+            Assert.NotSame(afterRename, recovered);
+            Assert.True(new SuperuserIdentityPolicy(renamed).Matches(id, recovered.DatabaseUsername, recovered.BoundSuperuserUserId, recovered.BoundNormalizedUsername));
             Assert.Equal(string.Empty, errors.ToString());
         }
         finally
@@ -98,7 +115,7 @@ public sealed class PermissionCacheProvisioningSqlTests
         }
 
         const string origin = "https://cache01.example.test";
-        WebApplicationBuilder Build(bool enabled)
+        WebApplicationBuilder Build(bool enabled, bool cache = false)
         {
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -113,6 +130,7 @@ public sealed class PermissionCacheProvisioningSqlTests
                 ["MYDMSVN_MASTER_WRITE_HMAC_KEY"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)),
                 ["MYDMSVN_CATALOG_ROWVERSION"] = "enabled",
                 ["MYDMSVN_PERMISSION_GENERATION_SCHEMA"] = enabled ? "enabled" : "disabled",
+                ["MYDMSVN_PERMISSION_CACHE"] = cache ? "enabled" : "disabled",
                 ["MYDMSVN_WEB_SQL_CONNECTION_STRING"] = runtime,
                 ["MYDMSVN_WEB_SUPERUSER_USERNAME"] = renamed
             }).Build();
@@ -130,6 +148,13 @@ public sealed class PermissionCacheProvisioningSqlTests
             Assert.IsType<SqlIdentityStore>(scope.ServiceProvider.GetRequiredService<IPermissionStore>());
         }
         await Assert.ThrowsAsync<InvalidOperationException>(() => Program.BuildAndValidateAsync(Build(false), token));
+        await using (var app = await Program.BuildAndValidateAsync(Build(true, cache: true), token))
+        {
+            Assert.False(app.Lifetime.ApplicationStarted.IsCancellationRequested);
+            using var scope = app.Services.CreateScope();
+            Assert.IsType<CachedPermissionStore>(scope.ServiceProvider.GetRequiredService<IPermissionStore>());
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Program.BuildAndValidateAsync(Build(false, cache: true), token));
     }
 
     private sealed class FixtureSecretReader : IProvisioningSecretReader

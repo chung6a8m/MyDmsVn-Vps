@@ -1,6 +1,9 @@
 ﻿using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +14,7 @@ using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.Infrastructure.Identity;
 using MyDmsVn.Server.Infrastructure.Persistence;
 using Xunit;
+using LiveFixture = MyDmsVn.Server.AspNetCoreHost.Tests.Vps05cDesktopRouteLiveParityTests.DesktopLiveFixture;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 
@@ -365,5 +369,190 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
         }
         using var poolKey = new SqlConnection(connection);
         SqlConnection.ClearPool(poolKey);
+    }
+
+    // Keep test instrumentation below actual native HTTP admission. The
+    // wrappers delegate to the real SQL stores and count calls, not mock
+    // authorization outcomes. No change to production DI or routes.
+    private sealed class HttpCounts
+    {
+        internal int Raw;
+        internal int Probes;
+        internal int Sessions;
+        internal void Reset() => Raw = Probes = Sessions = 0;
+    }
+
+    private sealed class ObservedRaw(IPermissionStore inner, HttpCounts counts) : IPermissionStore
+    {
+        public Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+        {
+            Interlocked.Increment(ref counts.Raw);
+            return inner.GetSnapshotAsync(id, key, token);
+        }
+    }
+
+    private sealed class ObservedReader(IPermissionGenerationReader inner, HttpCounts counts) : IPermissionGenerationReader
+    {
+        public Task<long> ReadCurrentAsync(CancellationToken token)
+        {
+            Interlocked.Increment(ref counts.Probes);
+            return inner.ReadCurrentAsync(token);
+        }
+    }
+
+    private sealed class ObservedSessions(IWebAuthSessionStore inner, HttpCounts counts) : IWebAuthSessionStore
+    {
+        public Task<WebAuthSessionToken?> IssueAsync(int id, CancellationToken token) => inner.IssueAsync(id, token);
+        public Task<WebAuthSessionToken?> RotateAsync(string refresh, CancellationToken token) => inner.RotateAsync(refresh, token);
+        public Task RevokeAsync(string refresh, CancellationToken token) => inner.RevokeAsync(refresh, token);
+        public Task<CurrentUser?> GetActiveUserAsync(Guid session, int id, CancellationToken token)
+        {
+            Interlocked.Increment(ref counts.Sessions);
+            return inner.GetActiveUserAsync(session, id, token);
+        }
+    }
+
+    private static Action<IServiceCollection> ObserveHttp(string connection, bool enabled, HttpCounts counts) => services =>
+    {
+        services.AddNativePermissionCache(new(enabled), connection);
+        if (enabled)
+            services.Replace(ServiceDescriptor.Singleton<IPermissionGenerationReader>(
+                new ObservedReader(new SqlPermissionGenerationReader(connection), counts)));
+        services.Replace(ServiceDescriptor.Scoped<IPermissionStore>(provider =>
+        {
+            var raw = new ObservedRaw(provider.GetRequiredService<SqlIdentityStore>(), counts);
+            return enabled
+                ? new CachedPermissionStore(raw, provider.GetRequiredService<IPermissionGenerationReader>(),
+                    provider.GetRequiredService<PermissionSnapshotMemoryCache>())
+                : raw;
+        }));
+        services.Replace(ServiceDescriptor.Scoped<IWebAuthSessionStore>(provider =>
+            new ObservedSessions(ActivatorUtilities.CreateInstance<SqlWebAuthSessionStore>(provider), counts)));
+    };
+
+    private static Task<int> SeedSession(Fixture f, int id, Guid session) => f.Execute(@"
+INSERT dbo.WebAuthSessions(SessionId,UserId,CreatedAtUtc,AbsoluteExpiresAtUtc,IdleExpiresAtUtc)
+VALUES(@session,@id,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD(hour,1,SYSUTCDATETIME()));",
+        ("@id", id), ("@session", session));
+
+    [Fact]
+    public async Task NativeHttpConsumersObserveCommittedChangesAndSessionRevocation()
+    {
+        await using var f = new Fixture();
+        await f.Writer.OpenAsync(f.Token);
+        var id = await f.User("-HTTP");
+        var session = Guid.NewGuid();
+        await SeedSession(f, id, session);
+        const string permission = PermissionKeys.InventoryBalancesRead;
+        await f.Execute("INSERT dbo.UserPermissions(UserId,PermissionKey,Granted) VALUES(@id,@key,1);", ("@id", id), ("@key", permission));
+        var counts = new HttpCounts();
+        var user = CurrentUser.Authenticated(id, f.Name + "-HTTP", f.Name + "-HTTP", true);
+        await using var api = await LiveFixture.StartAsync(realSql: (f.Runtime, user, session),
+            web45Enabled: true, catalogRowVersion: true, configureRealSql: ObserveHttp(f.Runtime, true, counts));
+        const string check = "/api/v1/security/permissions/check?key=Inventory.Balances.Read";
+        const string command = "/api/v1/inventory/balances?pageNumber=1&pageSize=25";
+        const string capabilities = "/api/v1/auth/capabilities?feature=inventory-balances";
+
+        async Task Consumers(bool allowed)
+        {
+            var paths = new[] { check, command, capabilities };
+            var correlation = Guid.NewGuid().ToString("N");
+            foreach (var path in paths)
+            {
+                using var response = await api.SendAsync("GET", path, null, correlationId: correlation);
+                Assert.Equal(new[] { correlation }, response.Headers.GetValues("X-Correlation-ID"));
+                Assert.Equal(path == command && !allowed ? HttpStatusCode.Forbidden : HttpStatusCode.OK, response.StatusCode);
+                if (path == command) continue;
+                using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(f.Token));
+                Assert.Equal(allowed, body.RootElement.GetProperty("data").GetProperty(path == check ? "isAllowed" : "read").GetBoolean());
+            }
+        }
+
+        await Consumers(true);
+        await Consumers(true);
+        Assert.Equal(1, counts.Raw);
+        Assert.Equal(7, counts.Probes);
+        Assert.Equal(6, counts.Sessions);
+        await f.Execute("UPDATE dbo.UserPermissions SET Granted=0 WHERE UserId=@id AND PermissionKey=@key;", ("@id", id), ("@key", permission));
+        await Consumers(false);
+        await Consumers(false);
+        Assert.Equal(2, counts.Raw);
+        await f.Execute("UPDATE dbo.UserPermissions SET Granted=1 WHERE UserId=@id AND PermissionKey=@key;", ("@id", id), ("@key", permission));
+        await Consumers(true);
+        Assert.Equal(3, counts.Raw);
+        var before = counts.Probes;
+        await f.Execute("UPDATE dbo.WebAuthSessions SET RevokedAtUtc=SYSUTCDATETIME() WHERE SessionId=@session;", ("@session", session));
+        using var revoked = await api.SendAsync("GET", check, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        Assert.Equal(before, counts.Probes);
+    }
+
+    [Fact]
+    public async Task MeasureThreeRoundsOfNativeHttpOffAndWarmPlusFirstCold()
+    {
+        const int count = 200;
+        await using var f = new Fixture();
+        await f.Writer.OpenAsync(f.Token);
+        var id = await f.User("-HTTP-MEASURE");
+        await f.Grant(id, true);
+        var session = Guid.NewGuid();
+        await SeedSession(f, id, session);
+        var user = CurrentUser.Authenticated(id, f.Name + "-HTTP-MEASURE", f.Name + "-HTTP-MEASURE", true);
+        var connection = Connection("MYDMSVN_CACHE01_RUNTIME_SQL", pooling: true);
+        var generation = await f.Generation();
+        const string path = "/api/v1/security/permissions/check?key=Catalog.Products.Read";
+        for (var round = 1; round <= 3; round++)
+        {
+            var enabledModes = round % 2 == 1 ? new[] { false, true } : new[] { true, false };
+            foreach (var enabled in enabledModes)
+            {
+                var counts = new HttpCounts();
+                await using var api = await LiveFixture.StartAsync(realSql: (connection, user, session), web45Enabled: true,
+                    catalogRowVersion: true, configureRealSql: ObserveHttp(connection, enabled, counts));
+                async Task<double> Call()
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    using var reply = await api.SendAsync("GET", path, null);
+                    var content = await reply.Content.ReadAsStringAsync(f.Token);
+                    var duration = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+                    using var body = JsonDocument.Parse(content);
+                    Assert.True(body.RootElement.GetProperty("data").GetProperty("isAllowed").GetBoolean());
+                    return duration;
+                }
+
+                void Emit(string mode, double[] samples)
+                {
+                    var sorted = samples.OrderBy(x => x).ToArray();
+                    double P(double p) => sorted[(int)Math.Ceiling(p * sorted.Length) - 1];
+                    output.WriteLine("CACHE01C_HTTP_JSON: " + JsonSerializer.Serialize(new
+                    {
+                        round, mode, checks = samples.Length, samples, p50 = P(.50), p95 = P(.95), p99 = P(.99),
+                        probes = counts.Probes, rawSnapshots = counts.Raw, sessionValidations = counts.Sessions,
+                        transport = "real Kestrel loopback HTTP with HTTPS admission rewrite; actual restricted SQL2022"
+                    }));
+                }
+
+                if (enabled)
+                {
+                    var cold = await Call();
+                    Assert.Equal(2, counts.Probes);
+                    Assert.Equal(1, counts.Raw);
+                    Assert.Equal(1, counts.Sessions);
+                    Emit("cold-first", new[] { cold });
+                }
+                for (var i = 0; i < 10; i++) await Call();
+                counts.Reset();
+                var samples = new double[count];
+                for (var i = 0; i < count; i++) samples[i] = await Call();
+                Assert.Equal(enabled ? count : 0, counts.Probes);
+                Assert.Equal(enabled ? 0 : count, counts.Raw);
+                Assert.Equal(count, counts.Sessions);
+                Assert.Equal(generation, await f.Generation());
+                Emit(enabled ? "warm" : "off", samples);
+            }
+        }
+        using var pool = new SqlConnection(connection);
+        SqlConnection.ClearPool(pool);
     }
 }
