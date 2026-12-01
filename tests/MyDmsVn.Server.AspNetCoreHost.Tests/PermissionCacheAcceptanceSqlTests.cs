@@ -823,7 +823,7 @@ WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime'
         await f.Writer.OpenAsync(f.Token);
         var id = await f.User("-XE");
         await f.Grant(id, true);
-        var database = await f.Scalar<int>("SELECT DB_ID();");
+        var database = await f.Scalar<int>("SELECT CONVERT(int,DB_ID());");
         var marker = await f.Scalar<int>("SELECT OBJECT_ID(N'dbo.SecurityAuthorizationGeneration');");
         Assert.True(database > 4 && marker > 0);
         var generation = await f.Generation();
@@ -858,6 +858,9 @@ WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime'
                 // session captures only this fixture's explicit app names.
                 await f.Execute($@"CREATE EVENT SESSION [{prefix}] ON SERVER
 ADD EVENT sqlserver.sql_statement_completed(
+    ACTION(sqlserver.client_app_name)
+    WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
+ADD EVENT sqlserver.sp_statement_completed(
     ACTION(sqlserver.client_app_name)
     WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
 ADD EVENT sqlserver.lock_acquired(
@@ -935,13 +938,24 @@ WHERE s.program_name=@app AND r.blocking_session_id=@writer AND r.wait_type LIKE
                     long Number(XElement e, string name) => long.Parse(Data(e, name), CultureInfo.InvariantCulture);
                     string Event(XElement e) => (string)e.Attribute("name")!;
                     DateTimeOffset Time(XElement e) => DateTimeOffset.Parse((string)e.Attribute("timestamp")!, CultureInfo.InvariantCulture);
-                    var statements = events.Where(e => Event(e) == "sql_statement_completed").ToArray();
+                    var statements = events.Where(e => Event(e) is "sql_statement_completed" or "sp_statement_completed").ToArray();
                     object[] Capture(string app, string expectedSql, int expected)
                     {
                         var matched = statements.Where(e => Field(e, "action", "client_app_name") == app &&
                             Data(e, "statement").Contains(expectedSql, StringComparison.OrdinalIgnoreCase)).ToArray();
-                        Assert.Equal(expected, matched.Length);
-                        return matched.Select(e => (object)new { cpuUs = Number(e, "cpu_time"), logicalReads = Number(e, "logical_reads"),
+                        // A parameterized SqlCommand may execute through
+                        // sp_executesql. Capture both statement event families,
+                        // never count overlapping events twice or silently
+                        // accept a partial/missing statement set.
+                        var adHoc = matched.Where(e => Event(e) == "sql_statement_completed").ToArray();
+                        var procedure = matched.Where(e => Event(e) == "sp_statement_completed").ToArray();
+                        Assert.True((adHoc.Length == 0 || adHoc.Length == expected) &&
+                            (procedure.Length == 0 || procedure.Length == expected) &&
+                            (adHoc.Length == expected || procedure.Length == expected),
+                            $"Expected {expected} {app} statements; SQL={adHoc.Length}, SP={procedure.Length}.");
+                        var selected = adHoc.Length == expected ? adHoc : procedure;
+                        Assert.Equal(expected, selected.Length);
+                        return selected.Select(e => (object)new { eventName = Event(e), cpuUs = Number(e, "cpu_time"), logicalReads = Number(e, "logical_reads"),
                             durationUs = Number(e, "duration") }).ToArray();
                     }
                     var raw = Capture(rawApp, "FROM dbo.Users AS u", mode == "warm" ? 0 : count);
@@ -955,7 +969,7 @@ WHERE s.program_name=@app AND r.blocking_session_id=@writer AND r.wait_type LIKE
                         // lock mode, resource type and resource coordinates.
                         var lockMode = Field(e, "data", "mode", "text");
                         if (lockMode != "X" && lockMode != "Exclusive") continue;
-                        var key = string.Join("|", Field(e, "action", "transaction_id"), Data(e, "resource_type"),
+                        var key = string.Join("|", Data(e, "transaction_id"), Data(e, "database_id"), Data(e, "resource_type"),
                             Data(e, "resource_0"), Data(e, "resource_1"), Data(e, "resource_2"), Data(e, "mode"));
                         if (Event(e) == "lock_acquired")
                         {
