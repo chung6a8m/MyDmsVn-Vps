@@ -60,6 +60,10 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         Assert.Equal("rv18_runtime", runtime.UserID);
         await new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true, requireDesktopApi: true)
             .ValidateAsync(runtime.ConnectionString, token);
+        // Verify native schema admission through the actual runtime login,
+        // not just the elevated SQL oracle.
+        Assert.True((await new SqlWeb5SchemaCompatibilityChecker(runtime.ConnectionString,
+            requireCatalogConflict: true).CheckAsync(token)).IsCompatible);
         var live = (runtime.ConnectionString, CurrentUser.Authenticated(actor, user, user, true), session);
         var prefix = "/api/v1/catalog/" + family;
         var kind = "Catalog." + family;
