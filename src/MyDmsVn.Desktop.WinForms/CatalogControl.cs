@@ -528,6 +528,11 @@ namespace MyDmsVn.Desktop.WinForms
             var rowIndex = row - 1;
             if (rowIndex >= 0 && rowIndex < _rowIds.Count)
             {
+                var snapshot = _binding.CaptureEditSnapshot();
+                if (snapshot.RowVersion != null && snapshot.IsDirty && MessageBox.Show(this,
+                    "Reloading this record replaces the current unsaved fields. Review or copy your edits first. Reload from the server now?",
+                    "Reload Catalog record", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return true;
                 SetOperation(_binding.SelectAsync(_rowIds[rowIndex], CancellationToken.None));
                 return true;
             }

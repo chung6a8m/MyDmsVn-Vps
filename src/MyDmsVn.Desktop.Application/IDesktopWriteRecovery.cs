@@ -59,13 +59,14 @@ namespace MyDmsVn.Desktop.Application
         public DesktopWriteCertificate? Certificate { get; }
     }
 
-    public sealed class DesktopWriteCertificate(DesktopPendingWriteInfo pending, string decisionId, string caseId, string decidedAtUtc, long sessionGeneration)
+    public sealed class DesktopWriteCertificate(DesktopPendingWriteInfo pending, string decisionId, string caseId, string decidedAtUtc, long sessionGeneration, string? rejectionCode = null)
     {
         public DesktopPendingWriteInfo Pending { get; } = pending;
         public string DecisionId { get; } = decisionId;
         public string CaseId { get; } = caseId;
         public string DecidedAtUtc { get; } = decidedAtUtc;
         public long SessionGeneration { get; } = sessionGeneration;
+        public string? RejectionCode { get; } = rejectionCode;
     }
 
     public interface IExactDesktopWriteRecovery : IDesktopWriteRecovery
