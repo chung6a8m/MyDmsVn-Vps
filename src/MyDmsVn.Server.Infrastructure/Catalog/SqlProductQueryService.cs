@@ -12,15 +12,20 @@ using MyDmsVn.Server.Infrastructure.Persistence;
 
 namespace MyDmsVn.Server.Infrastructure.Catalog;
 
-internal sealed class SqlProductQueryService(ILinqToDbSessionFactory sessions) : IProductQueryService
+internal sealed class SqlProductQueryService(ILinqToDbSessionFactory sessions, CatalogConcurrencyMode? mode = null) : IProductQueryService
 {
     public Task<PagedResult<ProductDto>> ListAsync(CatalogListRequest request, CancellationToken token) =>
         SqlCatalogPageReader.ReadAsync(sessions, "dbo.Products", "ProductId", "ProductId AS Id, Code, Name, Unit, IsActive",
-            request, row => new ProductDto(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetBoolean(4)), token);
+            request, row => new ProductDto(row.GetInt32(0), row.GetString(1), row.GetString(2), row.GetString(3), row.GetBoolean(4)) { RowVersion = SqlCatalogPageReader.ReadVersion(row, mode?.Enabled == true) }, token, mode?.Enabled == true);
 
     public async Task<ProductDto?> GetByIdAsync(int id, CancellationToken token)
     {
         using var db = await sessions.OpenOwnedAsync(token).ConfigureAwait(false);
+        if (mode?.Enabled == true)
+        {
+            var e = await db.GetTable<Product>().SingleOrDefaultAsync(row => row.Id == id, token).ConfigureAwait(false);
+            return e == null ? null : new ProductDto(e.Id, e.Code, e.Name, e.Unit, e.IsActive) { RowVersion = CatalogRowVersion.Encode(e.RowVersion!) };
+        }
         return await db.GetTable<Product>().Where(e => e.Id == id)
             .Select(e => new ProductDto(e.Id, e.Code, e.Name, e.Unit, e.IsActive))
             .SingleOrDefaultAsync(token).ConfigureAwait(false);

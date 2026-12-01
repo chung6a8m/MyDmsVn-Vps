@@ -29,13 +29,14 @@ namespace MyDmsVn.Server.Infrastructure
 
         public static SqlPersistenceBuilder AddSqlPersistence(
             this IServiceCollection services,
-            string connectionString)
+            string connectionString, bool catalogRowVersion = false)
         {
             if (services == null)
             {
                 throw new ArgumentNullException(nameof(services));
             }
 
+            services.TryAddSingleton(new CatalogConcurrencyMode(catalogRowVersion));
             services.AddSingleton<IDbConnectionFactory>(new SqlConnectionFactory(connectionString));
             services.TryAddSingleton<LinqToDbMappingSchemaProvider>();
             services.TryAddSingleton<ILinqToDbSessionFactory, LinqToDbSessionFactory>();

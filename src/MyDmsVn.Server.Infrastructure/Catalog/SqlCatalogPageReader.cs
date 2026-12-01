@@ -13,17 +13,20 @@ namespace MyDmsVn.Server.Infrastructure.Catalog;
 // Identifiers/projections are internal constants; all request values are typed parameters.
 internal static class SqlCatalogPageReader
 {
+    internal static string? ReadVersion(SqlDataReader reader, bool versioned) =>
+        versioned ? CatalogRowVersion.Encode((byte[])reader.GetValue(reader.GetOrdinal("RowVersion"))) : null;
+
     internal static string? NormalizeSearch(string? search) => string.IsNullOrWhiteSpace(search) ? null : search!.Trim();
 
     internal static async Task<PagedResult<TDto>> ReadAsync<TDto>(
         ILinqToDbSessionFactory sessions, string table, string key, string columns,
-        CatalogListRequest request, Func<SqlDataReader, TDto> map, CancellationToken token)
+        CatalogListRequest request, Func<SqlDataReader, TDto> map, CancellationToken token, bool versioned = false)
     {
         using var db = await sessions.OpenOwnedAsync(token).ConfigureAwait(false);
         const string filter = "(@IncludeInactive = 1 OR IsActive = 1) AND (@Search IS NULL OR CHARINDEX(@Search, Code) > 0 OR CHARINDEX(@Search, Name) > 0)";
         using var command = new SqlCommand(
             "SELECT COUNT_BIG(*) FROM " + table + " WHERE " + filter + "; " +
-            "SELECT " + columns + " FROM " + table + " WHERE " + filter +
+            "SELECT " + columns + (versioned ? ", RowVersion" : "") + " FROM " + table + " WHERE " + filter +
             " ORDER BY Code, " + key + " OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;",
             (SqlConnection)db.OpenDbConnection()) { CommandTimeout = 30 };
         var search = NormalizeSearch(request.Search);
