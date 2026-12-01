@@ -26,8 +26,12 @@ namespace MyDmsVn.Desktop.Application
         protected override Task<ApiResponse<PagedResult<WarehouseDto>>> ListAsync(CatalogListRequest request, CancellationToken cancellationToken) => _client.ListAsync(request, cancellationToken);
         protected override Task<ApiResponse<WarehouseDto>> GetAsync(int id, CancellationToken cancellationToken) => _client.GetAsync(id, cancellationToken);
         protected override Task<ApiResponse<WarehouseDto>> CreateAsync(CancellationToken cancellationToken) => _client.CreateAsync(new SaveWarehouseRequest(Code, Name, Address), cancellationToken);
-        protected override Task<ApiResponse<WarehouseDto>> UpdateAsync(int id, CancellationToken cancellationToken) => _client.UpdateAsync(id, new SaveWarehouseRequest(Code, Name, Address), cancellationToken);
-        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => _client.SetActiveAsync(id, isActive, cancellationToken);
+        protected override Task<ApiResponse<WarehouseDto>> UpdateAsync(int id, CancellationToken cancellationToken) => (EditorRowVersion != null && _client is IVersionedCatalogApiClient<WarehouseDto, SaveWarehouseRequest> versioned
+                ? versioned.UpdateVersionedAsync(id, new SaveWarehouseRequest(Code, Name, Address), EditorRowVersion, cancellationToken)
+                : _client.UpdateAsync(id, new SaveWarehouseRequest(Code, Name, Address), cancellationToken));
+        protected override Task<ApiResponse<UnitResponse>> SetActiveCoreAsync(int id, bool isActive, CancellationToken cancellationToken) => ActiveRowVersion != null && _client is IVersionedCatalogApiClient<WarehouseDto, SaveWarehouseRequest> versioned
+            ? versioned.SetActiveVersionedAsync(id, isActive, ActiveRowVersion, cancellationToken)
+            : _client.SetActiveAsync(id, isActive, cancellationToken);
         protected override int GetId(WarehouseDto item) => item.Id;
         protected override WarehouseDto WithActiveStatus(WarehouseDto item, bool isActive) => new WarehouseDto(item.Id, item.Code, item.Name, item.Address, isActive);
         protected override void PopulateEditor(WarehouseDto item) { Code = item.Code; Name = item.Name; Address = item.Address; }

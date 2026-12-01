@@ -45,6 +45,10 @@ namespace MyDmsVn.Desktop.Application
         private Guid _editorIdentity = Guid.NewGuid();
         private long _editorRevision;
         private bool _projectingEditor;
+        // Accepted edit baseline, never replaced by background list refresh.
+        protected string? EditorRowVersion { get; private set; }
+        private string? _activeRowVersion;
+        protected string? ActiveRowVersion => _activeRowVersion;
         private IReadOnlyDictionary<string, string> _acceptedFields =
             new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -141,7 +145,7 @@ namespace MyDmsVn.Desktop.Application
             ThrowIfDisposed();
             return new CatalogEditSnapshot(_editorIdentity, SelectedId, _editorRevision,
                 IsDirty, _acceptedFields.ToDictionary(pair => pair.Key, pair => pair.Value,
-                    StringComparer.Ordinal));
+                    StringComparer.Ordinal), EditorRowVersion);
         }
 
         public Task ActivateAsync(CancellationToken cancellationToken) =>
@@ -205,6 +209,7 @@ namespace MyDmsVn.Desktop.Application
             _editorIdentity = Guid.NewGuid();
             SelectedId = null;
             SelectedItem = default;
+            EditorRowVersion = null;
             ResetValidation();
             _projectingEditor = true;
             try { ClearEditor(); }
@@ -251,7 +256,16 @@ namespace MyDmsVn.Desktop.Application
         }
 
         public Task SetActiveAsync(int id, bool isActive, CancellationToken cancellationToken) =>
-            WithFeedback("active", WorkspaceOperationKind.Write, () => SetActiveWithFeedbackAsync(id, isActive, cancellationToken));
+            WithFeedback("active", WorkspaceOperationKind.Write, () =>
+            {
+                // Capture the exact selected list row before the async boundary.
+                _activeRowVersion = null;
+                foreach (var item in Items)
+                    if (GetId(item) == id)
+                    { _activeRowVersion = item is ICatalogVersionedDto versioned ? versioned.RowVersion : null; break; }
+                if (SelectedId == id && IsDirty) _activeRowVersion = EditorRowVersion;
+                return SetActiveWithFeedbackAsync(id, isActive, cancellationToken);
+            });
 
         private async Task SetActiveWithFeedbackAsync(
             int id,
@@ -323,6 +337,7 @@ namespace MyDmsVn.Desktop.Application
                             _editorIdentity = Guid.NewGuid();
                             SelectedId = GetId(response.Data!);
                             SelectedItem = response.Data;
+                            EditorRowVersion = response.Data is ICatalogVersionedDto versioned ? versioned.RowVersion : null;
                             _projectingEditor = true;
                             try { PopulateEditor(response.Data!); }
                             finally { _projectingEditor = false; }
@@ -505,6 +520,9 @@ namespace MyDmsVn.Desktop.Application
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var selectedId = snapshot.SelectedId;
+                if (snapshot.EditorIdentity != _editorIdentity || snapshot.Revision != _editorRevision ||
+                    !string.Equals(snapshot.RowVersion, EditorRowVersion, StringComparison.Ordinal))
+                    return Outcome(WorkspaceSaveStatus.Rejected);
                 var operation = selectedId.HasValue
                     ? CatalogChangeOperation.Updated
                     : CatalogChangeOperation.Created;
@@ -537,6 +555,7 @@ namespace MyDmsVn.Desktop.Application
                             {
                                 SelectedId = entityId;
                                 SelectedItem = response.Data;
+                                EditorRowVersion = response.Data is ICatalogVersionedDto versioned ? versioned.RowVersion : null;
                                 _acceptedFields = CaptureAcceptedFields(response.Data!).ToDictionary(
                                     pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
                                 if (_editorIdentity == snapshot.EditorIdentity &&

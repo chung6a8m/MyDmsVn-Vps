@@ -9,7 +9,7 @@ using MyDmsVn.Desktop.Application;
 
 namespace MyDmsVn.Desktop.Infrastructure.Http
 {
-    public abstract class HttpCatalogClientBase<TDto, TSave>
+    public abstract class HttpCatalogClientBase<TDto, TSave> : IVersionedCatalogApiClient<TDto, TSave>
     {
         private readonly HttpDesktopTransport _transport;
         private readonly HttpDesktopOperations _operations;
@@ -46,6 +46,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             _operations.SendCatalogAsync<UnitResponse>(_kind + ".SetActive", id,
                 HttpMethod.Put, _route + "/" + id.ToString(CultureInfo.InvariantCulture) + "/active",
                 new { isActive }, isActive, token);
+
+        public Task<ApiResponse<TDto>> UpdateVersionedAsync(int id, TSave request, string expectedRowVersion, CancellationToken token) =>
+            _operations.SendCatalogAsync<TDto>(_kind + ".Update", id, HttpMethod.Put,
+                _route + "/" + id.ToString(CultureInfo.InvariantCulture), request!, request!, token, expectedRowVersion);
+
+        public Task<ApiResponse<UnitResponse>> SetActiveVersionedAsync(int id, bool isActive, string expectedRowVersion, CancellationToken token) =>
+            _operations.SendCatalogAsync<UnitResponse>(_kind + ".SetActive", id, HttpMethod.Put,
+                _route + "/" + id.ToString(CultureInfo.InvariantCulture) + "/active",
+                new { isActive }, isActive, token, expectedRowVersion);
 
         protected Task<ApiResponse<IReadOnlyList<CatalogLookupDto>>> Lookup(CatalogLookupRequest request, CancellationToken token) =>
             _transport.SendAsync<IReadOnlyList<CatalogLookupDto>>(HttpMethod.Get,

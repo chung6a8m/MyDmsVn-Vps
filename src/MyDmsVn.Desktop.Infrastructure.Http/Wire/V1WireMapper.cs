@@ -62,11 +62,12 @@ namespace MyDmsVn.Desktop.Infrastructure.Http.Wire
             // Parse actual date properties only when mapping their typed contracts.
             // Otherwise an ISO-looking note/name becomes a DateTime before mapping,
             // while the retained journal's strict reader keeps that same value as text.
-            var preserveDateText = receipt || typeof(T) == typeof(SalesReceiptDto) ||
+            var catalog = IsCatalogType(typeof(T));
+            var preserveDateText = catalog || receipt || typeof(T) == typeof(SalesReceiptDto) ||
                 typeof(T) == typeof(SalesReceiptListPage) ||
                 typeof(T) == typeof(PostSalesReceiptResponse) ||
                 typeof(T) == typeof(PostGoodsReceiptResponse);
-            var envelope = ReadEnvelope(json, receipt || strictObject, preserveDateText);
+            var envelope = ReadEnvelope(json, catalog || receipt || strictObject, preserveDateText);
             if (strictObject && (envelope.Count != 1 || !(envelope["data"] is JObject)))
                 throw new JsonSerializationException("Expected exactly one object data member.");
             return DecodeResponse<T>(envelope, status);
@@ -102,6 +103,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http.Wire
                         throw new JsonSerializationException("Expected empty unit response data.");
                     return ApiResponse<T>.Success((T)(object)UnitResponse.Value);
                 }
+                if (IsCatalogType(typeof(T))) ValidateCatalogTokens(data);
                 return ApiResponse<T>.Success(data.ToObject<T>(serializer)!);
             }
 
@@ -113,6 +115,24 @@ namespace MyDmsVn.Desktop.Infrastructure.Http.Wire
                 : detailsToken.ToObject<IReadOnlyList<ApiErrorDetail>>(serializer) ?? Array.Empty<ApiErrorDetail>();
             return ApiResponse<T>.Failure(new ApiError(status, error.Value<string>("code")!,
                 error.Value<string>("message")!, details, error.Value<string>("correlationId")));
+        }
+
+        private static bool IsCatalogType(Type type) =>
+            typeof(ICatalogVersionedDto).IsAssignableFrom(type) ||
+            (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(PagedResult<>) &&
+             typeof(ICatalogVersionedDto).IsAssignableFrom(type.GetGenericArguments()[0]));
+
+        private static void ValidateCatalogTokens(JToken data)
+        {
+            if (data is not JObject item) throw new JsonSerializationException("Expected Catalog object.");
+            if (item["items"] is JArray rows)
+            {
+                foreach (var row in rows) ValidateCatalogTokens(row);
+                return;
+            }
+            var token = item["rowVersion"];
+            if (token != null && (token.Type != JTokenType.String || !CatalogRowVersion.TryDecode((string?)token, out _)))
+                throw new JsonSerializationException("Invalid Catalog rowversion.");
         }
 
         internal static JObject ReadEnvelope(string json, bool strict, bool preserveDateText = false)
