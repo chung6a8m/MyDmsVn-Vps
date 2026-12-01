@@ -43,21 +43,31 @@ public sealed class VpsPermissionCacheTests
     private static IConfiguration Config(Dictionary<string, string?> settings) =>
         new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
 
+    private static void EnableCache(Dictionary<string, string?> settings)
+    {
+        settings["MYDMSVN_WEB_DESKTOP_API"] = "enabled";
+        settings["MYDMSVN_MASTER_WRITE_REQUIRED"] = "enabled";
+        settings["MYDMSVN_MASTER_WRITE_HMAC_KEY"] = Convert.ToBase64String(new byte[32]);
+        settings["MYDMSVN_CATALOG_ROWVERSION"] = "enabled";
+        settings["MYDMSVN_PERMISSION_GENERATION_SCHEMA"] = "enabled";
+        settings["MYDMSVN_PERMISSION_CACHE"] = "enabled";
+    }
+
+    internal static IConfiguration EnabledConfiguration(string connectionString)
+    {
+        var settings = Settings();
+        settings["MYDMSVN_WEB_SQL_CONNECTION_STRING"] = connectionString;
+        EnableCache(settings);
+        return Config(settings);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void NativeCompositionWrapsOnlyPermissionStore(bool enabled)
     {
         var settings = Settings();
-        if (enabled)
-        {
-            settings["MYDMSVN_WEB_DESKTOP_API"] = "enabled";
-            settings["MYDMSVN_MASTER_WRITE_REQUIRED"] = "enabled";
-            settings["MYDMSVN_MASTER_WRITE_HMAC_KEY"] = Convert.ToBase64String(new byte[32]);
-            settings["MYDMSVN_CATALOG_ROWVERSION"] = "enabled";
-            settings["MYDMSVN_PERMISSION_GENERATION_SCHEMA"] = "enabled";
-            settings["MYDMSVN_PERMISSION_CACHE"] = "enabled";
-        }
+        if (enabled) EnableCache(settings);
         var services = new ServiceCollection();
         services.AddVps10HostServices(Config(settings));
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

@@ -4,12 +4,10 @@ using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Application.Security;
-using MyDmsVn.Server.Infrastructure;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure.Identity;
 using MyDmsVn.Server.Infrastructure.Persistence;
@@ -136,10 +134,9 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 ("@actor", actor), ("@permission", PermissionKeys.CatalogProductsWrite), ("@session", session));
             var epoch = Assert.IsType<Guid>(await Execute("SELECT DeploymentEpoch FROM dbo.WebDeploymentState WHERE Id=1;"));
             var services = new ServiceCollection();
-            services.AddScoped<ICurrentUserAccessor>(_ => new HttpCurrentUserAccessor(CurrentUser.Authenticated(actor, name, name, true)));
-            services.AddServerApplication();
-            services.AddSqlPersistence(runtimeString, catalogRowVersion: true);
-            services.AddNativePermissionCache(new(true), runtimeString);
+            services.AddVps10HostServices(VpsPermissionCacheTests.EnabledConfiguration(runtimeString));
+            services.Replace(ServiceDescriptor.Scoped<ICurrentUserAccessor>(_ =>
+                new HttpCurrentUserAccessor(CurrentUser.Authenticated(actor, name, name, true))));
             var reader = new CountingReader(new SqlPermissionGenerationReader(runtimeString));
             services.Replace(ServiceDescriptor.Singleton<IPermissionGenerationReader>(reader));
             using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
