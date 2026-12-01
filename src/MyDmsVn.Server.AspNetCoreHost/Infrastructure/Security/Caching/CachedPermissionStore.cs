@@ -1,4 +1,3 @@
-#if NET10_0_OR_GREATER
 using System;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -10,9 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Identity;
 
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("MyDmsVn.Server.AspNetCoreHost.Tests")]
-
-namespace MyDmsVn.Server.Infrastructure.Security.Caching;
+namespace MyDmsVn.Server.HttpHost.Security.Caching;
 
 internal sealed class CachedPermissionStore : IPermissionStore
 {
@@ -129,7 +126,7 @@ internal sealed class CachedPermissionStore : IPermissionStore
             new KeyValuePair<string, object?>("stage", stage));
 }
 
-public static class PermissionCacheRegistration
+internal static class PermissionCacheRegistration
 {
     // Only native Host composition calls this; preserve all other registrations
     // and the raw store for authentication and transaction-owned authorization.
@@ -146,4 +143,3 @@ public static class PermissionCacheRegistration
         return services;
     }
 }
-#endif

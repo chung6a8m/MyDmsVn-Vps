@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using MyDmsVn.Server.Infrastructure.Identity;
 using MyDmsVn.Server.Infrastructure.Persistence;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;

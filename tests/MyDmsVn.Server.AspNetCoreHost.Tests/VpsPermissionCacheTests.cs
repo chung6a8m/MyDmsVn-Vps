@@ -9,7 +9,7 @@ using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure.Identity;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Xunit;
 using LiveFixture = MyDmsVn.Server.AspNetCoreHost.Tests.Vps05cDesktopRouteLiveParityTests.DesktopLiveFixture;
 

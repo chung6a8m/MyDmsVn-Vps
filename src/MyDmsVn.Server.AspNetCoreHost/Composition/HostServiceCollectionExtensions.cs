@@ -8,7 +8,7 @@ using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure;
 using MyDmsVn.Server.Infrastructure.Operations;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost;

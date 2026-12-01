@@ -28,7 +28,7 @@ using MyDmsVn.Server.Application.Sales;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using Xunit;

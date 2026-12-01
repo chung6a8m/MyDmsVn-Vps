@@ -42,7 +42,7 @@ A increment under review. The [Product Update pilot](https://github.com/chung6a8
 | VPS-CACHE-01B — Native permission cache | IN PROGRESS — implementation candidate; final HEAD CI and review pending | Dedicated bounded cache, generation protocol, opt-in configuration and policy/boundary parity for all shared consumers. |
 | VPS-CACHE-01C — Races, performance and handoff | NOT STARTED | Independent SQL/concurrency matrix, off/cold/warm measurements, affected package/runbooks and final-HEAD/main evidence. |
 
-The current change is documentation only: no runtime cache, migration, deployment, SQL test or performance result is established. **B: NOT REQUESTED.** OWN-VPS-06 continues to govern A/B/C/D; implementation work starts from a fresh HEAD under the next Owner request. This index remains the only live execution-status authority.
+CACHE-01B remains an implementation candidate; runtime acceptance and performance are not established by this status entry. **B: NOT REQUESTED.** OWN-VPS-06 continues to govern A/B/C/D. This index remains the only live execution-status authority.
 
 ## VPS-CACHE-02 — Catalog lookup memory cache
 

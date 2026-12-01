@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using MyDmsVn.Server.Application.Identity;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 
 namespace MyDmsVn.Server.HttpHost;
 

@@ -1,10 +1,9 @@
-#if NET10_0_OR_GREATER
 using System;
 using System.Threading;
 using Microsoft.Extensions.Caching.Memory;
 using MyDmsVn.Server.Application.Security;
 
-namespace MyDmsVn.Server.Infrastructure.Security.Caching;
+namespace MyDmsVn.Server.HttpHost.Security.Caching;
 
 // A private instance per immutable Host database configuration. Neither the
 // framework's shared IMemoryCache nor a different Host can reuse these entries.
@@ -58,6 +57,10 @@ internal sealed class PermissionSnapshotMemoryCache : IDisposable
         return TryGet(key, out _) ? "published" : "capacity";
     }
 
-    public void Dispose() => _cache.Dispose();
+    public void Dispose()
+    {
+        _cache.Dispose();
+        // Host disposes its singleton after request scopes have drained.
+        foreach (var stripe in _stripes) stripe.Dispose();
+    }
 }
-#endif

@@ -1,10 +1,9 @@
-#if NET10_0_OR_GREATER
 using System;
 using System.Globalization;
 
-namespace MyDmsVn.Server.Infrastructure.Security.Caching;
+namespace MyDmsVn.Server.HttpHost.Security.Caching;
 
-public sealed class PermissionCacheOptions
+internal sealed class PermissionCacheOptions
 {
     public PermissionCacheOptions(bool enabled, int ttlSeconds = 300, int sizeMiB = 16)
     {
@@ -38,4 +37,3 @@ public sealed class PermissionCacheOptions
         }
     }
 }
-#endif

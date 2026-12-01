@@ -1,10 +1,9 @@
-#if NET10_0_OR_GREATER
 using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 
-namespace MyDmsVn.Server.Infrastructure.Security.Caching;
+namespace MyDmsVn.Server.HttpHost.Security.Caching;
 
 internal interface IPermissionGenerationReader
 {
@@ -42,4 +41,3 @@ internal sealed class SqlPermissionGenerationReader : IPermissionGenerationReade
         return generation;
     }
 }
-#endif

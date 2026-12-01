@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Application.Security;
-using MyDmsVn.Server.Infrastructure.Security.Caching;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
