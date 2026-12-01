@@ -326,7 +326,7 @@ jobs:
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheGenerationSqlTests' \
             --logger "trx;LogFileName=cache01-generation.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "6"'
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "7"'
       - name: Preserve CACHE01A candidate SQL evidence
         if: always()
         uses: actions/upload-artifact@v6

@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Identity;
 using MyDmsVn.Server.Infrastructure.Operations;
 using MyDmsVn.Server.Infrastructure.Persistence;
@@ -293,5 +294,196 @@ WHERE session_id=@second AND blocking_session_id=@first AND wait_type LIKE N'LCK
 (NormalizedRoleName=N'CACHE01-RACE2' AND IsActive=0);", oracle);
         Assert.Equal(2, await check.ExecuteScalarAsync(token));
         await Execute(oracle, "DELETE dbo.Roles WHERE NormalizedRoleName IN(N'CACHE01-RACE1',N'CACHE01-RACE2');", token);
+    }
+
+    [Fact]
+    public async Task SupportedAdministrationAndImportWritersAdvanceGenerationAndPreserveResultSets()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var adminString = Connection("MYDMSVN_CACHE01_UPGRADE_SQL");
+        var runtimeString = Connection("MYDMSVN_CACHE01_RUNTIME_SQL");
+        await using var db = new SqlConnection(adminString);
+        await using var runtime = new SqlConnection(runtimeString);
+        await db.OpenAsync(token);
+        await runtime.OpenAsync(token);
+
+        async Task<int> SeedUser(string name)
+        {
+            using var command = new SqlCommand(@"
+INSERT dbo.Users(Username,NormalizedUsername,DisplayName,Source,PasswordHash,PasswordSalt,PasswordAlgorithm)
+VALUES(@name,UPPER(@name),@name,N'Local',N'test',N'test',N'test');
+SELECT CONVERT(int,SCOPE_IDENTITY());", db);
+            command.Parameters.AddWithValue("@name", name);
+            return Assert.IsType<int>(await command.ExecuteScalarAsync(token));
+        }
+
+        var actor = await SeedUser("cache01-admin");
+        var u1 = await SeedUser("cache01-member1");
+        var u2 = await SeedUser("cache01-member2");
+        using (var seed = new SqlCommand(@"INSERT dbo.UserPermissions(UserId,PermissionKey,Granted)
+VALUES(@actor,@users,1),(@actor,@roles,1);", db))
+        {
+            seed.Parameters.AddWithValue("@actor", actor);
+            seed.Parameters.AddWithValue("@users", PermissionKeys.SecurityUsersManage);
+            seed.Parameters.AddWithValue("@roles", PermissionKeys.SecurityRolesManage);
+            await seed.ExecuteNonQueryAsync(token);
+        }
+
+        async Task<(long Revision, bool Changed, long? Related)> Admin(string target, string operation,
+            params (string Name, object Value)[] args)
+        {
+            var before = await Generation(db, token);
+            using var cmd = new SqlCommand("dbo.ApplySecurityAdministration", runtime)
+            {
+                CommandType = System.Data.CommandType.StoredProcedure,
+                CommandTimeout = 15
+            };
+            cmd.Parameters.AddWithValue("@Target", target);
+            cmd.Parameters.AddWithValue("@Operation", operation);
+            cmd.Parameters.AddWithValue("@ActorUserId", actor);
+            cmd.Parameters.AddWithValue("@CorrelationId", Guid.NewGuid());
+            foreach (var arg in args) cmd.Parameters.AddWithValue(arg.Name, arg.Value);
+            (long Revision, bool Changed, long? Related) result;
+            using (var reader = await cmd.ExecuteReaderAsync(token))
+            {
+                Assert.Equal(3, reader.FieldCount);
+                Assert.Equal("AssignmentRevision", reader.GetName(0));
+                Assert.Equal("Changed", reader.GetName(1));
+                Assert.Equal("RelatedAssignmentRevision", reader.GetName(2));
+                Assert.True(await reader.ReadAsync(token));
+                result = (reader.GetInt64(0), reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetInt64(2));
+                Assert.False(await reader.ReadAsync(token));
+                Assert.False(await reader.NextResultAsync(token));
+            }
+            var after = await Generation(db, token);
+            Assert.True(result.Changed ? after > before : after == before);
+            return result;
+        }
+
+        async Task<(long Revision, int Added, bool Changed)> Import(string target, int id, long revision, string json)
+        {
+            var before = await Generation(db, token);
+            using var cmd = new SqlCommand("dbo.ApplySecurityPermissionImport", runtime)
+            {
+                CommandType = System.Data.CommandType.StoredProcedure,
+                CommandTimeout = 15
+            };
+            cmd.Parameters.AddWithValue("@TargetType", target);
+            cmd.Parameters.AddWithValue("@TargetId", id);
+            cmd.Parameters.AddWithValue("@ActorUserId", actor);
+            cmd.Parameters.AddWithValue("@ExpectedRevision", revision);
+            cmd.Parameters.AddWithValue("@EntriesJson", json);
+            cmd.Parameters.AddWithValue("@CorrelationId", Guid.NewGuid());
+            (long Revision, int Added, bool Changed) result;
+            using (var reader = await cmd.ExecuteReaderAsync(token))
+            {
+                Assert.Equal(3, reader.FieldCount);
+                Assert.Equal("TargetRevision", reader.GetName(0));
+                Assert.Equal("AddedCount", reader.GetName(1));
+                Assert.Equal("Changed", reader.GetName(2));
+                Assert.True(await reader.ReadAsync(token));
+                result = (reader.GetInt64(0), reader.GetInt32(1), reader.GetBoolean(2));
+                Assert.False(await reader.ReadAsync(token));
+                Assert.False(await reader.NextResultAsync(token));
+            }
+            var after = await Generation(db, token);
+            Assert.True(result.Changed ? after > before : after == before);
+            return result;
+        }
+
+        var created = await Admin("Role", "Create", ("@Name", "cache01-admin-role"),
+            ("@NormalizedName", "CACHE01-ADMIN-ROLE"), ("@IsActive", true));
+        Assert.True(created.Changed);
+        int role;
+        using (var lookup = new SqlCommand("SELECT RoleId FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-ADMIN-ROLE';", db))
+            role = Assert.IsType<int>(await lookup.ExecuteScalarAsync(token));
+
+        var first = await Admin("User", "SetMembership", ("@TargetId", u1), ("@RelatedId", role),
+            ("@IsActive", true), ("@ExpectedRevision", 0L), ("@ExpectedRelatedRevision", created.Revision));
+        Assert.True(first.Changed);
+        Assert.NotNull(first.Related);
+        var second = await Admin("User", "SetMembership", ("@TargetId", u2), ("@RelatedId", role),
+            ("@IsActive", true), ("@ExpectedRevision", 0L), ("@ExpectedRelatedRevision", first.Related!.Value));
+        Assert.True(second.Changed);
+        Assert.NotNull(second.Related);
+
+        var key = PermissionKeys.CatalogProductsRead;
+        var store = new SqlIdentityStore(new SqlConnectionFactory(runtimeString));
+        Assert.False((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
+        Assert.False((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        var roleJson = System.Text.Json.JsonSerializer.Serialize(new[] {
+            new { PermissionKey = key, Granted = true },
+            new { PermissionKey = PermissionKeys.CatalogWarehousesRead, Granted = true }
+        });
+        var imported = await Import("Role", role, second.Related!.Value, roleJson);
+        Assert.Equal(2, imported.Added);
+        Assert.True(imported.Changed);
+        Assert.True((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
+        Assert.True((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        var repeated = await Import("Role", role, imported.Revision, roleJson);
+        Assert.Equal(0, repeated.Added);
+        Assert.False(repeated.Changed);
+        Assert.Equal(imported.Revision, repeated.Revision);
+
+        // A role grant mutation must invalidate both members even though their
+        // own assignment revision is unchanged.
+        var revoked = await Admin("Role", "SetPermission", ("@TargetId", role),
+            ("@ExpectedRevision", imported.Revision), ("@PermissionKey", key), ("@Decision", false));
+        Assert.True(revoked.Changed);
+        Assert.False((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
+        Assert.False((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        using (var revisions = new SqlCommand("SELECT COUNT(*) FROM dbo.Users WHERE (UserId=@u1 AND AssignmentRevision=@r1) OR (UserId=@u2 AND AssignmentRevision=@r2);", db))
+        {
+            revisions.Parameters.AddWithValue("@u1", u1);
+            revisions.Parameters.AddWithValue("@u2", u2);
+            revisions.Parameters.AddWithValue("@r1", first.Revision);
+            revisions.Parameters.AddWithValue("@r2", second.Revision);
+            Assert.Equal(2, await revisions.ExecuteScalarAsync(token));
+        }
+
+        var userJson = System.Text.Json.JsonSerializer.Serialize(new[] {
+            new { PermissionKey = key, Granted = false }
+        });
+        var userImport = await Import("User", u1, first.Revision, userJson);
+        Assert.Equal(1, userImport.Added);
+        Assert.True(userImport.Changed);
+        Assert.Equal(false, (await store.GetSnapshotAsync(u1, key, token)).DirectDecision);
+        Assert.Null((await store.GetSnapshotAsync(u2, key, token)).DirectDecision);
+
+        // Outer rollback must undo the existing procedure's nested commit,
+        // audit and generation together; result-set contract remains stable.
+        var prior = await Generation(db, token);
+        using (var tx = runtime.BeginTransaction())
+        {
+            using var cmd = new SqlCommand("dbo.ApplySecurityAdministration", runtime, tx)
+            {
+                CommandType = System.Data.CommandType.StoredProcedure,
+                CommandTimeout = 15
+            };
+            cmd.Parameters.AddWithValue("@Target", "Role");
+            cmd.Parameters.AddWithValue("@Operation", "SetActive");
+            cmd.Parameters.AddWithValue("@ActorUserId", actor);
+            cmd.Parameters.AddWithValue("@TargetId", role);
+            cmd.Parameters.AddWithValue("@ExpectedRevision", revoked.Revision);
+            cmd.Parameters.AddWithValue("@IsActive", false);
+            var correlation = Guid.NewGuid();
+            cmd.Parameters.AddWithValue("@CorrelationId", correlation);
+            using (var reader = await cmd.ExecuteReaderAsync(token))
+            {
+                Assert.True(await reader.ReadAsync(token));
+                Assert.True(reader.GetBoolean(1));
+                Assert.False(await reader.ReadAsync(token));
+                Assert.False(await reader.NextResultAsync(token));
+            }
+            Assert.True(await Generation(runtime, token, tx) > prior);
+            tx.Rollback();
+            using var audit = new SqlCommand("SELECT COUNT(*) FROM dbo.SecurityAuditEvents WHERE CorrelationId=@id;", db);
+            audit.Parameters.AddWithValue("@id", correlation);
+            Assert.Equal(0, await audit.ExecuteScalarAsync(token));
+        }
+        Assert.Equal(prior, await Generation(db, token));
+        using var check = new SqlCommand("SELECT IsActive FROM dbo.Roles WHERE RoleId=@role;", db);
+        check.Parameters.AddWithValue("@role", role);
+        Assert.Equal(true, await check.ExecuteScalarAsync(token));
     }
 }
