@@ -201,6 +201,17 @@ THEN 1 ELSE 0 END;");
                         throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
                             "Master write terminal audit requires restricted read authority.");
                 }
+                using var catalogConflict = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.RecordCatalogVersionConflict',N'P');");
+                if (await catalogConflict.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int)
+                {
+                    elevated = ReplaceExactlyOnce(elevated, "N'CommitMasterWrite'))))",
+                        "N'RecordCatalogVersionConflict',N'CommitMasterWrite'))))");
+                    using var conflictGrant = SqlRead.Command(connection, null,
+                        "SELECT ISNULL(HAS_PERMS_BY_NAME(N'dbo.RecordCatalogVersionConflict',N'OBJECT',N'EXECUTE'),0);");
+                    if (Convert.ToInt32(await conflictGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+                        throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
+                            "Catalog conflict terminal procedure requires restricted execute authority.");
+                }
                 using var secure = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.CommitMasterWriteSecurity',N'P');");
                 if (await secure.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int)
                 {

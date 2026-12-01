@@ -59,7 +59,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
                 .Set(e => e.UpdatedByUserId, product.UpdatedByUserId)
                 .UpdateAsync(cancellationToken).ConfigureAwait(false);
             if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
             return affected == 1
                 ? await db.GetTable<Product>().SingleAsync(e => e.Id == product.Id, cancellationToken).ConfigureAwait(false)
                 : null;
@@ -84,7 +84,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
             .Set(e => e.UpdatedByUserId, updatedByUserId)
             .UpdateAsync(cancellationToken).ConfigureAwait(false);
         if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
         return affected == 1;
     }
 
@@ -126,7 +126,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
                 .Set(e => e.UpdatedByUserId, warehouse.UpdatedByUserId)
                 .UpdateAsync(cancellationToken).ConfigureAwait(false);
             if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
             return affected == 1
                 ? await db.GetTable<Warehouse>().SingleAsync(e => e.Id == warehouse.Id, cancellationToken).ConfigureAwait(false)
                 : null;
@@ -151,7 +151,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
             .Set(e => e.UpdatedByUserId, updatedByUserId)
             .UpdateAsync(cancellationToken).ConfigureAwait(false);
         if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
         return affected == 1;
     }
 
@@ -195,7 +195,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
                 .Set(e => e.UpdatedByUserId, employee.UpdatedByUserId)
                 .UpdateAsync(cancellationToken).ConfigureAwait(false);
             if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
             return affected == 1
                 ? await db.GetTable<Employee>().SingleAsync(e => e.Id == employee.Id, cancellationToken).ConfigureAwait(false)
                 : null;
@@ -220,7 +220,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
             .Set(e => e.UpdatedByUserId, updatedByUserId)
             .UpdateAsync(cancellationToken).ConfigureAwait(false);
         if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
         return affected == 1;
     }
 
@@ -266,7 +266,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
                 .Set(e => e.UpdatedByUserId, customer.UpdatedByUserId)
                 .UpdateAsync(cancellationToken).ConfigureAwait(false);
             if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+                throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
             return affected == 1
                 ? await db.GetTable<Customer>().SingleAsync(e => e.Id == customer.Id, cancellationToken).ConfigureAwait(false)
                 : null;
@@ -291,7 +291,7 @@ internal sealed class SqlCatalogWriteRepository(ISqlExecutionContext context, IL
             .Set(e => e.UpdatedByUserId, updatedByUserId)
             .UpdateAsync(cancellationToken).ConfigureAwait(false);
         if (Versioned && affected == 0 && await target.AnyAsync(cancellationToken).ConfigureAwait(false))
-            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict);
+            throw new CatalogWriteConflictException(CatalogWriteConflict.ConcurrencyConflict, certifiedStale: true);
         return affected == 1;
     }
 

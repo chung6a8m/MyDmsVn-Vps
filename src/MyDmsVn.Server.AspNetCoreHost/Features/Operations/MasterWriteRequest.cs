@@ -74,4 +74,4 @@ public sealed record MasterWriteContextResponse(string ContractVersion, string D
 
 public sealed record MasterWriteResolutionResponse(string ContractVersion, string OperationId, string DeploymentEpoch,
     int ActorUserId, string OperationKind, string Method, string RouteScope, int? RequestTargetId,
-    string RequestFingerprint, string State, int? ResultId, MasterWriteSecurityResult? Security, TerminalResponse? Terminal);
+    string RequestFingerprint, string State, int? ResultId, MasterWriteSecurityResult? Security, TerminalResponse? Terminal, string? RejectionCode = null);

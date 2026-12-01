@@ -14,13 +14,16 @@ public enum CatalogWriteConflict
 
 public sealed class CatalogWriteConflictException : System.Exception
 {
-    public CatalogWriteConflictException(CatalogWriteConflict conflict)
+    public CatalogWriteConflictException(CatalogWriteConflict conflict, bool certifiedStale = false)
         : base($"Catalog write conflict: {conflict}.")
     {
         Conflict = conflict;
+        CertifiedStale = certifiedStale;
     }
 
     public CatalogWriteConflict Conflict { get; }
+    // Only the zero-row conditional SQL update path may supply this evidence.
+    public bool CertifiedStale { get; }
 }
 
 public interface ICatalogWriteRepository

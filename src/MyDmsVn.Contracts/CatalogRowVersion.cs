@@ -10,6 +10,12 @@ public static class CatalogRowVersion
     public const string Header = "X-MyDmsVn-Catalog-RowVersion";
     public const string Capability = "catalog-rowversion-v1";
     public const string ConflictCode = "Catalog.ConcurrencyConflict";
+    public const string TerminalReason = "CatalogConcurrencyConflict";
+    public static bool IsVersionedMutation(string kind) => kind is
+        "Catalog.products.Update" or "Catalog.products.SetActive" or
+        "Catalog.warehouses.Update" or "Catalog.warehouses.SetActive" or
+        "Catalog.employees.Update" or "Catalog.employees.SetActive" or
+        "Catalog.customers.Update" or "Catalog.customers.SetActive";
     public static string? EncodeOptional(byte[]? value) => value == null ? null : Encode(value);
     public const string FingerprintDomain = "catalog-rowversion-v1";
 

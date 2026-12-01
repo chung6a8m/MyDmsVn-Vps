@@ -69,7 +69,7 @@ internal static class HostServiceCollectionExtensions
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
-                    requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion)
+                    requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

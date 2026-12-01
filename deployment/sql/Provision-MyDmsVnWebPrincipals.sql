@@ -30,7 +30,7 @@ OR EXISTS (SELECT 1 FROM sys.database_permissions p JOIN sys.user_token t ON t.p
 -- Use the same effective permission boundary as SqlWebRuntimePrincipalValidator.
 OR EXISTS (SELECT 1 FROM sys.fn_my_permissions(NULL, N'DATABASE') WHERE permission_name NOT IN (N'CONNECT', N'VIEW DEFINITION', N'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION', N'VIEW ANY COLUMN MASTER KEY DEFINITION', N'VIEW SECURITY DEFINITION', N'VIEW PERFORMANCE DEFINITION'))
 OR EXISTS (SELECT 1 FROM sys.objects o
-CROSS APPLY sys.fn_my_permissions(QUOTENAME(OBJECT_SCHEMA_NAME(o.object_id))+N'.'+QUOTENAME(o.name),N'OBJECT') p WHERE o.is_ms_shipped=0 AND (p.permission_name=N'REFERENCES' OR (p.permission_name=N'EXECUTE' AND NOT (OBJECT_SCHEMA_NAME(o.object_id)=N'dbo' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND o.name IN (N'ApplySecurityAdministration',N'ReadSecurityPermissionImportTarget',N'ApplySecurityPermissionImport',N'CommitMasterWrite',N'CommitMasterWriteSecurity'))))) THEN 1 ELSE 0 END;
+CROSS APPLY sys.fn_my_permissions(QUOTENAME(OBJECT_SCHEMA_NAME(o.object_id))+N'.'+QUOTENAME(o.name),N'OBJECT') p WHERE o.is_ms_shipped=0 AND (p.permission_name=N'REFERENCES' OR (p.permission_name=N'EXECUTE' AND NOT (OBJECT_SCHEMA_NAME(o.object_id)=N'dbo' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND o.name IN (N'ApplySecurityAdministration',N'ReadSecurityPermissionImportTarget',N'ApplySecurityPermissionImport',N'CommitMasterWrite',N'CommitMasterWriteSecurity',N'RecordCatalogVersionConflict'))))) THEN 1 ELSE 0 END;
 REVERT;
 IF @elevated=1 THROW 51104, 'Web runtime has elevated or unlisted permissions.', 1;
 IF DATABASE_PRINCIPAL_ID(N'MyDmsVnWebRuntimeRole') IS NULL EXEC(N'CREATE ROLE [MyDmsVnWebRuntimeRole] AUTHORIZATION dbo;');

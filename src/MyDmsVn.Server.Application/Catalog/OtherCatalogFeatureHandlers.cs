@@ -64,7 +64,11 @@ internal sealed class WarehouseFeatureHandlers :
             return response;
         }
         catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, conflict.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         catch (CatalogWriteConflictException)
         { return CatalogErrors.DuplicateCode("Warehouse.DuplicateCode", "A warehouse with this code already exists."); }
     }
@@ -82,7 +86,11 @@ internal sealed class WarehouseFeatureHandlers :
                 return Error.NotFound("Warehouse.NotFound", "The warehouse was not found.");
         }
         catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, exception.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
@@ -151,7 +159,11 @@ internal sealed class EmployeeFeatureHandlers :
             return response;
         }
         catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, conflict.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         catch (CatalogWriteConflictException exception)
         { return MapEmployeeConflict(exception.Conflict); }
     }
@@ -169,7 +181,11 @@ internal sealed class EmployeeFeatureHandlers :
                 return Error.NotFound("Employee.NotFound", "The employee was not found.");
         }
         catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, exception.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;
@@ -245,7 +261,11 @@ internal sealed class CustomerFeatureHandlers :
             return response;
         }
         catch (CatalogWriteConflictException conflict) when (conflict.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, conflict.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         catch (CatalogWriteConflictException)
         { return CatalogErrors.DuplicateCode("Customer.DuplicateCode", "A customer with this code already exists."); }
     }
@@ -263,7 +283,11 @@ internal sealed class CustomerFeatureHandlers :
                 return Error.NotFound("Customer.NotFound", "The customer was not found.");
         }
         catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(uow, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, exception.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         await MasterWriteJournal.CompleteAsync(uow, command.Operation, authorizedUserId, command.Id, cancellationToken).ConfigureAwait(false);
         uow.Commit();
         return UnitResponse.Value;

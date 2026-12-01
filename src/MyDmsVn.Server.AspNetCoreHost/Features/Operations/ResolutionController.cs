@@ -70,7 +70,7 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                     scope.Route, result.TargetId,
                     Convert.ToHexStringLower(key.Fingerprint), decision == null ? "COMMITTED" : "NOT_EXECUTED", result.ResultId, result.Security,
                     decision == null ? null : new TerminalResponse(decision.DecisionId.ToString("D"), decision.CaseId,
-                        OperationHttpMapper.Utc(decision.DecidedAtUtc)));
+                        OperationHttpMapper.Utc(decision.DecidedAtUtc)), result.CatalogConflict ? CatalogRowVersion.ConflictCode : null);
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
         {

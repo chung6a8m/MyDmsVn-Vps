@@ -40,7 +40,10 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
         var journal = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         if (journal == null || journal == DBNull.Value)
+        {
+            if (requireCatalogConflict) return Result(SchemaCompatibilityStatus.TooOld);
             return await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
         command.CommandText = "SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;";
         var scripts = new List<string>();
         using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))

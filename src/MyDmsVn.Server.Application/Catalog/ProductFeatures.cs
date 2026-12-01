@@ -301,7 +301,11 @@ internal sealed class UpdateProductCommandHandler
             return response;
         }
         catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(unitOfWork, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, exception.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         catch (CatalogWriteConflictException exception)
             when (exception.Conflict == CatalogWriteConflict.DuplicateCode)
         {
@@ -347,7 +351,11 @@ internal sealed class SetProductActiveCommandHandler
                 .ConfigureAwait(false);
         }
         catch (CatalogWriteConflictException exception) when (exception.Conflict == CatalogWriteConflict.ConcurrencyConflict)
-        { return CatalogErrors.ConcurrencyConflict(); }
+        {
+            await MasterWriteJournal.CompleteCatalogConflictAsync(unitOfWork, command.Operation,
+                command.AuthorizedUserId, command.ExpectedRowVersion, exception.CertifiedStale, cancellationToken).ConfigureAwait(false);
+            return CatalogErrors.ConcurrencyConflict();
+        }
         if (!found)
         {
             return Error.NotFound("Product.NotFound", "The product was not found.");
