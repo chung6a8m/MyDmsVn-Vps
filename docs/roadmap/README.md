@@ -28,6 +28,10 @@
 
 A increment under review. The [Product Update pilot](https://github.com/chung6a8m/MyDmsVn-Vps/pull/57) adds the schema14 journal. [Catalog coverage](https://github.com/chung6a8m/MyDmsVn-Vps/pull/58) adds all twelve Catalog mutations. [Typed Security writes](https://github.com/chung6a8m/MyDmsVn-Vps/pull/59) add schema15. The [final stacked change](https://github.com/chung6a8m/MyDmsVn-Vps/pull/60) adds schema16, operator-certified negative outcomes and the coordinated Windows package. See the [recovery runbook](../runbooks/master-write-recovery.md). B: NOT REQUESTED.
 
+## Catalog optimistic concurrency
+
+[Catalog rowversion](catalog-rowversion.md) — Owner-requested 2026-12-01. RV-01 foundation draft: NOT VERIFIED; RV-02 coordinated schema/API/Desktop activation: NOT STARTED. Catalog writes are not yet protected by rowversion. B: NOT REQUESTED.
+
 ## Historical VPS-00..09 checkpoints
 
 The tables below preserve the recorded checkpoint states and evidence of earlier increments. Conditional review/merge text and physical blockers describe those checkpoints, not new standing prerequisites. The current work disposition above and OWN-VPS-06 govern subsequent work; linked PRs identify their exact final review, CI and merge receipts.

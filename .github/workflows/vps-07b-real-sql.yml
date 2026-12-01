@@ -151,9 +151,9 @@ jobs:
           export MYDMSVN_MASTER_WRITE_A_SQL="$VPS07B_SQL_CONNECTION_STRING"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
-            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSqlTests|FullyQualifiedName~MasterWriteSecuritySqlTests|FullyQualifiedName~MasterWriteTerminalSqlTests' \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSqlTests|FullyQualifiedName~MasterWriteSecuritySqlTests|FullyQualifiedName~MasterWriteTerminalSqlTests|FullyQualifiedName~MasterWriteCatalogRowVersionSqlTests' \
             --logger "trx;LogFileName=master-write-sql.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../master-write-sql.trx").find(".//{*}Counters"); assert int(c.attrib["total"]) > 0 and c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"]'
+          python3 -c 'import xml.etree.ElementTree as X; root=X.parse("../../master-write-sql.trx"); c=root.find(".//{*}Counters"); assert int(c.attrib["total"]) > 0 and c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"]; assert any("Candidate_preserves_existing_catalog_rows_and_rejects_stale_sql_writes" in r.attrib.get("testName","") and r.attrib.get("outcome") == "Passed" for r in root.findall(".//{*}UnitTestResult"))'
       - name: Preserve master write SQL tests
         if: always()
         uses: actions/upload-artifact@v6
