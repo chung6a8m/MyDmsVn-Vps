@@ -1,6 +1,6 @@
 # MyDmsVn-Vps — execution status (single source of truth)
 
-**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
+**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. [OWN-VPS-07](../decisions/OWN-VPS-07.md) selects single-Host permissions-cache scope on 2026-12-01. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
 
 ## Current work disposition — OWN-VPS-06
 
@@ -31,6 +31,18 @@ A increment under review. The [Product Update pilot](https://github.com/chung6a8
 ## Catalog optimistic concurrency
 
 [Catalog rowversion](catalog-rowversion.md) — Owner-requested 2026-12-01. RV-01 foundation: CI VERIFIED on `58a5767` (PR #61, not merged). RV-02A isolated migration candidate: CI VERIFIED on `309e016` (PR #62, not merged). RV-02B initial versioned runtime: 12/12 CI on `9af0363`. [PR #63](https://github.com/chung6a8m/MyDmsVn-Vps/pull/63) adds schema18 exact admission, durable terminal conflict recovery, restricted-principal tests and package cutover. Final-HEAD CI and merge remain required; no deployed database is changed. B: NOT REQUESTED.
+
+## VPS-CACHE-01 — Permissions check memory cache
+
+**Owner scope selected on 2026-12-01; design/roadmap recorded; runtime NOT STARTED.** [OWN-VPS-07](../decisions/OWN-VPS-07.md) changes VPS-CACHE-01 from the earlier conversational Catalog lookup proposal to permissions checks for **one native Host**. [Design](../architecture/permissions-memory-cache.md) and [implementation roadmap](vps-cache-01-permissions.md) specify bounded permission-snapshot memory cache below the shared authorization service, with an authoritative SQL Security generation checked before every cache hit. Explicit permissions/check, application authorization and capabilities are in scope; session and transaction-bound SQL authorization remain uncached. No Redis, multi-Host or Catalog cache increment is opened by this plan.
+
+| Increment | Live status | Deliverable / evidence required |
+| --- | --- | --- |
+| VPS-CACHE-01A — SQL Security generation | NOT STARTED | Guarded additive schema, complete writer/rollback/privilege coverage, exact schema and real-SQL contention proof. |
+| VPS-CACHE-01B — Native permission cache | NOT STARTED | Dedicated bounded cache, generation protocol, opt-in configuration and policy/boundary parity for all shared consumers. |
+| VPS-CACHE-01C — Races, performance and handoff | NOT STARTED | Independent SQL/concurrency matrix, off/cold/warm measurements, affected package/runbooks and final-HEAD/main evidence. |
+
+The current change is documentation only: no runtime cache, migration, deployment, SQL test or performance result is established. **B: NOT REQUESTED.** OWN-VPS-06 continues to govern A/B/C/D; implementation work starts from a fresh HEAD under the next Owner request. This index remains the only live execution-status authority.
 
 ## Historical VPS-00..09 checkpoints
 

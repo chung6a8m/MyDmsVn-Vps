@@ -1,6 +1,6 @@
 # Owner decision register — MyDmsVn-Vps
 
-Initial decision date: **2026-11-16**. These are explicit Owner choices recorded independently in this repository. OWN-VPS-06 records the approved A/B/C/D workflow from 2026-11-30; earlier decisions retain their product direction and historical approval scope.
+Initial decision date: **2026-11-16**. These are explicit Owner choices recorded independently in this repository. OWN-VPS-06 records the approved A/B/C/D workflow from 2026-11-30; OWN-VPS-07 records the single-Host permissions-cache scope selected on 2026-12-01. Earlier decisions retain their product direction and historical approval scope.
 
 | ID | Status | Decision | Record |
 | --- | --- | --- | --- |
@@ -10,5 +10,6 @@ Initial decision date: **2026-11-16**. These are explicit Owner choices recorded
 | OWN-VPS-04 | APPROVED — historical scoped protocol | Single-Owner VPS-08/VPS-09 candidate process; ordinary A/B workflow now governed by OWN-VPS-06 | [OWN-VPS-04](OWN-VPS-04.md) |
 | OWN-VPS-05 | APPROVED | Native ASP.NET Core Host on .NET 10 with existing HTTP contract compatibility and coordinated Desktop net48 updates | [OWN-VPS-05](OWN-VPS-05.md) |
 | OWN-VPS-06 | APPROVED | Frequent A development, on-demand binary B trial, C/D documentation handoff and Owner-routed feedback | [OWN-VPS-06](OWN-VPS-06.md) |
+| OWN-VPS-07 | APPROVED SCOPE | VPS-CACHE-01 permissions check memory cache for a single Host; roadmap/design recording, no multi-Host scope | [OWN-VPS-07](OWN-VPS-07.md) |
 
-OWN-VPS-01..03 and OWN-VPS-05 retain the approved product/runtime direction and contract constraints. OWN-VPS-04 granted a narrow candidate exception, not runtime or production approval. OWN-VPS-06 prospectively replaces conflicting lifecycle, role and physical-closeout obligations for ordinary A/B work; it preserves historical results and the actual contracts of retained specialized tooling. Approval of documentation is not evidence of an unexecuted implementation, B session or customer deployment. Applicable A tests/CI and honest failure reporting remain required. The [roadmap](../roadmap/README.md) tracks current execution; any later change to Owner direction must record its rationale, date and explicit authority.
+OWN-VPS-01..03 and OWN-VPS-05 retain the approved product/runtime direction and contract constraints. OWN-VPS-04 granted a narrow candidate exception, not runtime or production approval. OWN-VPS-06 prospectively replaces conflicting lifecycle, role and physical-closeout obligations for ordinary A/B work; it preserves historical results and the actual contracts of retained specialized tooling. OWN-VPS-07 selects permissions check as the scope of VPS-CACHE-01 for one Host; its technical design and roadmap are recorded without claiming runtime implementation. Approval of documentation is not evidence of an unexecuted implementation, B session or customer deployment. Applicable A tests/CI and honest failure reporting remain required. The [roadmap](../roadmap/README.md) tracks current execution; any later change to Owner direction must record its rationale, date and explicit authority.
