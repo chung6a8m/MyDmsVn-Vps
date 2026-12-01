@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Application.Security;
+using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.HttpHost.Security.Caching;
 using Xunit;
 
@@ -245,5 +246,96 @@ public sealed class PermissionCacheTests
         first.Publish(a, new(true, false));
         Assert.NotEqual(a, b);
         Assert.False(second.TryGet(b, out _));
+    }
+
+    private sealed class UserAccessor : ICurrentUserAccessor
+    {
+        public CurrentUser Current { get; set; } = CurrentUser.Authenticated(11, "ROOT", "Root", true);
+    }
+
+    [Fact]
+    public async Task WarmPolicyMatrixMatchesRawAndRejectsInvalidActorOrRegistryBeforeStore()
+    {
+        using var cache = new PermissionSnapshotMemoryCache(new(true));
+        var reader = new Reader();
+        var baselineRaw = new Raw();
+        var cacheRaw = new Raw();
+        var user = new UserAccessor();
+        const string key = "Catalog.Products.Read";
+        const string retired = "Catalog.Products.Retired";
+        var registry = PermissionRegistry.Create(new[]
+        {
+            new PermissionDefinition(key, "Catalog", "Read"),
+            new PermissionDefinition(retired, "Catalog", "Retired", PermissionLifecycleStatus.Deprecated)
+        });
+        var superuser = new SuperuserIdentityPolicy("ROOT");
+        var baseline = new PermissionAuthorizationService(user, baselineRaw, registry, superuser);
+        var cached = new PermissionAuthorizationService(user, new CachedPermissionStore(cacheRaw, reader, cache), registry, superuser);
+        var cases = new (PermissionSnapshot Snapshot, bool Allowed)[]
+        {
+            (new(false, true), false),
+            (new(true, false), true),
+            (new(null, true), true),
+            (new(null, false), false),
+            (new(true, true, isAccountActive: false), false),
+            (new(false, false, databaseUsername: "ROOT", boundSuperuserUserId: 11, boundNormalizedUsername: "ROOT"), true),
+            (new(null, false, databaseUsername: "ROOT", boundSuperuserUserId: 12, boundNormalizedUsername: "ROOT"), false),
+            (new(null, false, databaseUsername: "OTHER", boundSuperuserUserId: 11, boundNormalizedUsername: "ROOT"), false),
+            (new(null, false, databaseUsername: "ROOT", boundSuperuserUserId: 11, boundNormalizedUsername: "OTHER"), false),
+            (new(true, true, isAccountActive: false, databaseUsername: "ROOT", boundSuperuserUserId: 11, boundNormalizedUsername: "ROOT"), false),
+            (new(true, false), true)
+        };
+        var token = TestContext.Current.CancellationToken;
+        foreach (var (snapshot, expected) in cases)
+        {
+            Interlocked.Increment(ref reader.Generation);
+            baselineRaw.Snapshot = cacheRaw.Snapshot = snapshot;
+            var before = cacheRaw.Calls;
+            Assert.Equal(expected, await baseline.IsAllowedAsync(key, token));
+            Assert.Equal(expected, await cached.IsAllowedAsync(key, token));
+            Assert.Equal(expected, await cached.IsAllowedAsync(key, token));
+            Assert.Equal(before + 1, cacheRaw.Calls);
+        }
+
+        var probes = reader.Calls;
+        var reads = cacheRaw.Calls;
+        Assert.False(await cached.IsAllowedAsync(12, key, token));
+        Assert.False(await cached.IsAllowedAsync("catalog.products.read", token));
+        Assert.False(await cached.IsAllowedAsync(retired, token));
+        Assert.False(await cached.IsAllowedAsync("Catalog.Products.Unknown", token));
+        user.Current = CurrentUser.Authenticated(11, "ROOT", "Root", false);
+        Assert.False(await cached.IsAllowedAsync(key, token));
+        user.Current = CurrentUser.Anonymous;
+        Assert.False(await cached.IsAllowedAsync(key, token));
+        Assert.Equal(probes, reader.Calls);
+        Assert.Equal(reads, cacheRaw.Calls);
+    }
+
+    [Fact]
+    public async Task CancelledLeaderReleasesMissGateWithoutPoisoningWaiter()
+    {
+        using var cache = new PermissionSnapshotMemoryCache(new(true));
+        using var cancellation = new CancellationTokenSource();
+        var reader = new Reader();
+        var raw = new Raw();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        raw.OnRead = async (call, token) =>
+        {
+            if (call != 1) return new(true, false);
+            entered.SetResult();
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+            return new(false, false);
+        };
+        var store = new CachedPermissionStore(raw, reader, cache);
+        var leader = Check(store, cancellation.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var waiter = Check(store);
+        Assert.False(waiter.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leader);
+        Assert.True((await waiter.WaitAsync(TimeSpan.FromSeconds(10))).DirectDecision);
+        Assert.True((await Check(store)).DirectDecision);
+        Assert.Equal(2, raw.Calls);
     }
 }

@@ -770,6 +770,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public object? LastRequest => _state.Calls.LastOrDefault();
         public string? LastRequestCulture => _state.LastRequestCulture;
         public IReadOnlyList<string> PermissionChecks => _state.PermissionChecks;
+        public IReadOnlyList<SecurityAuditEntry> AuditEntries => _state.AuditEntries.ToArray();
         public int SessionValidationCalls => Volatile.Read(ref _state.SessionValidationCalls);
 
         public static async Task<DesktopLiveFixture> StartAsync(
@@ -899,12 +900,13 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public async Task<HttpResponseMessage> SendAsync(string method, string path, string? body,
             bool authenticated = true, bool withOrigin = false,
             string? operationKey = null, string? operationEpoch = null, string? operationFingerprint = null,
-            bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null)
+            bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null,
+            string? correlationId = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (authenticated)
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
-            request.Headers.Add("X-Correlation-ID", Correlation);
+            request.Headers.Add("X-Correlation-ID", correlationId ?? Correlation);
             if (withOrigin || method is "POST" or "PUT")
             {
                 request.Headers.Add("Origin", "https://web2.mydmsvn.test");
@@ -1130,6 +1132,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public List<object> Calls { get; } = new();
         public string? LastRequestCulture { get; set; }
         public List<string> PermissionChecks { get; } = new();
+        public ConcurrentQueue<SecurityAuditEntry> AuditEntries { get; } = new();
         public bool DenyPermissions { get; init; }
         public bool Web3ReadEdgeCases { get; init; }
         public bool ThrowHandlers { get; init; }
@@ -1164,7 +1167,12 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             throw new NotSupportedException();
         public Task<bool> IsActiveAsync(int userId, CancellationToken token) => ControlFailure == "VPS01-AUTH-ME"
             ? throw new InvalidOperationException("secret SQL connection") : Task.FromResult(!Revoked);
-        public Task WriteAsync(SecurityAuditEntry entry, CancellationToken token) => Task.CompletedTask;
+        public Task WriteAsync(SecurityAuditEntry entry, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            AuditEntries.Enqueue(entry);
+            return Task.CompletedTask;
+        }
         private static WebAuthSessionToken Token(string refresh) => new(
             Guid.Parse("11111111-1111-4111-8111-111111111111"),
             CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true), refresh,

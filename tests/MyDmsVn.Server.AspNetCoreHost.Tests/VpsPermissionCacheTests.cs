@@ -153,4 +153,49 @@ public sealed class VpsPermissionCacheTests
         Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
         Assert.Equal(probes, reader.Calls);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AuditAndCorrelationRemainPerRequest(bool deny)
+    {
+        var reader = new Reader();
+        await using var baseline = await LiveFixture.StartAsync(denyPermissions: deny);
+        await using var cached = await LiveFixture.StartAsync(denyPermissions: deny, permissionGeneration: reader);
+        const string path = "/api/v1/sales-receipts/9223372036854775807/post";
+        const string body = "{\"expectedVersion\":\"AAAAAAAAAAI=\"}";
+        var correlations = new[] { "cache01b_audit_1", "cache01b_audit_2" };
+        foreach (var correlation in correlations)
+        {
+            using var expected = await baseline.SendAsync("POST", path, body, correlationId: correlation);
+            using var actual = await cached.SendAsync("POST", path, body, correlationId: correlation);
+            Assert.Equal(deny ? HttpStatusCode.Forbidden : HttpStatusCode.OK, expected.StatusCode);
+            Assert.Equal(expected.StatusCode, actual.StatusCode);
+            Assert.Equal(await expected.Content.ReadAsStringAsync(), await actual.Content.ReadAsStringAsync());
+            Assert.Equal(new[] { correlation }, actual.Headers.GetValues("X-Correlation-ID"));
+        }
+
+        Assert.Equal(2, baseline.PermissionChecks.Count);
+        Assert.Single(cached.PermissionChecks);
+        Assert.Equal(3, reader.Calls);
+        Assert.Equal(deny ? 0 : 2, cached.HandlerCalls);
+        Assert.Equal(baseline.HandlerCalls, cached.HandlerCalls);
+        Assert.Equal(2, baseline.AuditEntries.Count);
+        Assert.Equal(2, cached.AuditEntries.Count);
+        for (var i = 0; i < correlations.Length; i++)
+        {
+            var expected = baseline.AuditEntries[i];
+            var actual = cached.AuditEntries[i];
+            Assert.Equal(SecurityAuditAction.SalesReceiptPost, actual.Action);
+            Assert.Equal(deny ? SecurityAuditOutcome.Denied : SecurityAuditOutcome.Admitted, actual.Outcome);
+            Assert.Equal(1, actual.UserId);
+            Assert.Equal(correlations[i], actual.CorrelationId);
+            Assert.Equal(expected.Action, actual.Action);
+            Assert.Equal(expected.Outcome, actual.Outcome);
+            Assert.Equal(expected.UserId, actual.UserId);
+            Assert.Equal(expected.DocumentType, actual.DocumentType);
+            Assert.Equal(expected.DocumentId, actual.DocumentId);
+            Assert.Equal(expected.CorrelationId, actual.CorrelationId);
+        }
+    }
 }
