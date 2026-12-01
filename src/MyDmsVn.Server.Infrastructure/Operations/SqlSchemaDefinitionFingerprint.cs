@@ -12,8 +12,11 @@ public static class SqlSchemaDefinitionFingerprint
     public const string Schema11 = "1B1CF2B760E4651A06D10F162E44418BB2A0DEF2E425EC9A901F55B71B03EC4F";
     public const string Schema12 = "50552E3ADC1AF4C68591D9C582B5340ED4744BB6883F085E8A7EC7053308BC87";
     // SQL2022 fresh schema17 observed in run 46557743045; candidate only.
-    // This is not an admitted Host schema until RV-02B.
+    // Schema17 is an intermediate migration candidate, not a production Host admission.
     public const string Schema17Candidate = "BB47BE514AB4EE1035D6B644DDECA9F697C93735B4F310A319564AA885E38F2D";
+    // Full native fingerprint observed on SQL2022 fresh, upgrade and re-entry
+    // in run 46564910125, job 142361375259 (HEAD 410d236).
+    public const string Schema18 = "5F3D0B4A2CD9B904B8A48A1F6C3F2BBAEFC2918D4E0AF7D4B679E9716568451C";
     public const string Schema16 = "ABBB0E30D9A5CFA78EC21862ED86979283DA59964217C465D5419CA4C880139D";
     public const string Schema15 = "434B3A3B6C2A123C0B9CEF827525AD30E759BFDA1E4BD414A6714BF4B20544D1";
     public const string Schema14 = "DA520B463F837483A61842510EC159B995BBCBE5245DA158B7801B57823EA817";
@@ -76,7 +79,8 @@ AND m.execute_as_principal_id IS NULL;";
             !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, false, true).ConfigureAwait(false),
                 Schema17Candidate, StringComparison.Ordinal))
             return null;
-        return await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        var full = await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        return string.Equals(full, Schema18, StringComparison.Ordinal) ? full : null;
     }
 
     private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken,

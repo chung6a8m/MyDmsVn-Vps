@@ -1210,6 +1210,31 @@ namespace MyDmsVn.Desktop.Tests
             Assert.Equal(v3, vm.CaptureEditSnapshot().RowVersion);
         }
 
+        [Fact]
+        public async Task Recovered_conflict_blocks_dirty_editor_without_replacing_its_values()
+        {
+            const string v1 = "AAAAAAAAAAE=";
+            var client = new FakeProductClient
+            {
+                GetResponse = ApiResponse<ProductDto>.Success(new ProductDto(1, "P1", "Original", "kg", true) { RowVersion = v1 }),
+                ListResponse = ApiResponse<PagedResult<ProductDto>>.Success(new PagedResult<ProductDto>(
+                    new[] { new ProductDto(1, "P1", "Server change", "kg", true) { RowVersion = "AAAAAAAAAAI=" } }, 1, 25, 1))
+            };
+            using var vm = CreateProduct(client, new ControllableDelay());
+            await vm.SelectAsync(1, CancellationToken.None);
+            vm.Name = "My unsaved edit";
+            vm.RequireRecoveredVersionReload(1);
+            await vm.RefreshAsync(CancellationToken.None);
+            Assert.Equal(v1, vm.CaptureEditSnapshot().RowVersion);
+            Assert.Equal("My unsaved edit", vm.Name);
+            Assert.True(vm.IsDirty);
+            Assert.True(vm.VersionReloadRequired);
+            await vm.SaveAsync(CancellationToken.None);
+            await vm.SetActiveAsync(1, false, CancellationToken.None);
+            Assert.Empty(client.VersionedUpdates);
+            Assert.Empty(client.VersionedActiveChanges);
+        }
+
         private sealed class FakeProductClient : IProductApiClient, IVersionedCatalogApiClient<ProductDto, SaveProductRequest>
         {
             private readonly List<TaskCompletionSource<ApiResponse<PagedResult<ProductDto>>>>

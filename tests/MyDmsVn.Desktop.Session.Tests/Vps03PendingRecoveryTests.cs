@@ -615,6 +615,8 @@ namespace MyDmsVn.Desktop.Session.Tests
             var accepted = await restarted.Operations.AcceptCertifiedNotExecutedAsync(observed.Certificate, CancellationToken.None);
             Assert.True(accepted.FenceReleased);
             Assert.Equal("NOT_EXECUTED", accepted.State);
+            Assert.Equal(CatalogRowVersion.ConflictCode, accepted.RejectionCode);
+            Assert.Equal(2, accepted.ResultId);
             Assert.Null(store.Load());
             Assert.Equal(2, statusReads);
             Assert.Equal(1, sends);

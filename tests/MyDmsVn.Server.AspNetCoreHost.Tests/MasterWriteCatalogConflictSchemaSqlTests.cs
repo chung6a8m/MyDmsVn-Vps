@@ -26,8 +26,8 @@ public sealed class MasterWriteCatalogConflictSchemaSqlTests
                 (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(sql, token, requireCatalogRowVersion: true)).Status);
             Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(sql, token, requireCatalogConflict: true)).IsCompatible);
             var hash = await SqlSchemaDefinitionFingerprint.ReadCatalogConflictSchemaAsync(sql, token);
-            Assert.NotNull(hash);
-            return hash;
+            Assert.Equal(SqlSchemaDefinitionFingerprint.Schema18, hash);
+            return hash!;
         }
         Assert.Equal(await Read("MYDMSVN_RV02_FRESH18_SQL"), await Read("MYDMSVN_RV02_UPGRADE_SQL"));
     }

@@ -53,7 +53,7 @@ must pass Full CI and review before the stacked chain is merged.
 Schema17 remains immutable. Migration 018 adds a narrow SQL terminal conflict
 procedure. Exact schema18 admission checks the pinned schema17 fingerprint and
 the exact reviewed procedure definition and metadata; the full schema18 fingerprint
-is emitted by real SQL CI for fresh/upgrade/re-entry comparison. The guarded CLI
+is now pinned to `5F3D0B4A2CD9B904B8A48A1F6C3F2BBAEFC2918D4E0AF7D4B679E9716568451C` from [real SQL fresh/upgrade/re-entry evidence](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46564910125/job/142361375259) at intermediate HEAD `410d236`. The final-HEAD run must reproduce it. The guarded CLI
 can explicitly migrate to schema18; the Windows package declares schema18 and
 enables coordinated Master Write and Catalog rowversion. No startup migration.
 
