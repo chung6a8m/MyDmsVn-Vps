@@ -327,11 +327,22 @@ jobs:
               -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
           done
           export MYDMSVN_CACHE01_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          provisioning=MyDmsVnVps07bCiPermissionProvisioning
+          sql "CREATE DATABASE [$provisioning] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          sql "USE [$provisioning]; CREATE USER cache01_runtime FOR LOGIN cache01_runtime; CREATE USER cache01_migration FOR LOGIN cache01_migration; GRANT CONTROL TO cache01_migration;"
+          export MYDMSVN_CACHE01_PROVISION_SQL="Server=localhost,1433;Initial Catalog=$provisioning;User ID=cache01_migration;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          export MYDMSVN_CACHE01_PROVISION_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$provisioning;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE01_PROVISION_SQL" dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-provision-fresh.txt
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$provisioning" \
+              -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
+          done
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
-            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheGenerationSqlTests' \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheGenerationSqlTests|FullyQualifiedName~PermissionCacheProvisioningSqlTests' \
             --logger "trx;LogFileName=cache01-generation.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "7"'
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "8"'
       - name: Preserve CACHE01A candidate SQL evidence
         if: always()
         uses: actions/upload-artifact@v6
