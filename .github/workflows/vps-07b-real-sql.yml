@@ -287,7 +287,11 @@ jobs:
           dotnet "$VPS07B_CLI_DLL" migrate schema18
           runtime_password="Cache01@9$(openssl rand -hex 24)"
           echo "::add-mask::$runtime_password"
-          sql "CREATE LOGIN cache01_runtime WITH PASSWORD=N'$runtime_password'; USE [$existing]; CREATE USER cache01_runtime FOR LOGIN cache01_runtime; CREATE USER cache01_migration WITHOUT LOGIN;"
+          migration_password="Cache01Migration@9$(openssl rand -hex 24)"
+          echo "::add-mask::$migration_password"
+          # The guarded maintenance validator requires real SQL-login mappings.
+          # Do not relax it for a synthetic WITHOUT LOGIN fixture.
+          sql "CREATE LOGIN cache01_runtime WITH PASSWORD=N'$runtime_password'; CREATE LOGIN cache01_migration WITH PASSWORD=N'$migration_password'; USE [$existing]; CREATE USER cache01_runtime FOR LOGIN cache01_runtime; CREATE USER cache01_migration FOR LOGIN cache01_migration;"
           for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
             docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
               /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
@@ -298,6 +302,7 @@ jobs:
           if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-refusal.txt 2>&1; then exit 1; fi
           grep -Fq 'Migration.PermissionGenerationCandidateCiOnly:' cache01-refusal.txt
           if VPS07B_CI_FAULT=19:4 dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-fault.txt 2>&1; then exit 1; fi
+          cat cache01-fault.txt
           grep -Fq 'sql=51750;' cache01-fault.txt
           dotnet "$VPS07B_CLI_DLL" migrate schema18 | tee cache01-rollback.txt
           grep -Fq 'target=schema18; source=schema18; 2 journals reconciled.' cache01-rollback.txt
@@ -307,14 +312,21 @@ jobs:
           hash=$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-fresh.txt)
           test "${#hash}" = 64
           test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-upgrade.txt)"
-          if dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-reentry-refusal.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.PermissionGenerationCandidateReentryNotAdmitted:' cache01-reentry-refusal.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-reentry.txt
+          grep -Fq 'target=schema19; source=schema19; 2 journals reconciled.' cache01-reentry.txt
+          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-reentry.txt)"
+          # Reapply grants to the upgraded, restricted login (idempotent).
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
+          done
           export MYDMSVN_CACHE01_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheGenerationSqlTests' \
             --logger "trx;LogFileName=cache01-generation.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "4"'
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "6"'
       - name: Preserve CACHE01A candidate SQL evidence
         if: always()
         uses: actions/upload-artifact@v6

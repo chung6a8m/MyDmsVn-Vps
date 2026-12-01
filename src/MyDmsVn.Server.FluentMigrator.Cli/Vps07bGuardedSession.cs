@@ -123,10 +123,6 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
             version = LegacyCountAndPrefix();
             if (version < 9 || version > 19)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
-            // Until an independently observed full schema19 hash is pinned, never
-            // admit re-entry (even in CI) using a self-reported fingerprint.
-            if (version == 19)
-                throw new Vps07bRefusal("Migration.PermissionGenerationCandidateReentryNotAdmitted");
             VerifyNative(version);
         }
 
@@ -268,19 +264,19 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         if (observed != target)
             throw new Vps07bRefusal("Migration.PostRunJournalCountMismatch");
         VerifyDualJournal(target);
-        if (target == 19)
-        {
-            // Candidate discovery only, after guarded exact-source admission,
-            // migration and dual-journal verification. No production acceptance.
-            PermissionGenerationCandidateFingerprint = SqlSchemaDefinitionFingerprint
-                .ReadAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
-            return;
-        }
         VerifyNative(target);
     }
 
     private void VerifyNative(int version)
     {
+        if (version == 19)
+        {
+            PermissionGenerationCandidateFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadSecurityAuthorizationGenerationSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            if (PermissionGenerationCandidateFingerprint == null)
+                throw new Vps07bRefusal("Migration.PermissionGenerationSchemaFingerprintRefused");
+            return;
+        }
         if (version == 18)
         {
             CatalogConflictFingerprint = SqlSchemaDefinitionFingerprint.ReadCatalogConflictSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
@@ -289,7 +285,7 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         }
         if (version == 17)
         {
-            if (_target != 18 && (_target != 17 || !IsEphemeralCiSql()))
+            if (_target != 18 && _target != 19 && (_target != 17 || !IsEphemeralCiSql()))
                 throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
             CatalogRowVersionCandidateFingerprint = SqlSchemaDefinitionFingerprint
                 .ReadCatalogRowVersionCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();

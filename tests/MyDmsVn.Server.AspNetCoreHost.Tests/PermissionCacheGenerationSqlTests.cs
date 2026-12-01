@@ -103,6 +103,7 @@ SELECT 1,UserId,NormalizedUsername FROM dbo.Users WHERE NormalizedUsername=N'CAC
             await db.OpenAsync(token);
             Assert.Equal(SchemaCompatibilityStatus.TooNew,
                 (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, token, requireCatalogConflict: true)).Status);
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, token, requirePermissionGeneration: true)).IsCompatible);
             Assert.True(await Generation(db, token) >= 0);
             using var count = new SqlCommand(@"
 SELECT COUNT(*) FROM sys.triggers t JOIN sys.tables p ON p.object_id=t.parent_id
@@ -116,7 +117,9 @@ AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=t.object_id AND
             Assert.Equal(6, await count.ExecuteScalarAsync(token));
             return await SqlSchemaDefinitionFingerprint.ReadAsync(db, token);
         }
-        Assert.Equal(await Read("MYDMSVN_CACHE01_FRESH_SQL"), await Read("MYDMSVN_CACHE01_UPGRADE_SQL"));
+        var fresh = await Read("MYDMSVN_CACHE01_FRESH_SQL");
+        Assert.Equal(SqlSchemaDefinitionFingerprint.Schema19Candidate, fresh);
+        Assert.Equal(fresh, await Read("MYDMSVN_CACHE01_UPGRADE_SQL"));
     }
 
     [Fact]
@@ -128,6 +131,9 @@ AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=t.object_id AND
         var runtimeString = Connection("MYDMSVN_CACHE01_RUNTIME_SQL");
         await using var runtime = new SqlConnection(runtimeString);
         await runtime.OpenAsync(token);
+        var validator = new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true,
+            requireDesktopApi: true, requirePermissionGeneration: true);
+        await validator.ValidateConnectionAsync(runtime, token);
         using (var check = new SqlCommand(@"
 SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(N'dbo.SecurityAuthorizationGeneration',N'OBJECT',N'SELECT'),0)=1
 AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.SecurityAuthorizationGeneration',N'OBJECT',N'INSERT'),0)=0
@@ -179,5 +185,113 @@ AND ISNULL(IS_ROLEMEMBER(N'db_owner'),0)=0 THEN 1 ELSE 0 END;", runtime))
             using var check = new SqlCommand("SELECT DisplayName FROM dbo.Users WHERE NormalizedUsername=N'CACHE01-PRESERVED';", db);
             Assert.Equal("Preserved user", await check.ExecuteScalarAsync(token));
         }
+    }
+
+    [Fact]
+    public async Task GenerationCapabilityRejectsDriftAndMissingReadGrant()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var db = new SqlConnection(Connection("MYDMSVN_CACHE01_UPGRADE_SQL"));
+        await db.OpenAsync(token);
+        async Task<bool> Compatible() =>
+            (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, token, requirePermissionGeneration: true)).IsCompatible;
+        Assert.True(await Compatible());
+        try
+        {
+            await Execute(db, "DISABLE TRIGGER dbo.TR_Users_SecurityAuthorizationGeneration ON dbo.Users;", token);
+            Assert.False(await Compatible());
+        }
+        finally
+        {
+            await Execute(db, "ENABLE TRIGGER dbo.TR_Users_SecurityAuthorizationGeneration ON dbo.Users;", token);
+        }
+        Assert.True(await Compatible());
+        // The definition hash excludes row contents; singleton proof must catch a missing row.
+        var before = await Generation(db, token);
+        try
+        {
+            await Execute(db, "DELETE dbo.SecurityAuthorizationGeneration WHERE Id=1;", token);
+            Assert.False(await Compatible());
+        }
+        finally
+        {
+            using var restore = new SqlCommand("INSERT dbo.SecurityAuthorizationGeneration(Id,Generation) VALUES(1,@generation);", db);
+            restore.Parameters.AddWithValue("@generation", before);
+            await restore.ExecuteNonQueryAsync(token);
+        }
+        Assert.True(await Compatible());
+        var validator = new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true,
+            requireDesktopApi: true, requirePermissionGeneration: true);
+        var runtimeString = Connection("MYDMSVN_CACHE01_RUNTIME_SQL");
+        await validator.ValidateAsync(runtimeString, token);
+        try
+        {
+            await Execute(db, "DENY SELECT ON OBJECT::dbo.SecurityAuthorizationGeneration TO cache01_runtime;", token);
+            var refusal = await Assert.ThrowsAsync<DesktopStartupException>(() => validator.ValidateAsync(runtimeString, token));
+            Assert.Equal("Security.WebRuntimePrincipalUnderprivileged", refusal.Code);
+        }
+        finally
+        {
+            await Execute(db, "REVOKE SELECT ON OBJECT::dbo.SecurityAuthorizationGeneration FROM cache01_runtime;", token);
+        }
+        await validator.ValidateAsync(runtimeString, token);
+    }
+
+    [Fact]
+    public async Task ConcurrentSecurityWritersKeepGenerationAndMutationsAtomic()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var source = Connection("MYDMSVN_CACHE01_UPGRADE_SQL");
+        await using var oracle = new SqlConnection(source);
+        await oracle.OpenAsync(token);
+        await Execute(oracle, @"INSERT dbo.Roles(RoleName,NormalizedRoleName)
+VALUES(N'cache01-race1',N'CACHE01-RACE1'),(N'cache01-race2',N'CACHE01-RACE2');", token);
+        var before = await Generation(oracle, token);
+        await using var writer1 = new SqlConnection(source);
+        await using var writer2 = new SqlConnection(source);
+        await writer1.OpenAsync(token);
+        await writer2.OpenAsync(token);
+        using var tx1 = writer1.BeginTransaction();
+        Assert.Equal(1, await Execute(writer1,
+            "UPDATE dbo.Roles SET IsActive=0 WHERE NormalizedRoleName=N'CACHE01-RACE1';", token, tx1));
+        var secondStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<int> SecondWriter()
+        {
+            using var tx2 = writer2.BeginTransaction();
+            secondStarted.SetResult(writer2.ServerProcessId);
+            var rows = await Execute(writer2,
+                "UPDATE dbo.Roles SET IsActive=0 WHERE NormalizedRoleName=N'CACHE01-RACE2';", token, tx2);
+            tx2.Commit();
+            return rows;
+        }
+        var second = SecondWriter();
+        try
+        {
+            var secondId = await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(8));
+            // Wait for the observed SQL blocking relationship, not an assumed sleep order.
+            using var wait = new SqlCommand(@"SELECT COUNT(*) FROM sys.dm_exec_requests
+WHERE session_id=@second AND blocking_session_id=@first AND wait_type LIKE N'LCK[_]M[_]%';", oracle);
+            wait.Parameters.AddWithValue("@second", secondId);
+            wait.Parameters.AddWithValue("@first", writer1.ServerProcessId);
+            while (Convert.ToInt32(await wait.ExecuteScalarAsync(limit.Token)) != 1)
+            {
+                Assert.False(second.IsCompleted, "Second writer completed before first transaction released the marker.");
+                await Task.Delay(25, limit.Token);
+            }
+            tx1.Rollback();
+        }
+        finally
+        {
+            if (tx1.Connection != null) tx1.Rollback();
+        }
+        Assert.Equal(1, await second.WaitAsync(TimeSpan.FromSeconds(15), token));
+        Assert.Equal(before + 1, await Generation(oracle, token));
+        using var check = new SqlCommand(@"SELECT COUNT(*) FROM dbo.Roles WHERE
+(NormalizedRoleName=N'CACHE01-RACE1' AND IsActive=1) OR
+(NormalizedRoleName=N'CACHE01-RACE2' AND IsActive=0);", oracle);
+        Assert.Equal(2, await check.ExecuteScalarAsync(token));
+        await Execute(oracle, "DELETE dbo.Roles WHERE NormalizedRoleName IN(N'CACHE01-RACE1',N'CACHE01-RACE2');", token);
     }
 }
