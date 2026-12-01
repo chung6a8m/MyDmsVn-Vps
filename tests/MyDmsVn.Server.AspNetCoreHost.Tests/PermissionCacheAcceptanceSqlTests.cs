@@ -1,5 +1,8 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Xml.Linq;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -12,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.Infrastructure.Identity;
@@ -680,5 +684,309 @@ VALUES(@session,@id,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD(ho
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
         output.WriteLine("CACHE01C_LOST_HTTP_ACK_JSON: " + JsonSerializer.Serialize(new { correlation = drop, audit, operation = lostOperation,
             generationBefore, generationAfter = await f.Generation(), journalRows = 1, securityResultRows = 1, auditRows = 1 }));
+    }
+
+    // Test-only decorator: use the actual SQL UoW and repositories, then
+    // terminate its verified disposable runtime session at the commit boundary.
+    private sealed class CommitBoundaryFaultFactory(IUnitOfWorkFactory inner, Action<IUnitOfWork> beforeCommit,
+        Action commitFailed) : IUnitOfWorkFactory
+    {
+        public IUnitOfWork Create() => new FaultedUnit(inner.Create(), beforeCommit, commitFailed);
+        public async Task<IUnitOfWork> CreateAsync(CancellationToken token) =>
+            new FaultedUnit(await inner.CreateAsync(token), beforeCommit, commitFailed);
+
+        private sealed class FaultedUnit(IUnitOfWork unit, Action<IUnitOfWork> fault, Action failed) : IUnitOfWork
+        {
+            public UnitOfWorkState State => unit.State;
+            public void BeginTransaction() => unit.BeginTransaction();
+            public T Repository<T>() where T : class => unit.Repository<T>();
+            public void Rollback() => unit.Rollback();
+            public void Dispose() => unit.Dispose();
+            public void Commit()
+            {
+                fault(unit);
+                try { unit.Commit(); }
+                catch { failed(); throw; }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ActualCommitFailureKeepsWarmPermissionAndNoFalseTerminalOutcome()
+    {
+        await using var f = new Fixture();
+        await f.Writer.OpenAsync(f.Token);
+        var admin = await f.User("-FAULT");
+        var member = await f.User("-MEMBER");
+        var role = await f.Role();
+        var adminSession = Guid.NewGuid();
+        var memberSession = Guid.NewGuid();
+        await SeedSession(f, admin, adminSession);
+        await SeedSession(f, member, memberSession);
+        await f.Execute("INSERT dbo.UserPermissions(UserId,PermissionKey,Granted) VALUES(@id,@key,1);", ("@id", admin), ("@key", PermissionKeys.SecurityRolesManage));
+        await f.Execute("INSERT dbo.UserRoles(UserId,RoleId) VALUES(@id,@role); INSERT dbo.RolePermissions(RoleId,PermissionKey) VALUES(@role,@key);",
+            ("@id", member), ("@role", role), ("@key", Key));
+        var before = await f.Generation();
+        var revision = await f.Scalar<long>("SELECT AssignmentRevision FROM dbo.Roles WHERE RoleId=@id;", ("@id", role));
+        var epoch = (await f.Scalar<Guid>("SELECT DeploymentEpoch FROM dbo.WebDeploymentState WHERE Id=1;")).ToString("D");
+        var operation = Guid.NewGuid();
+        var audit = Guid.NewGuid();
+        var correlation = Guid.NewGuid().ToString("N");
+        var proof = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var counts = new HttpCounts();
+        var armed = 0;
+        var killed = 0;
+        var failedCommit = 0;
+        var uncommittedRows = 0;
+        void Configure(IServiceCollection services)
+        {
+            ObserveHttp(f.Runtime, true, counts)(services);
+            var original = services.Single(x => x.ServiceType == typeof(IUnitOfWorkFactory));
+            services.Replace(ServiceDescriptor.Scoped<IUnitOfWorkFactory>(provider =>
+                new CommitBoundaryFaultFactory((IUnitOfWorkFactory)original.ImplementationFactory!(provider), unit =>
+                {
+                    if (Interlocked.Exchange(ref armed, 0) == 0) return;
+                    var context = Assert.IsAssignableFrom<ISqlExecutionContext>(unit);
+                    var connection = Assert.IsType<SqlConnection>(context.Connection);
+                    var transaction = Assert.IsType<SqlTransaction>(context.Transaction);
+                    using (var journal = new SqlCommand("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", connection, transaction))
+                    {
+                        journal.Parameters.AddWithValue("@id", operation);
+                        uncommittedRows = Assert.IsType<int>(journal.ExecuteScalar());
+                        Assert.Equal(1, uncommittedRows);
+                    }
+                    var spid = connection.ServerProcessId;
+                    using (var guard = new SqlCommand(@"SELECT COUNT(*) FROM sys.dm_exec_sessions
+WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime' AND session_id<>@@SPID;", f.Writer))
+                    {
+                        guard.Parameters.AddWithValue("@spid", spid);
+                        Assert.Equal(1, guard.ExecuteScalar());
+                    }
+                    using var kill = new SqlCommand("KILL " + spid.ToString(CultureInfo.InvariantCulture), f.Writer) { CommandTimeout = 15 };
+                    kill.ExecuteNonQuery();
+                    Interlocked.Increment(ref killed);
+                }, () => Interlocked.Increment(ref failedCommit))));
+        }
+        await using var api = await LiveFixture.StartAsync(realSql: (f.Runtime,
+            CurrentUser.Authenticated(admin, f.Name + "-FAULT", f.Name + "-FAULT", true), adminSession),
+            web45Enabled: true, catalogRowVersion: true, masterWriteKey: RandomNumberGenerator.GetBytes(32), configureRealSql: Configure);
+        var bearer = api.TokenFor(CurrentUser.Authenticated(member, f.Name + "-MEMBER", f.Name + "-MEMBER", true), memberSession);
+        const string check = "/api/v1/security/permissions/check?key=Catalog.Products.Read";
+        async Task WarmAllow()
+        {
+            using var response = await api.SendAsync("GET", check, null, bearerOverride: bearer);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(f.Token));
+            Assert.True(json.RootElement.GetProperty("data").GetProperty("isAllowed").GetBoolean());
+        }
+        await WarmAllow();
+        await WarmAllow();
+        Volatile.Write(ref armed, 1);
+        using (var failed = await api.SendAsync("POST", "/api/v1/security/mutations",
+            JsonSerializer.Serialize(new { target = 1, operation = 5, targetId = role, permissionKey = Key,
+                decision = false, expectedRevision = revision, correlationId = audit }),
+            operationKey: operation.ToString("D"), operationEpoch: epoch, operationFingerprint: proof,
+            masterWriteProtocol: MasterWriteProtocol.Version, correlationId: correlation))
+            Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Equal(1, killed);
+        Assert.Equal(1, failedCommit); // real unit.Commit() threw, not just a synthetic HTTP error
+        Assert.Equal(1, uncommittedRows);
+        Assert.Equal(before, await f.Generation());
+        Assert.Equal(revision, await f.Scalar<long>("SELECT AssignmentRevision FROM dbo.Roles WHERE RoleId=@id;", ("@id", role)));
+        Assert.Equal(0, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", operation)));
+        Assert.Equal(0, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.MasterWriteSecurityResult WHERE OperationId=@id;", ("@id", operation)));
+        Assert.Equal(0, await f.Scalar<int>("SELECT COUNT(*) FROM dbo.SecurityAuditEvents WHERE CorrelationId=@id;", ("@id", audit)));
+        Assert.True(await Policy(f.Raw, member, f.Name + "-MEMBER").IsAllowedAsync(Key, f.Token));
+        var snapshots = counts.Raw;
+        await WarmAllow();
+        Assert.Equal(snapshots, counts.Raw);
+        using (var response = await api.SendAsync("GET", "/api/v2/operations/" + operation.ToString("D") + "/resolution", null,
+            operationEpoch: epoch, operationFingerprint: proof, masterWriteProtocol: MasterWriteProtocol.Version))
+        {
+            Assert.False(response.IsSuccessStatusCode);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(f.Token));
+            Assert.Equal("Operation.NotObserved", body.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        output.WriteLine("CACHE01C_COMMIT_FAILURE_JSON: " + JsonSerializer.Serialize(new { correlation, audit, operation,
+            uncommittedRows, killed, failedCommit, generationBefore = before, generationAfter = await f.Generation(),
+            journalRows = 0, securityResultRows = 0, auditRows = 0, resolution = "Operation.NotObserved" }));
+    }
+
+    // Separate diagnostic workload: instrument actual SqlClient statements
+    // from the production raw/probe stores with server-side XE. No timing
+    // comparison uses this instrumented workload as its uninstrumented sample.
+    [Fact]
+    public async Task MeasureActualSqlStatementCostsAndGenerationLockTenure()
+    {
+        const int count = 200;
+        await using var f = new Fixture();
+        await f.Writer.OpenAsync(f.Token);
+        var id = await f.User("-XE");
+        await f.Grant(id, true);
+        var database = await f.Scalar<int>("SELECT DB_ID();");
+        var marker = await f.Scalar<int>("SELECT OBJECT_ID(N'dbo.SecurityAuthorizationGeneration');");
+        Assert.True(database > 4 && marker > 0);
+        var generation = await f.Generation();
+        for (var round = 1; round <= 3; round++)
+        {
+            var modes = new[] { "off", "cold", "warm" };
+            for (var offset = 0; offset < modes.Length; offset++)
+            {
+                var mode = modes[(round - 1 + offset) % modes.Length];
+                var prefix = "cache01c_" + Guid.NewGuid().ToString("N");
+                var rawApp = prefix + "_raw";
+                var probeApp = prefix + "_probe";
+                var writerApp = prefix + "_writer";
+                var blockedApp = prefix + "_blocked";
+                string Named(string source, string app, bool pool) =>
+                    new SqlConnectionStringBuilder(source) { ApplicationName = app, Pooling = pool }.ConnectionString;
+                var rawConnection = Named(f.Runtime, rawApp, true);
+                var probeConnection = Named(f.Runtime, probeApp, true);
+                var sql = new SqlIdentityStore(new SqlConnectionFactory(rawConnection));
+                var probe = new SqlPermissionGenerationReader(probeConnection);
+                using var warm = new PermissionSnapshotMemoryCache(new(true));
+                var warmStore = new CachedPermissionStore(sql, probe, warm);
+                for (var i = 0; i < 10; i++)
+                {
+                    Assert.True((await sql.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
+                    Assert.Equal(generation, await probe.ReadCurrentAsync(f.Token));
+                }
+                if (mode == "warm")
+                    Assert.True((await warmStore.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
+                var target = "/var/opt/mssql/log/" + prefix;
+                // Names and path are generated exclusively from a GUID. The
+                // session captures only this fixture's explicit app names.
+                await f.Execute($@"CREATE EVENT SESSION [{prefix}] ON SERVER
+ADD EVENT sqlserver.sql_statement_completed(
+    ACTION(sqlserver.client_app_name)
+    WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
+ADD EVENT sqlserver.lock_acquired(
+    ACTION(sqlserver.transaction_id)
+    WHERE (database_id={database} AND object_id={marker} AND [sqlserver].[client_app_name]=N'{writerApp}')),
+ADD EVENT sqlserver.lock_released(
+    ACTION(sqlserver.transaction_id)
+    WHERE (database_id={database} AND object_id={marker} AND [sqlserver].[client_app_name]=N'{writerApp}'))
+ADD TARGET package0.event_file(SET filename=N'{target}.xel', max_file_size=(8), max_rollover_files=(2))
+WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATENCY=1 SECONDS, STARTUP_STATE=OFF);");
+                try
+                {
+                    await f.Execute($"ALTER EVENT SESSION [{prefix}] ON SERVER STATE=START;");
+                    for (var i = 0; i < count; i++)
+                    {
+                        using var cold = mode == "cold" ? new PermissionSnapshotMemoryCache(new(true)) : null;
+                        IPermissionStore store = mode switch
+                        {
+                            "off" => sql,
+                            "cold" => new CachedPermissionStore(sql, probe, cold!),
+                            _ => warmStore
+                        };
+                        Assert.True((await store.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
+                    }
+
+                    // Observe a real blocking relationship on the marker
+                    // while a writer owns its transaction; release by rollback
+                    // only after SQL itself reports the lock wait.
+                    await using var writer = new SqlConnection(Named(
+                        Connection("MYDMSVN_CACHE01_UPGRADE_SQL"), writerApp, false));
+                    await writer.OpenAsync(f.Token);
+                    using var tx = writer.BeginTransaction();
+                    Task<long>? pending = null;
+                    long observedWaitMs = 0;
+                    try
+                    {
+                        using var change = new SqlCommand("UPDATE dbo.UserPermissions SET Granted=0 WHERE UserId=@id AND PermissionKey=@key;", writer, tx) { CommandTimeout = 15 };
+                        change.Parameters.AddWithValue("@id", id);
+                        change.Parameters.AddWithValue("@key", Key);
+                        Assert.Equal(1, await change.ExecuteNonQueryAsync(f.Token));
+                        var blocked = new SqlPermissionGenerationReader(Named(f.Runtime, blockedApp, false));
+                        pending = blocked.ReadCurrentAsync(f.Token);
+                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(f.Token);
+                        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+                        using var wait = new SqlCommand(@"SELECT CONVERT(bigint,ISNULL(MAX(r.wait_time),-1))
+FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
+WHERE s.program_name=@app AND r.blocking_session_id=@writer AND r.wait_type LIKE N'LCK[_]M[_]%';", f.Writer);
+                        wait.Parameters.AddWithValue("@app", blockedApp);
+                        wait.Parameters.AddWithValue("@writer", writer.ServerProcessId);
+                        while (true)
+                        {
+                            observedWaitMs = Assert.IsType<long>(await wait.ExecuteScalarAsync(deadline.Token));
+                            if (observedWaitMs >= 0) break;
+                            Assert.False(pending.IsCompleted, "Freshness probe escaped the uncommitted marker writer.");
+                            await Task.Delay(25, deadline.Token);
+                        }
+                    }
+                    finally { tx.Rollback(); }
+                    Assert.NotNull(pending);
+                    Assert.Equal(generation, await pending!.WaitAsync(TimeSpan.FromSeconds(15), f.Token));
+                    Assert.Equal(generation, await f.Generation());
+
+                    await f.Execute($"ALTER EVENT SESSION [{prefix}] ON SERVER STATE=STOP;");
+                    var events = new List<XElement>();
+                    using (var read = new SqlCommand("SELECT event_data FROM sys.fn_xe_file_target_read_file(@path,NULL,NULL,NULL);", f.Writer) { CommandTimeout = 30 })
+                    {
+                        read.Parameters.AddWithValue("@path", target + "*.xel");
+                        using var result = await read.ExecuteReaderAsync(f.Token);
+                        while (await result.ReadAsync(f.Token))
+                            events.Add(XElement.Parse(result.GetString(0)));
+                    }
+                    string Field(XElement e, string kind, string name, string element = "value") =>
+                        e.Elements(kind).Single(x => (string?)x.Attribute("name") == name).Element(element)!.Value;
+                    string Data(XElement e, string name) => Field(e, "data", name);
+                    long Number(XElement e, string name) => long.Parse(Data(e, name), CultureInfo.InvariantCulture);
+                    string Event(XElement e) => (string)e.Attribute("name")!;
+                    DateTimeOffset Time(XElement e) => DateTimeOffset.Parse((string)e.Attribute("timestamp")!, CultureInfo.InvariantCulture);
+                    var statements = events.Where(e => Event(e) == "sql_statement_completed").ToArray();
+                    object[] Capture(string app, string expectedSql, int expected)
+                    {
+                        var matched = statements.Where(e => Field(e, "action", "client_app_name") == app &&
+                            Data(e, "statement").Contains(expectedSql, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        Assert.Equal(expected, matched.Length);
+                        return matched.Select(e => (object)new { cpuUs = Number(e, "cpu_time"), logicalReads = Number(e, "logical_reads"),
+                            durationUs = Number(e, "duration") }).ToArray();
+                    }
+                    var raw = Capture(rawApp, "FROM dbo.Users AS u", mode == "warm" ? 0 : count);
+                    var probes = Capture(probeApp, "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)",
+                        mode == "off" ? 0 : mode == "cold" ? count * 2 : count);
+                    var acquired = new Dictionary<string, Queue<DateTimeOffset>>();
+                    var tenure = new List<double>();
+                    foreach (var e in events.Where(e => Event(e) is "lock_acquired" or "lock_released").OrderBy(Time))
+                    {
+                        // Match the actual exclusive marker lock by transaction,
+                        // lock mode, resource type and resource coordinates.
+                        var lockMode = Field(e, "data", "mode", "text");
+                        if (lockMode != "X" && lockMode != "Exclusive") continue;
+                        var key = string.Join("|", Field(e, "action", "transaction_id"), Data(e, "resource_type"),
+                            Data(e, "resource_0"), Data(e, "resource_1"), Data(e, "resource_2"), Data(e, "mode"));
+                        if (Event(e) == "lock_acquired")
+                        {
+                            if (!acquired.TryGetValue(key, out var times))
+                                acquired.Add(key, times = new Queue<DateTimeOffset>());
+                            times.Enqueue(Time(e));
+                        }
+                        else
+                        {
+                            Assert.True(acquired.TryGetValue(key, out var times) && times.Count > 0, "Unpaired marker lock release.");
+                            var duration = (Time(e) - times!.Dequeue()).TotalMilliseconds;
+                            Assert.True(duration >= 0);
+                            tenure.Add(duration);
+                        }
+                    }
+                    Assert.NotEmpty(tenure);
+                    Assert.All(acquired.Values, q => Assert.Empty(q));
+                    output.WriteLine("CACHE01C_SQL_XE_JSON: " + JsonSerializer.Serialize(new { round, mode, checks = count,
+                        raw, probes, markerExclusiveLockMs = tenure, observedWaitMs,
+                        scope = "SQL statement-completed counters and paired exclusive marker locks; separate diagnostic workload" }));
+                }
+                finally
+                {
+                    await f.Execute($"DROP EVENT SESSION [{prefix}] ON SERVER;");
+                    using var rawPool = new SqlConnection(rawConnection);
+                    using var probePool = new SqlConnection(new SqlConnectionStringBuilder(probeConnection)
+                        { Enlist = false, ApplicationIntent = ApplicationIntent.ReadWrite }.ConnectionString);
+                    SqlConnection.ClearPool(rawPool);
+                    SqlConnection.ClearPool(probePool);
+                }
+            }
+        }
     }
 }

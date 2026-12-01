@@ -384,7 +384,7 @@ jobs:
           import json, pathlib, xml.etree.ElementTree as X
           root = X.parse("../../cache01c-acceptance.trx")
           counters = root.find(".//{*}Counters").attrib
-          assert counters["total"] == counters["passed"] == counters["executed"] == "9"
+          assert counters["total"] == counters["passed"] == counters["executed"] == "11"
           assert counters["failed"] == counters["notExecuted"] == "0"
           rows = []
           for line in "".join(root.getroot().itertext()).splitlines():
@@ -415,6 +415,29 @@ jobs:
               assert (row["probes"],row["rawSnapshots"]) == expected
           pathlib.Path("../../cache01c-http-benchmark.json").write_text(json.dumps(http_rows, indent=2))
           print("CACHE01C_HTTP_MEASUREMENTS_RECORDED: loopback Kestrel; off/warm 200 samples each and one first cold request per round.")
+          def read_rows(prefix):
+              result = []
+              for line in "".join(root.getroot().itertext()).splitlines():
+                  if prefix in line:
+                      row, _ = json.JSONDecoder().raw_decode(line.split(prefix,1)[1])
+                      result.append(row)
+              return result
+          xe = read_rows("CACHE01C_SQL_XE_JSON: ")
+          assert len(xe) == 9
+          assert {(r["round"],r["mode"]) for r in xe} == {(n,m) for n in range(1,4) for m in ("off","cold","warm")}
+          for row in xe:
+              assert row["checks"] == 200
+              assert (len(row["probes"]),len(row["raw"])) == {"off":(0,200),"cold":(400,200),"warm":(200,0)}[row["mode"]]
+              assert all(v[k] >= 0 for v in row["probes"] + row["raw"] for k in ("cpuUs","logicalReads","durationUs"))
+              assert row["markerExclusiveLockMs"] and all(v >= 0 for v in row["markerExclusiveLockMs"])
+              assert row["observedWaitMs"] >= 0
+          pathlib.Path("../../cache01c-sql-xe.json").write_text(json.dumps(xe, indent=2))
+          recovery = read_rows("CACHE01C_LOST_HTTP_ACK_JSON: ") + read_rows("CACHE01C_COMMIT_FAILURE_JSON: ")
+          assert len(recovery) == 2 and all(r["correlation"] and r["operation"] for r in recovery)
+          assert recovery[0]["journalRows"] == recovery[0]["securityResultRows"] == recovery[0]["auditRows"] == 1
+          assert recovery[1]["journalRows"] == recovery[1]["securityResultRows"] == recovery[1]["auditRows"] == 0
+          assert recovery[1]["failedCommit"] == 1 and recovery[1]["resolution"] == "Operation.NotObserved"
+          pathlib.Path("../../cache01c-recovery.json").write_text(json.dumps(recovery, indent=2))
           PY
 
       - name: Preserve CACHE01A candidate SQL evidence
@@ -429,6 +452,8 @@ jobs:
             cache01c-acceptance.trx
             cache01c-store-benchmark.json
             cache01c-http-benchmark.json
+            cache01c-sql-xe.json
+            cache01c-recovery.json
             cache01-baseline-*.trx
             cache01-baseline.json
           if-no-files-found: warn
