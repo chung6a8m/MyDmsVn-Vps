@@ -12,12 +12,12 @@ CROSS APPLY sys.fn_my_permissions(QUOTENAME(candidate.name), N'SCHEMA') AS schem
 OR EXISTS (SELECT 1 FROM sys.objects AS candidate
 INNER JOIN sys.schemas AS ownerSchema ON ownerSchema.schema_id = candidate.schema_id
 CROSS APPLY sys.fn_my_permissions(QUOTENAME(ownerSchema.name) + N'.' + QUOTENAME(candidate.name), N'OBJECT') AS objectPermission WHERE candidate.is_ms_shipped = 0 AND candidate.parent_object_id = 0 AND objectPermission.permission_name IN (N'SELECT', N'INSERT', N'UPDATE', N'DELETE')
-AND NOT (ownerSchema.name = N'dbo' AND ((objectPermission.permission_name = N'SELECT' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'MasterWriteJournal',N'MasterWriteSecurityResult',N'MasterWriteTerminalAudit')) OR (objectPermission.permission_name = N'SELECT' AND candidate.name IN (N'Users', N'Roles', N'UserRoles', N'RolePermissions', N'UserPermissions', N'Products', N'Warehouses', N'Employees', N'Customers', N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'SchemaVersions', N'SystemSecuritySettings', N'WebAuthSessions', N'WebRefreshTokens', N'WebDeploymentState', N'WebOperationJournal', N'WebOperationTerminalAudit')) OR (objectPermission.permission_name = N'INSERT' AND (candidate.name IN (N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens', N'WebOperationJournal') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')))) OR (objectPermission.permission_name = N'UPDATE' AND (candidate.name IN (N'Users', N'GoodsReceipts', N'GoodsReceiptNumberSequence', N'SalesReceipts', N'SalesReceiptLines', N'SalesReceiptNumberSequence', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')))) OR (objectPermission.permission_name = N'DELETE' AND candidate.name IN (N'GoodsReceiptLines', N'SalesReceiptLines')))))
+AND NOT (ownerSchema.name = N'dbo' AND ((objectPermission.permission_name = N'SELECT' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'MasterWriteJournal',N'MasterWriteSecurityResult',N'MasterWriteTerminalAudit')) OR (objectPermission.permission_name = N'SELECT' AND candidate.name IN (N'Users', N'Roles', N'UserRoles', N'RolePermissions', N'UserPermissions', N'Products', N'Warehouses', N'Employees', N'Customers', N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'SchemaVersions', N'SystemSecuritySettings', N'SecurityAuthorizationGeneration', N'WebAuthSessions', N'WebRefreshTokens', N'WebDeploymentState', N'WebOperationJournal', N'WebOperationTerminalAudit')) OR (objectPermission.permission_name = N'INSERT' AND (candidate.name IN (N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens', N'WebOperationJournal') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')))) OR (objectPermission.permission_name = N'UPDATE' AND (candidate.name IN (N'Users', N'GoodsReceipts', N'GoodsReceiptNumberSequence', N'SalesReceipts', N'SalesReceiptLines', N'SalesReceiptNumberSequence', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND candidate.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')))) OR (objectPermission.permission_name = N'DELETE' AND candidate.name IN (N'GoodsReceiptLines', N'SalesReceiptLines')))))
 OR EXISTS (SELECT 1 FROM sys.tables AS ownerTable
 INNER JOIN sys.schemas AS ownerSchema ON ownerSchema.schema_id = ownerTable.schema_id
 INNER JOIN sys.columns AS candidate ON candidate.object_id = ownerTable.object_id
 CROSS APPLY (VALUES (N'SELECT'), (N'UPDATE')) AS checkedPermission(permission_name) WHERE ownerTable.is_ms_shipped = 0 AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(ownerSchema.name) + N'.' + QUOTENAME(ownerTable.name), N'OBJECT', checkedPermission.permission_name, candidate.name, N'COLUMN'), 0) = 1
-AND NOT (ownerSchema.name = N'dbo' AND ((checkedPermission.permission_name = N'SELECT' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND ownerTable.name IN (N'MasterWriteJournal',N'MasterWriteSecurityResult',N'MasterWriteTerminalAudit')) OR (checkedPermission.permission_name = N'SELECT' AND ownerTable.name IN (N'Users', N'Roles', N'UserRoles', N'RolePermissions', N'UserPermissions', N'Products', N'Warehouses', N'Employees', N'Customers', N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'SchemaVersions', N'SystemSecuritySettings', N'WebAuthSessions', N'WebRefreshTokens', N'WebDeploymentState', N'WebOperationJournal', N'WebOperationTerminalAudit')) OR (checkedPermission.permission_name = N'UPDATE' AND (ownerTable.name IN (N'GoodsReceipts', N'SalesReceipts', N'SalesReceiptLines', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND ownerTable.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')) OR (ownerTable.name = N'Users' AND candidate.name IN (N'PasswordHash', N'PasswordSalt', N'PasswordAlgorithm', N'UpdatedAtUtc', N'UpdatedByUserId')))))))
+AND NOT (ownerSchema.name = N'dbo' AND ((checkedPermission.permission_name = N'SELECT' AND ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND ownerTable.name IN (N'MasterWriteJournal',N'MasterWriteSecurityResult',N'MasterWriteTerminalAudit')) OR (checkedPermission.permission_name = N'SELECT' AND ownerTable.name IN (N'Users', N'Roles', N'UserRoles', N'RolePermissions', N'UserPermissions', N'Products', N'Warehouses', N'Employees', N'Customers', N'GoodsReceipts', N'GoodsReceiptLines', N'SalesReceipts', N'SalesReceiptLines', N'StockValuationEntries', N'StockLedger', N'StockBalances', N'SchemaVersions', N'SystemSecuritySettings', N'SecurityAuthorizationGeneration', N'WebAuthSessions', N'WebRefreshTokens', N'WebDeploymentState', N'WebOperationJournal', N'WebOperationTerminalAudit')) OR (checkedPermission.permission_name = N'UPDATE' AND (ownerTable.name IN (N'GoodsReceipts', N'SalesReceipts', N'SalesReceiptLines', N'StockBalances', N'WebAuthSessions', N'WebRefreshTokens') OR (ISNULL(IS_ROLEMEMBER(N'MyDmsVnDesktopApiRuntimeRole'),0)=1 AND ownerTable.name IN (N'Products', N'Warehouses', N'Employees', N'Customers')) OR (ownerTable.name = N'Users' AND candidate.name IN (N'PasswordHash', N'PasswordSalt', N'PasswordAlgorithm', N'UpdatedAtUtc', N'UpdatedByUserId')))))))
 OR EXISTS (SELECT 1 FROM sys.objects AS candidate
 INNER JOIN sys.schemas AS ownerSchema ON ownerSchema.schema_id = candidate.schema_id
 CROSS APPLY sys.fn_my_permissions(QUOTENAME(ownerSchema.name) + N'.' + QUOTENAME(candidate.name), N'OBJECT') AS objectPermission WHERE candidate.is_ms_shipped = 0 AND objectPermission.permission_name IN (N'ALTER', N'CONTROL', N'TAKE OWNERSHIP'))
@@ -57,6 +57,8 @@ GRANT SELECT ON OBJECT::dbo.StockLedger TO MyDmsVnWebRuntimeRole;
 GRANT SELECT ON OBJECT::dbo.StockBalances TO MyDmsVnWebRuntimeRole;
 GRANT SELECT ON OBJECT::dbo.SchemaVersions TO MyDmsVnWebRuntimeRole;
 GRANT SELECT ON OBJECT::dbo.SystemSecuritySettings TO MyDmsVnWebRuntimeRole;
+IF OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NOT NULL
+    GRANT SELECT ON OBJECT::dbo.SecurityAuthorizationGeneration TO MyDmsVnWebRuntimeRole;
 GRANT SELECT ON OBJECT::dbo.WebAuthSessions TO MyDmsVnWebRuntimeRole;
 GRANT SELECT ON OBJECT::dbo.WebRefreshTokens TO MyDmsVnWebRuntimeRole;
 GRANT INSERT ON OBJECT::dbo.SalesReceipts TO MyDmsVnWebRuntimeRole;
@@ -84,6 +86,7 @@ BEGIN
     GRANT SELECT, INSERT ON OBJECT::dbo.WebOperationJournal TO MyDmsVnWebRuntimeRole;
 END;
 
+DECLARE @generation bit=CASE WHEN OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NULL THEN 0 ELSE 1 END;
 DECLARE @journal bit=CASE WHEN OBJECT_ID(N'dbo.WebOperationJournal',N'U') IS NULL THEN 0 ELSE 1 END;
 DECLARE @missing int;
 EXECUTE AS USER=N'$(WebRuntimeUser)';
@@ -111,6 +114,7 @@ SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'StockBalances',N'SELECT'),
 (N'SchemaVersions',N'SELECT'),
 (N'SystemSecuritySettings',N'SELECT'),
+(N'SecurityAuthorizationGeneration',N'SELECT'),
 (N'WebAuthSessions',N'SELECT'),
 (N'WebRefreshTokens',N'SELECT'),
 (N'SalesReceipts',N'INSERT'),
@@ -131,6 +135,7 @@ SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'WebOperationJournal',N'SELECT'),
 (N'WebOperationJournal',N'INSERT') ) required(object_name,permission_name)
 WHERE (@journal=1 OR required.object_name NOT IN(N'WebDeploymentState',N'WebOperationJournal')) AND
+(@generation=1 OR required.object_name<>N'SecurityAuthorizationGeneration') AND
 (ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.object_name,N'OBJECT',required.permission_name),0)<>1 OR
 (required.permission_name IN(N'SELECT',N'UPDATE') AND EXISTS(SELECT 1 FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'dbo.'+required.object_name)
 AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.object_name,N'OBJECT',required.permission_name,c.name,N'COLUMN'),0)<>1))))

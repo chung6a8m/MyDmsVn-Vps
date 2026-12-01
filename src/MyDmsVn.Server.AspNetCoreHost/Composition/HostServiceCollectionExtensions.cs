@@ -19,6 +19,16 @@ internal static class HostServiceCollectionExtensions
     {
         var deployment = HostOptionsRegistration.Read(configuration);
         var options = deployment.Web;
+        // Schema capability selection is independent of the future cache flag.
+        // The old exact schema modes remain supported; no automatic migration.
+        var generationSetting = configuration["MYDMSVN_PERMISSION_GENERATION_SCHEMA"];
+        if (generationSetting != null && generationSetting != "enabled" && generationSetting != "disabled")
+            throw new InvalidOperationException("Invalid permission generation schema setting.");
+        var requirePermissionGeneration = generationSetting == "enabled";
+        if (requirePermissionGeneration && (!options.Web5Enabled || !options.DesktopApiEnabled ||
+            configuration["MYDMSVN_MASTER_WRITE_REQUIRED"] != "enabled" ||
+            configuration["MYDMSVN_CATALOG_ROWVERSION"] != "enabled"))
+            throw new InvalidOperationException("Permission generation schema requires the coordinated Catalog rowversion and Master Write deployment.");
 
         services.AddServerApplication(deployment.SuperuserUsername).AddHttpRequestIdentity();
         services.AddProductionGeneratedMediator();
@@ -69,14 +79,16 @@ internal static class HostServiceCollectionExtensions
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
-                    requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion)
+                    requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion,
+                    requirePermissionGeneration: requirePermissionGeneration)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));
         services.AddSingleton<IRuntimeSqlPrincipalValidator>(new SqlWebRuntimePrincipalValidator(
             requireJournal: options.Web4Enabled,
             requireResolution: options.Web5Enabled,
-            requireDesktopApi: options.DesktopApiEnabled));
+            requireDesktopApi: options.DesktopApiEnabled,
+            requirePermissionGeneration: requirePermissionGeneration));
         services.AddSingleton<ISuperuserBindingValidator, SqlSuperuserBindingValidator>();
         services.AddVps10NativeApi();
         return services;

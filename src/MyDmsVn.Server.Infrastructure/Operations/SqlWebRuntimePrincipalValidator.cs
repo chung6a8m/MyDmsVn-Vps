@@ -11,8 +11,9 @@ public sealed class SqlWebRuntimePrincipalValidator : IRuntimeSqlPrincipalValida
     private readonly bool _requireJournal;
     private readonly bool _requireResolution;
     private readonly bool _requireDesktopApi;
-    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false)
-    { _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
+    private readonly bool _requirePermissionGeneration;
+    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false, bool requirePermissionGeneration = false)
+    { _requirePermissionGeneration = requirePermissionGeneration; _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
     private const string MissingPermissionSql = @"SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION'),0)<>1 OR EXISTS (
 SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'Roles',N'SELECT'),
@@ -172,6 +173,21 @@ THEN 1 ELSE 0 END;";
         }
 
         var elevated = EffectiveElevatedPermissionSql(_requireResolution, _requireDesktopApi);
+        if (_requirePermissionGeneration)
+        {
+            // Only the exact marker's SELECT is allowed. UPDATE/INSERT/DELETE, ALTER,
+            // column-level mutation and all existing broad-privilege prohibitions remain.
+            elevated = elevated.Replace("N'SchemaVersions', N'SystemSecuritySettings', N'WebAuthSessions',",
+                "N'SchemaVersions', N'SystemSecuritySettings', N'SecurityAuthorizationGeneration', N'WebAuthSessions',");
+            using var markerGrant = SqlRead.Command(connection, null, @"
+SELECT CASE WHEN OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NOT NULL
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.SecurityAuthorizationGeneration',N'OBJECT',N'SELECT'),0)=1
+AND NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.SecurityAuthorizationGeneration')
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.SecurityAuthorizationGeneration',N'OBJECT',N'SELECT',name,N'COLUMN'),0)<>1)
+THEN 1 ELSE 0 END;");
+            if (Convert.ToInt32(await markerGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+                throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged", "Permission generation requires restricted read authority.");
+        }
         if (_requireResolution && _requireDesktopApi)
         {
             using var availability = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.MasterWriteJournal',N'U');");

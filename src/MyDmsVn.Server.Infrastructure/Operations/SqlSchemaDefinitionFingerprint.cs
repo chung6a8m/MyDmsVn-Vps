@@ -14,6 +14,30 @@ public static class SqlSchemaDefinitionFingerprint
     // SQL2022 fresh schema17 observed in run 46557743045; candidate only.
     // Schema17 is an intermediate migration candidate, not a production Host admission.
     public const string Schema17Candidate = "BB47BE514AB4EE1035D6B644DDECA9F697C93735B4F310A319564AA885E38F2D";
+    // Exact full schema19: fresh, upgrade and re-entry observed
+    // on SQL2022 in run 46592975710, job 142455221447 (HEAD cd8740f).
+    // Never derive the expected value from the target at admission.
+    public const string Schema19 = "A00462D5AC834DCB80227DB185E424395D356F1463B51D7DAAA80D2691EE4D4A";
+    public static async Task<string?> ReadSecurityAuthorizationGenerationSchemaAsync(
+        SqlConnection connection, CancellationToken cancellationToken)
+    {
+        var full = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(full, Schema19, StringComparison.Ordinal)) return null;
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 30;
+        command.CommandText = @"SELECT CASE WHEN
+(SELECT COUNT_BIG(*) FROM dbo.SecurityAuthorizationGeneration)=1
+AND EXISTS(SELECT 1 FROM dbo.SecurityAuthorizationGeneration WHERE Id=1 AND Generation>=0)
+AND EXISTS(SELECT 1 FROM sys.schemas WHERE name=N'dbo' AND principal_id=DATABASE_PRINCIPAL_ID(N'dbo'))
+AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE schema_id=SCHEMA_ID(N'dbo')
+AND name IN(N'SecurityAuthorizationGeneration',N'Users',N'Roles',N'UserRoles',N'UserPermissions',N'RolePermissions',N'SystemSecuritySettings',
+N'TR_Users_SecurityAuthorizationGeneration',N'TR_Roles_SecurityAuthorizationGeneration',N'TR_UserRoles_SecurityAuthorizationGeneration',
+N'TR_UserPermissions_SecurityAuthorizationGeneration',N'TR_RolePermissions_SecurityAuthorizationGeneration',N'TR_SystemSecuritySettings_SecurityAuthorizationGeneration')
+AND principal_id IS NOT NULL AND principal_id<>DATABASE_PRINCIPAL_ID(N'dbo'))
+THEN 1 ELSE 0 END;";
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 1 ? full : null;
+    }
+
     // Full native fingerprint observed on SQL2022 fresh, upgrade and re-entry
     // in run 46564910125, job 142361375259 (HEAD 410d236).
     public const string Schema18 = "5F3D0B4A2CD9B904B8A48A1F6C3F2BBAEFC2918D4E0AF7D4B679E9716568451C";

@@ -21,6 +21,7 @@
        or a second SQL runner that could silently diverge from exact13. -->
   <ItemGroup>
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/DatabaseMigrationRunner.cs" Link="Original/DatabaseMigrationRunner.cs"/>
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/DatabaseMigrationPrincipalValidator.cs" Link="Original/DatabaseMigrationPrincipalValidator.cs"/>
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/MigrationConnectionManager.cs" Link="Original/MigrationConnectionManager.cs"/>
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/Schema9MaintenanceValidator.cs" Link="Original/Schema9MaintenanceValidator.cs"/>
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/Schema10WebMaintenanceValidator.cs" Link="Original/Schema10WebMaintenanceValidator.cs"/>

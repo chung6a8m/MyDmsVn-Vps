@@ -141,6 +141,9 @@ public sealed class Vps10HostCompositionTests
     [InlineData("MYDMSVN_WEB_SUPERUSER_USERNAME", null)]
     [InlineData("MYDMSVN_WEB6_RESEND_ELIGIBILITY", "receipt-v1")]
     [InlineData("ASPNETCORE_FORWARDEDHEADERS_ENABLED", "true")]
+    [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "")]
+    [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "ENABLED")]
+    [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "enabled")]
     public void Invalid_deployment_refuses_composition_before_startup(string key, string? value)
     {
         var settings = Settings("web5");

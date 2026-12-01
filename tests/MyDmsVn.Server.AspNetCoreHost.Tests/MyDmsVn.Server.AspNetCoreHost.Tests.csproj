@@ -18,6 +18,18 @@
   <ItemGroup Condition="'$(MasterWriteSql)' != 'true'">
     <!-- SQL execution is separately required by the disposable schema14 workflow. -->
     <Compile Remove="MasterWrite*SqlTests.cs" />
+    <Compile Remove="PermissionCache*SqlTests.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MasterWriteSql)' == 'true'">
+    <!-- Test-only compile of the production CLI command/engine sources against
+         disposable SQL2022. No alternate authorization implementation. -->
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/DatabaseMigrationPrincipalValidator.cs" Link="SecurityCli/DatabaseMigrationPrincipalValidator.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/MaintenanceSql.cs" Link="SecurityCli/MaintenanceSql.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/ProvisioningSecretReader.cs" Link="SecurityCli/ProvisioningSecretReader.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/SuperuserBootstrap.cs" Link="SecurityCli/SuperuserBootstrap.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/SuperuserBootstrapCommand.cs" Link="SecurityCli/SuperuserBootstrapCommand.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/SuperuserMaintenanceEngine.cs" Link="SecurityCli/SuperuserMaintenanceEngine.cs" />
+    <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/SuperuserMaintenanceCommand.cs" Link="SecurityCli/SuperuserMaintenanceCommand.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
     <!-- This suite exercises real Windows ACLs, handles and process locking.

@@ -182,3 +182,9 @@ public sealed class CatalogConflict018 : ImmutableSqlMigration
 {
     protected override string ScriptName => "018_CatalogConflictTerminal.sql";
 }
+
+[Migration(19, "019_SecurityAuthorizationGeneration.sql")]
+public sealed class SecurityAuthorizationGeneration019 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "019_SecurityAuthorizationGeneration.sql";
+}
