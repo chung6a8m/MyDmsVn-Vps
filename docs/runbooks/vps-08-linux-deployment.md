@@ -104,7 +104,7 @@ For the new Catalog rowversion/Master Write product profile, prepare exact schem
 
 ## Optional native permission cache (VPS-CACHE-01B)
 
-The cache remains disabled by default. Use the following settings only with a source/package whose CACHE-01B acceptance has been verified, an exact schema19-capable deployment and the restricted runtime SQL principal already admitted by the Host:
+The cache remains disabled by default. Use the following settings only with a source/package whose exact CACHE-01C candidate acceptance and measured benefit have been verified, an exact schema19-capable deployment and the restricted runtime SQL principal already admitted by the Host:
 
 | Setting | Default | Allowed |
 | --- | --- | --- |
@@ -114,4 +114,4 @@ The cache remains disabled by default. Use the following settings only with a so
 
 The size is accounted cache-entry weight, not process RSS. Every hit probes committed Security generation in SQL; the session and transaction authorization paths remain live. No stale fallback on a failed probe. Settings are captured on restart. The meter `MyDmsVn.PermissionCache` emits operation counts and durations with fixed outcome/stage labels, not user/permission identifiers. No new metrics exporter or external listener is introduced.
 
-Leave the Windows launcher and delivered profiles cache-off unless a later explicitly verified package/profile supports opt-in. Disabling via restart returns shared permission checks to the raw SQL store; it does not remove schema19 or its triggers. Drain/stop the Host before database restore, replacement, history rewind or trigger-bypassing maintenance. Verify schema and privileges before restarting with a new cache scope. See [design](../architecture/permissions-memory-cache.md). This candidate does not establish performance benefit, production acceptance, multi-Host support or a B trial.
+Leave the Windows launcher and delivered profiles cache-off unless a later explicitly verified package/profile supports opt-in. Disabling via restart returns shared permission checks to the raw SQL store; it does not remove schema19 or its triggers. Drain/stop the Host before database restore, replacement, history rewind or trigger-bypassing maintenance. Verify schema and privileges before restarting with a new cache scope. See [design](../architecture/permissions-memory-cache.md). Use the [permission cache handoff and measurement guide](permission-cache-handoff.md) for the acceptance evidence, startup/refusal and maintenance checklist. Do not infer production benefit from the cache's unit tests, or equate A verification with B or customer deployment.

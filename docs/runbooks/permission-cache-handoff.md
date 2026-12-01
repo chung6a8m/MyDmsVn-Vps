@@ -1,0 +1,34 @@
+# Permission cache handoff — VPS-CACHE-01C candidate
+
+Authority: [OWN-VPS-07](../decisions/OWN-VPS-07.md), [design](../architecture/permissions-memory-cache.md), [roadmap](../roadmap/vps-cache-01-permissions.md). One native .NET 10 Host only. The Windows launcher remains cache-off; no Desktop or database migration behavior changes in this increment.
+
+## Admission and package identity
+
+Select a reviewed binary from the successful exact-SHA [Linux package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/vps-08-linux-deploy.yml) or [Windows package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/windows-laptop-trial.yml). Record full source SHA, manifest digest, SQL engine and schema19 fingerprint, restricted principal and CI/benchmark artifact links. Use the existing [Linux deployment](vps-08-linux-deployment.md), [database preparation](prepare-trial-database.md) and [Windows trial](laptop-product-trial.md) procedures. The 01C branch is a candidate, not an approved package; record actual artifact identity at final review. Never edit the extracted package or store secrets in the manifest.
+
+## Enable/disable on Linux
+
+Keep disabled until the exact candidate's correctness, measurement and handoff gates are verified and the operator chooses opt-in. Drain/stop the Host; verify schema19 and maintained read-only runtime grants through the guarded tooling. The native Host requires the coordinated schema19 flags and validates capability/principal before listening. No migration or downgrade on startup.
+
+Use the private systemd runtime environment (not a public example or a command line containing secrets):
+
+| Setting | Default | Opt-in |
+| --- | --- | --- |
+| MYDMSVN_PERMISSION_GENERATION_SCHEMA | deployment-specific | enabled on exact schema19 |
+| MYDMSVN_PERMISSION_CACHE | disabled | enabled |
+| MYDMSVN_PERMISSION_CACHE_TTL_SECONDS | 300 | integer 1..3600 |
+| MYDMSVN_PERMISSION_CACHE_SIZE_MIB | 16 | integer 1..256 |
+
+Restart and verify service identity, health, login/session, explicit permission check, protected command and capabilities using a controlled test account. Perform grant/revoke only in a designated non-production test database. Check that new requests after commit see the new permission. Never use a protected/production system as the disposable CI test target. TTL controls residence, not freshness; size is accounting, not RSS.
+
+To disable, drain, set MYDMSVN_PERMISSION_CACHE=disabled and restart. The runtime returns to the raw SQL authorization store; schema19 and its triggers remain. Do not downgrade schema. Failed startup/probe is an error, not permission denial or a reason to use cached grants. Use sanitized correlation IDs and the existing security/audit procedures.
+
+## Restore, target change and maintenance
+
+Drain and stop all requests before history rewind, restore, database replacement, or maintenance that can bypass triggers. Do not retain the old cache, switch live targets, disable triggers while serving, or manually reset the generation. Verify backup/restore and exact schema, enabled triggers, singleton, restricted grants and target identity. Restart with a fresh Host scope only after successful validation. No public flush endpoint. The disposable history simulation is not a physical backup/restore rehearsal.
+
+## Measurement evidence and limits
+
+The dedicated 01C SQL test gate requires exact executed/passed counts and preserves cache01c-acceptance.trx and cache01c-store-benchmark.json in the schema19 candidate artifact. Each of three rotated rounds measures 200 checks per mode against the same restricted SQL target and actor/key: off (0 probes, 200 raw snapshots), cold (400 probes, 200 raw snapshots), warm after one fill (200 probes, 0 raw snapshots). Scope allocation is outside the cold timing; managed memory/allocation/GC counters describe the process, not cache-only RSS. Preserve every sample and report p50/p95/p99 by round. The separate existing schema18/schema19 cache-off baseline records trigger/write costs. No thresholds assert a speedup.
+
+These first measurements are store-only. Full HTTP/session counts, SQL query logical reads/CPU and lock timing per mode, mixed user/key and simultaneous writer workload, actual Host/CLI/lost-ACK consumer acceptance and final package identity remain explicit acceptance work before 01C closeout. A post-COMMIT SQL error test is not a network lost-ACK test. Do not infer production benefit or claim unexecuted results. B: NOT REQUESTED; C/D deployment is not authorized by this candidate.
