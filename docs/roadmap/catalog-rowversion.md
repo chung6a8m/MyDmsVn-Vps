@@ -3,7 +3,7 @@
 Owner request: 2026-12-01. Base: `529063673120b91bd2f950d74fe0b14baecfae20` (PR #60 merged).
 Scope: Products, Warehouses, Employees and Customers. A work; B NOT REQUESTED.
 
-## RV-01 — SQL and wire foundation (draft, NOT VERIFIED)
+## RV-01 — SQL and wire foundation (CI VERIFIED on 58a5767)
 
 - Proposed schema17 adds exactly one SQL Server-generated, non-null, eight-byte
   rowversion column per Catalog table. Existing business data stays intact.
@@ -18,7 +18,31 @@ Scope: Products, Warehouses, Employees and Customers. A work; B NOT REQUESTED.
   CI selection. No compile, runtime or SQL PASS is claimed before inspecting
   actual final-HEAD CI.
 
-## RV-02 — activate schema17 and end-to-end Catalog concurrency
+## RV-02A — guarded schema17 migration and SQL fingerprint candidate
+
+Implemented in a stacked draft; NOT VERIFIED. Actual RV-01 proof: 12/12 workflow success,
+1274/1274 Host tests and 4/4 dedicated master-write SQL tests on `58a5767`:
+[real SQL run](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46556401689).
+No B trial requested.
+
+The version17 migration is registered in FluentMigrator and appends to both journals.
+The CLI permits schema17 ONLY in the existing disposable TLS SQL CI environment.
+Host schema admission remains unchanged; no deployed database may be upgraded by this draft.
+CI verifies fresh, exact16 upgrade, forced fault rollback, re-entry, preservation of all
+four Catalog rows, equal full fingerprints, and explicit Host refusal of schema17.
+The candidate discovery proof checks all four rowversion column definitions and
+compares the rest of the schema to the immutable schema16 fingerprint. It emits the full
+schema17 fingerprint for pinning; it is not a replacement for the full runtime fingerprint.
+No guessed fingerprint is accepted. The first CI run on `1b2ac90` observed
+`BB47BE514AB4EE1035D6B644DDECA9F697C93735B4F310A319564AA885E38F2D` for the fresh schema17 path, but failed before the upgrade path at
+SQL error 1934 (sqlcmd QUOTED_IDENTIFIER OFF during Employees seed).
+[Original SQL log](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46557743045/job/142336972011).
+The review fix pins this observed candidate hash (not Host admission), makes seed
+DML atomic with the required SQL SET profile, requires the actual injected SQL
+51750 rollback result and exact schema16 recheck, adds non-CI refusal evidence
+and a schema-drift negative test. Final-head CI remains required.
+
+## RV-02B — activate schema17 and end-to-end Catalog concurrency
 
 Required before enabling the feature, preferably in a coordinated vertical slice:
 
@@ -70,5 +94,5 @@ Required before enabling the feature, preferably in a coordinated vertical slice
   NOT REQUESTED unless Owner asks. No production release or schema admission
   is approved by this draft.
 
-RV-01 deliberately does not protect production Catalog writes yet. Do not mark
-the Owner request complete until RV-02 is integrated and verified.
+RV-01 and RV-02A deliberately do not protect production Catalog writes yet. Do not mark
+the Owner request complete until RV-02B is integrated and verified.

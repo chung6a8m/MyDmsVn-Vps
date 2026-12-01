@@ -15,9 +15,9 @@ internal static class Program
         // Never accept a connection string in the process arguments, and never
         // infer a target from whatever migrations happen to be compiled.
         if (args.Length != 2 || args[0] != "migrate" ||
-            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16"))
+            (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16" && args[1] != "schema17"))
         {
-            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16.");
+            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17 (isolated CI only for schema17).");
             return 2;
         }
         if (Environment.GetEnvironmentVariable("VPS07B_OPERATOR_APPROVAL") !=
@@ -55,7 +55,7 @@ internal static class Program
                     (tokens.Length == 3 && tokens[2] != "hang") ||
                     !int.TryParse(tokens[0], NumberStyles.None, CultureInfo.InvariantCulture, out faultVersion) ||
                     !int.TryParse(tokens[1], NumberStyles.None, CultureInfo.InvariantCulture, out faultBatch) ||
-                    faultVersion < 1 || faultVersion > 13 || faultBatch < 1 || faultBatch > 9)
+                    faultVersion < 1 || (faultVersion > 13 && faultVersion != 17) || faultBatch < 1 || faultBatch > 9)
                     throw new Vps07bRefusal("Migration.InvalidCiFault");
                 hang = tokens.Length == 3;
             }
@@ -80,6 +80,8 @@ internal static class Program
             }
             stage = "post-migrate-native-proof";
             session.VerifyAfterRun(target);
+            if (target == 17)
+                Console.WriteLine("RV02_SCHEMA17_CANDIDATE_SHA256: " + session.CatalogRowVersionCandidateFingerprint);
             Console.WriteLine("VPS07B_SQL_VERIFIED: target=schema" + target +
                 "; source=schema" + admitted.Version + "; 2 journals reconciled.");
             return 0;
