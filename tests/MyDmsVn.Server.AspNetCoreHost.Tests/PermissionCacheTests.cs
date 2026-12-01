@@ -156,6 +156,7 @@ public sealed class PermissionCacheTests
         var gate = cache.Gate(cache.CreateKey(0, 11, "Catalog.Products.Read"));
         await gate.WaitAsync();
         using var cts = new CancellationTokenSource();
+        var ownsGate = true;
         try
         {
             var cancelled = Check(store, cts.Token);
@@ -166,11 +167,12 @@ public sealed class PermissionCacheTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
             Assert.False(other.IsCompleted);
             gate.Release();
+            ownsGate = false;
             Assert.True((await other.WaitAsync(TimeSpan.FromSeconds(10))).DirectDecision);
         }
         finally
         {
-            if (gate.CurrentCount == 0) gate.Release();
+            if (ownsGate) gate.Release();
         }
         Assert.True((await Check(store)).DirectDecision);
         Assert.Equal(1, raw.Calls);
@@ -211,6 +213,25 @@ public sealed class PermissionCacheTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => Check(store));
         Assert.True((await Check(store).WaitAsync(TimeSpan.FromSeconds(10))).DirectDecision);
         Assert.True((await Check(store)).DirectDecision);
+        Assert.Equal(2, raw.Calls);
+    }
+
+    [Fact]
+    public async Task ExpiredEntriesAndMissCoordinationAreBounded()
+    {
+        using var cache = new PermissionSnapshotMemoryCache(new(true, ttlSeconds: 1));
+        var reader = new Reader();
+        var raw = new Raw();
+        var store = new CachedPermissionStore(raw, reader, cache);
+        await Check(store);
+        var gates = new System.Collections.Generic.HashSet<SemaphoreSlim>();
+        for (var i = 0; i < 10000; i++)
+            gates.Add(cache.Gate(cache.CreateKey(i, i, "Catalog.Products.Read")));
+        Assert.InRange(gates.Count, 1, 64);
+        // This delay exercises actual wall-clock expiration, not race ordering.
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        Assert.False(cache.TryGet(cache.CreateKey(0, 11, "Catalog.Products.Read"), out _));
+        await Check(store);
         Assert.Equal(2, raw.Calls);
     }
 
