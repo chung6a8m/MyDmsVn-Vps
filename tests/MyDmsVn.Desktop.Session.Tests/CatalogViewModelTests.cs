@@ -1171,7 +1171,46 @@ namespace MyDmsVn.Desktop.Tests
             }
         }
 
-        private sealed class FakeProductClient : IProductApiClient
+        [Fact]
+        public async Task Versioned_catalog_editor_keeps_original_token_and_draft_until_explicit_reload()
+        {
+            const string v1 = "AAAAAAAAAAE=";
+            const string v2 = "AAAAAAAAAAI=";
+            const string v3 = "AAAAAAAAAAM=";
+            var client = new FakeProductClient
+            {
+                GetResponse = ApiResponse<ProductDto>.Success(new ProductDto(1, "P1", "Original", "kg", true) { RowVersion = v1 }),
+                ListResponse = ApiResponse<PagedResult<ProductDto>>.Success(new PagedResult<ProductDto>(
+                    new[] { new ProductDto(1, "P1", "Server change", "kg", true) { RowVersion = v2 } }, 1, 25, 1)),
+                UpdateResponse = ApiResponse<ProductDto>.Failure(new ApiError(ApiStatusCode.Conflict, CatalogRowVersion.ConflictCode, "Stale"))
+            };
+            using var vm = CreateProduct(client, new ControllableDelay());
+            await vm.SelectAsync(1, CancellationToken.None);
+            vm.Name = "My unsaved edit";
+            await vm.RefreshAsync(CancellationToken.None);
+            Assert.Equal(v1, vm.CaptureEditSnapshot().RowVersion);
+            await vm.SaveAsync(CancellationToken.None);
+            Assert.Equal(v1, Assert.Single(client.VersionedUpdates));
+            Assert.Equal("My unsaved edit", vm.Name);
+            Assert.True(vm.IsDirty);
+            Assert.True(vm.VersionReloadRequired);
+            await vm.SaveAsync(CancellationToken.None);
+            await vm.SetActiveAsync(1, false, CancellationToken.None);
+            Assert.Single(client.VersionedUpdates);
+            Assert.Empty(client.VersionedActiveChanges);
+            client.GetResponse = ApiResponse<ProductDto>.Success(new ProductDto(1, "P1", "Server change", "kg", true) { RowVersion = v2 });
+            await vm.SelectAsync(1, CancellationToken.None);
+            Assert.False(vm.VersionReloadRequired);
+            Assert.Equal(v2, vm.CaptureEditSnapshot().RowVersion);
+            Assert.Equal("Server change", vm.Name);
+            vm.Name = "Reviewed edit";
+            client.UpdateResponse = ApiResponse<ProductDto>.Success(new ProductDto(1, "P1", "Reviewed edit", "kg", true) { RowVersion = v3 });
+            await vm.SaveAsync(CancellationToken.None);
+            Assert.Equal(new[] { v1, v2 }, client.VersionedUpdates);
+            Assert.Equal(v3, vm.CaptureEditSnapshot().RowVersion);
+        }
+
+        private sealed class FakeProductClient : IProductApiClient, IVersionedCatalogApiClient<ProductDto, SaveProductRequest>
         {
             private readonly List<TaskCompletionSource<ApiResponse<PagedResult<ProductDto>>>>
                 _controlledLists = new List<TaskCompletionSource<ApiResponse<PagedResult<ProductDto>>>>();
@@ -1180,6 +1219,12 @@ namespace MyDmsVn.Desktop.Tests
             private TaskCompletionSource<ApiResponse<ProductDto>>? _controlledCreate;
 
             public List<CatalogListRequest> ListRequests { get; } = new List<CatalogListRequest>();
+            public List<string> VersionedUpdates { get; } = new List<string>();
+            public List<string> VersionedActiveChanges { get; } = new List<string>();
+            public Task<ApiResponse<ProductDto>> UpdateVersionedAsync(int id, SaveProductRequest request, string expectedRowVersion, CancellationToken cancellationToken)
+            { VersionedUpdates.Add(expectedRowVersion); return Task.FromResult(UpdateResponse); }
+            public Task<ApiResponse<UnitResponse>> SetActiveVersionedAsync(int id, bool isActive, string expectedRowVersion, CancellationToken cancellationToken)
+            { VersionedActiveChanges.Add(expectedRowVersion); return Task.FromResult(SetActiveResponse); }
 
             public bool ControlListResponses { get; set; }
             public bool ControlGetResponses { get; set; }
