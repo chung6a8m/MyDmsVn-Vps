@@ -298,6 +298,17 @@ jobs:
               -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
           done
           sql "USE [$existing]; INSERT dbo.Users(Username,NormalizedUsername,DisplayName,Source,PasswordHash,PasswordSalt,PasswordAlgorithm) VALUES(N'cache01-preserved',N'CACHE01-PRESERVED',N'Preserved user',N'Local',N'test',N'test',N'test');"
+          sql "USE [$existing]; INSERT dbo.Roles(RoleName,NormalizedRoleName) VALUES(N'cache01-baseline',N'CACHE01-BASELINE'); INSERT dbo.UserPermissions(UserId,PermissionKey,Granted) SELECT UserId,N'Security.Roles.Manage',1 FROM dbo.Users WHERE NormalizedUsername=N'CACHE01-PRESERVED';"
+          export MYDMSVN_CACHE01_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          baseline() {
+            (
+              cd src/MyDmsVn.Server.AspNetCoreHost
+              MYDMSVN_CACHE01_BASELINE_SCHEMA="$1" dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+                -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheBaselineSqlTests' \
+                --logger "trx;LogFileName=cache01-baseline-$1.trx" --results-directory "$GITHUB_WORKSPACE"
+            )
+          }
+          baseline 18
           # Exercise the normal dedicated CONTROL maintenance identity, not just the CI sa exception.
           sql "GRANT VIEW SERVER STATE TO cache01_migration; GRANT VIEW ANY DEFINITION TO cache01_migration; GRANT VIEW SERVER PERFORMANCE STATE TO cache01_migration; USE [$existing]; ALTER ROLE db_owner ADD MEMBER cache01_migration;"
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
@@ -327,6 +338,24 @@ jobs:
               -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
           done
           export MYDMSVN_CACHE01_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          baseline 19
+          python3 - <<'PY'
+          import json, pathlib, xml.etree.ElementTree as X
+          result = []
+          for schema in (18, 19):
+              root = X.parse(f"cache01-baseline-{schema}.trx")
+              c = root.find(".//{*}Counters")
+              assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "1"
+              lines = [line.split("CACHE01_BASELINE_JSON: ",1)[1] for line in "".join(root.getroot().itertext()).splitlines() if "CACHE01_BASELINE_JSON: " in line]
+              assert len(lines) >= 1, "Raw baseline samples missing"
+              row = json.loads(lines[0])
+              assert row["schema"] == str(schema) and row["count"] == 100 and row["cache"] == "disabled"
+              assert len(row["snapshot"]["samples"]) == len(row["securityWriteRollback"]["samples"]) == 100
+              result.append(row)
+          assert all(result[0][k] == result[1][k] for k in ("engine","compatibility","actor","role","warmup","count","cache"))
+          pathlib.Path("cache01-baseline.json").write_text(json.dumps(result, indent=2))
+          print("CACHE01_BASELINE_RECORDED: same fixture; 100 snapshot and rollback write samples per schema.")
+          PY
           provisioning=MyDmsVnVps07bCiPermissionProvisioning
           sql "CREATE DATABASE [$provisioning] COLLATE SQL_Latin1_General_CP1_CI_AS;"
           sql "USE [$provisioning]; CREATE USER cache01_runtime FOR LOGIN cache01_runtime; CREATE USER cache01_migration FOR LOGIN cache01_migration; GRANT CONTROL TO cache01_migration;"
@@ -351,6 +380,8 @@ jobs:
           path: |
             cache01-*.txt
             cache01-generation.trx
+            cache01-baseline-*.trx
+            cache01-baseline.json
           if-no-files-found: warn
       - name: Preserve RV02A candidate schema proof
         if: always()
