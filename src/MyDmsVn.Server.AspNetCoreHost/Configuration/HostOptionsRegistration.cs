@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 
 namespace MyDmsVn.Server.HttpHost;
 
@@ -12,13 +13,14 @@ namespace MyDmsVn.Server.HttpHost;
 internal sealed class HostDeploymentOptions
 {
     internal HostDeploymentOptions(WebHostOptions web, WebAuthSessionOptions sessions,
-        LoopbackProxySettings? proxy, string connectionString, string superuserUsername)
+        LoopbackProxySettings? proxy, string connectionString, string superuserUsername, PermissionCacheOptions permissionCache)
     {
         Web = web;
         Sessions = sessions;
         Proxy = proxy;
         ConnectionString = connectionString;
         SuperuserUsername = superuserUsername;
+        PermissionCache = permissionCache;
     }
 
     internal WebHostOptions Web { get; }
@@ -26,6 +28,7 @@ internal sealed class HostDeploymentOptions
     internal LoopbackProxySettings? Proxy { get; }
     internal string ConnectionString { get; }
     internal string SuperuserUsername { get; }
+    internal PermissionCacheOptions PermissionCache { get; }
 }
 
 internal static class HostOptionsRegistration
@@ -44,6 +47,9 @@ internal static class HostOptionsRegistration
         "MYDMSVN_MASTER_WRITE_HMAC_KEY",
         "MYDMSVN_CATALOG_ROWVERSION",
         "MYDMSVN_PERMISSION_GENERATION_SCHEMA",
+        "MYDMSVN_PERMISSION_CACHE",
+        "MYDMSVN_PERMISSION_CACHE_TTL_SECONDS",
+        "MYDMSVN_PERMISSION_CACHE_SIZE_MIB",
         "MYDMSVN_WEB6_RESEND_ELIGIBILITY",
         "MYDMSVN_WEB6_CANDIDATE_ID",
         "MYDMSVN_WEB6_CANDIDATE_ROOT",
@@ -90,7 +96,7 @@ internal static class HostOptionsRegistration
         if (proxy != null)
             LoopbackProxyBoundary.RequireSqlTls(connection);
 
-        return new HostDeploymentOptions(web, sessions, proxy, connection, superuser);
+        return new HostDeploymentOptions(web, sessions, proxy, connection, superuser, PermissionCacheOptions.Read(ReadSetting));
     }
 
     // Called only after AddVps10HostServices successfully parses the same

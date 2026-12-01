@@ -121,7 +121,7 @@ Các giá trị dưới đây là mặc định thiết kế, sẽ được đo 
 | `MYDMSVN_PERMISSION_CACHE_TTL_SECONDS` | Mặc định 300; hợp lệ 1..3600. Absolute expiration, không chỉ sliding. |
 | `MYDMSVN_PERMISSION_CACHE_SIZE_MIB` | Mặc định 16; hợp lệ 1..256. Giới hạn hạch toán entry, không phải cam kết RSS. |
 | Snapshot tối đa | 16 KiB hạch toán, gồm key/strings/metadata; quá giới hạn thì bypass lưu. |
-| Cache implementation | Dedicated `MemoryCache` trong Infrastructure; không áp `SizeLimit` vào instance DI chung của framework. |
+| Cache implementation | Dedicated `MemoryCache` trong module Infrastructure của native ASP.NET Core Host, sử dụng shared framework .NET 10; không áp `SizeLimit` vào instance DI chung của framework. Không đưa dependency ASP.NET Core/caching vào Infrastructure dùng chung hoặc migrator. |
 | Entry | `PermissionSnapshot` bất biến, generation, scope và key chuẩn. Có thể cache cả direct deny/no-role-grant với cùng freshness protocol. |
 | Registry/config | Registry và superuser policy vẫn được kiểm tra hiện hành; thay deployment config cần restart và cache scope mới. |
 

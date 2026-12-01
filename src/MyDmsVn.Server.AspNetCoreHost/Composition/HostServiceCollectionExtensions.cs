@@ -8,6 +8,7 @@ using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure;
 using MyDmsVn.Server.Infrastructure.Operations;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.HttpHost.Features.Operations;
 
 namespace MyDmsVn.Server.HttpHost;
@@ -19,12 +20,14 @@ internal static class HostServiceCollectionExtensions
     {
         var deployment = HostOptionsRegistration.Read(configuration);
         var options = deployment.Web;
-        // Schema capability selection is independent of the future cache flag.
+        // Schema capability selection is independent of the cache flag.
         // The old exact schema modes remain supported; no automatic migration.
         var generationSetting = configuration["MYDMSVN_PERMISSION_GENERATION_SCHEMA"];
         if (generationSetting != null && generationSetting != "enabled" && generationSetting != "disabled")
             throw new InvalidOperationException("Invalid permission generation schema setting.");
         var requirePermissionGeneration = generationSetting == "enabled";
+        if (deployment.PermissionCache.Enabled && !requirePermissionGeneration)
+            throw new InvalidOperationException("Permission cache requires the exact permission generation schema capability.");
         if (requirePermissionGeneration && (!options.Web5Enabled || !options.DesktopApiEnabled ||
             configuration["MYDMSVN_MASTER_WRITE_REQUIRED"] != "enabled" ||
             configuration["MYDMSVN_CATALOG_ROWVERSION"] != "enabled"))
@@ -76,6 +79,7 @@ internal static class HostServiceCollectionExtensions
         if (catalogVersion && !requireMasterWrite)
             throw new InvalidOperationException("Catalog rowversion requires coordinated Master Write.");
         services.AddSqlPersistence(deployment.ConnectionString, catalogVersion);
+        services.AddNativePermissionCache(deployment.PermissionCache, deployment.ConnectionString);
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,

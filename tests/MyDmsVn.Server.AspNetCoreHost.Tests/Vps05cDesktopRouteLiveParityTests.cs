@@ -28,6 +28,7 @@ using MyDmsVn.Server.Application.Sales;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using Xunit;
@@ -769,6 +770,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public object? LastRequest => _state.Calls.LastOrDefault();
         public string? LastRequestCulture => _state.LastRequestCulture;
         public IReadOnlyList<string> PermissionChecks => _state.PermissionChecks;
+        public IReadOnlyList<SecurityAuditEntry> AuditEntries => _state.AuditEntries.ToArray();
         public int SessionValidationCalls => Volatile.Read(ref _state.SessionValidationCalls);
 
         public static async Task<DesktopLiveFixture> StartAsync(
@@ -780,7 +782,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             bool web6ReceiptFailure = false, string? operationVariant = null,
             string web6CandidateId = "candidate-1", bool desktopApiEnabled = true,
             string? requestCultureName = null, bool web3ReadEdgeCases = false, byte[]? masterWriteKey = null,
-            (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false)
+            (string Connection, CurrentUser User, Guid Session)? realSql = null, bool catalogRowVersion = false,
+            IPermissionGenerationReader? permissionGeneration = null)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -827,7 +830,14 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             else
             {
                 builder.Services.AddSingleton<IWebAuthSessionStore>(state);
-                builder.Services.AddSingleton<IPermissionStore>(state);
+                if (permissionGeneration == null)
+                    builder.Services.AddSingleton<IPermissionStore>(state);
+                else
+                {
+                    builder.Services.AddSingleton(_ => new PermissionSnapshotMemoryCache(new(true)));
+                    builder.Services.AddScoped<IPermissionStore>(provider => new CachedPermissionStore(
+                        state, permissionGeneration, provider.GetRequiredService<PermissionSnapshotMemoryCache>()));
+                }
                 builder.Services.AddSingleton<IUserStore>(state);
                 builder.Services.AddSingleton<IUserAccountValidator>(state);
                 builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
@@ -890,12 +900,13 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public async Task<HttpResponseMessage> SendAsync(string method, string path, string? body,
             bool authenticated = true, bool withOrigin = false,
             string? operationKey = null, string? operationEpoch = null, string? operationFingerprint = null,
-            bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null)
+            bool duplicateOperationKey = false, string? masterWriteProtocol = null, string? expectedRowVersion = null,
+            string? correlationId = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (authenticated)
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
-            request.Headers.Add("X-Correlation-ID", Correlation);
+            request.Headers.Add("X-Correlation-ID", correlationId ?? Correlation);
             if (withOrigin || method is "POST" or "PUT")
             {
                 request.Headers.Add("Origin", "https://web2.mydmsvn.test");
@@ -998,6 +1009,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             }
             return await _client.SendAsync(request);
         }
+
+        public void RevokeTestSession() => _state.RevokeAsync(string.Empty, CancellationToken.None).GetAwaiter().GetResult();
 
         public void SetWeb6Denied() => _state.Web6Denied = true;
         public void SetWeb6Resolution(string state) => _state.Web6ResolutionState = state;
@@ -1119,6 +1132,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
         public List<object> Calls { get; } = new();
         public string? LastRequestCulture { get; set; }
         public List<string> PermissionChecks { get; } = new();
+        public ConcurrentQueue<SecurityAuditEntry> AuditEntries { get; } = new();
         public bool DenyPermissions { get; init; }
         public bool Web3ReadEdgeCases { get; init; }
         public bool ThrowHandlers { get; init; }
@@ -1153,7 +1167,12 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             throw new NotSupportedException();
         public Task<bool> IsActiveAsync(int userId, CancellationToken token) => ControlFailure == "VPS01-AUTH-ME"
             ? throw new InvalidOperationException("secret SQL connection") : Task.FromResult(!Revoked);
-        public Task WriteAsync(SecurityAuditEntry entry, CancellationToken token) => Task.CompletedTask;
+        public Task WriteAsync(SecurityAuditEntry entry, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            AuditEntries.Enqueue(entry);
+            return Task.CompletedTask;
+        }
         private static WebAuthSessionToken Token(string refresh) => new(
             Guid.Parse("11111111-1111-4111-8111-111111111111"),
             CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true), refresh,

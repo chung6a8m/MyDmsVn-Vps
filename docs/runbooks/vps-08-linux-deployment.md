@@ -101,3 +101,17 @@ After each real drill, create a sanitized event JSON containing `schemaVersion: 
 ## Coordinated schema19 deployment (VPS-CACHE-01A)
 
 For the new Catalog rowversion/Master Write product profile, prepare exact schema19 using the guarded migration runbook, reapply restricted grants, and set `MYDMSVN_PERMISSION_GENERATION_SCHEMA=enabled` in the private runtime environment in addition to the existing coordinated WEB5, Desktop API, Master Write and Catalog rowversion configuration. Do not put the proof key or SQL credentials in this document or a public environment file. The historical VPS-08 example profile remains an explicitly older schema mode; do not enable the new capability on its old database. The Host checks fingerprint, singleton and runtime read authority before listen. No memory cache is enabled in 01A. Stop/drain before migration or history-rewinding restore; this is not automatic migration, binary downgrade or operational release approval.
+
+## Optional native permission cache (VPS-CACHE-01B)
+
+The cache remains disabled by default. Use the following settings only with a source/package whose CACHE-01B acceptance has been verified, an exact schema19-capable deployment and the restricted runtime SQL principal already admitted by the Host:
+
+| Setting | Default | Allowed |
+| --- | --- | --- |
+| `MYDMSVN_PERMISSION_CACHE` | `disabled` | `disabled`, `enabled` |
+| `MYDMSVN_PERMISSION_CACHE_TTL_SECONDS` | `300` | 1–3600 |
+| `MYDMSVN_PERMISSION_CACHE_SIZE_MIB` | `16` | 1–256 |
+
+The size is accounted cache-entry weight, not process RSS. Every hit probes committed Security generation in SQL; the session and transaction authorization paths remain live. No stale fallback on a failed probe. Settings are captured on restart. The meter `MyDmsVn.PermissionCache` emits operation counts and durations with fixed outcome/stage labels, not user/permission identifiers. No new metrics exporter or external listener is introduced.
+
+Leave the Windows launcher and delivered profiles cache-off unless a later explicitly verified package/profile supports opt-in. Disabling via restart returns shared permission checks to the raw SQL store; it does not remove schema19 or its triggers. Drain/stop the Host before database restore, replacement, history rewind or trigger-bypassing maintenance. Verify schema and privileges before restarting with a new cache scope. See [design](../architecture/permissions-memory-cache.md). This candidate does not establish performance benefit, production acceptance, multi-Host support or a B trial.
