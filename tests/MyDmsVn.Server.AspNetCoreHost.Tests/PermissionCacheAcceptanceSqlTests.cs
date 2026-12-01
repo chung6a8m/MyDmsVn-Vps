@@ -44,7 +44,7 @@ public sealed class PermissionCacheAcceptanceSqlTests(ITestOutputHelper output)
     {
         internal readonly SqlConnection Writer = new(Connection("MYDMSVN_CACHE01_UPGRADE_SQL"));
         internal readonly string Runtime = Connection("MYDMSVN_CACHE01_RUNTIME_SQL");
-        internal readonly string Name = "CACHE01C-" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+        internal readonly string Name = "CACHE01C-" + Guid.NewGuid().ToString("N")[..20].ToUpperInvariant();
         internal CancellationToken Token => TestContext.Current.CancellationToken;
         internal SqlIdentityStore Raw => new(new SqlConnectionFactory(Runtime));
         internal SqlPermissionGenerationReader Reader => new(Runtime);
