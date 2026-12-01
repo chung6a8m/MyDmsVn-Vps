@@ -119,7 +119,7 @@ AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=t.object_id AND
             return await SqlSchemaDefinitionFingerprint.ReadAsync(db, token);
         }
         var fresh = await Read("MYDMSVN_CACHE01_FRESH_SQL");
-        Assert.Equal(SqlSchemaDefinitionFingerprint.Schema19Candidate, fresh);
+        Assert.Equal(SqlSchemaDefinitionFingerprint.Schema19, fresh);
         Assert.Equal(fresh, await Read("MYDMSVN_CACHE01_UPGRADE_SQL"));
     }
 

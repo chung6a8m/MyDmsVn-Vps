@@ -17,7 +17,7 @@ internal static class Program
         if (args.Length != 2 || args[0] != "migrate" ||
             (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16" && args[1] != "schema17" && args[1] != "schema18" && args[1] != "schema19"))
         {
-            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17|schema18|schema19 (schema17/schema19 candidates isolated CI only).");
+            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17|schema18|schema19 (schema17 candidate isolated CI only).");
             return 2;
         }
         if (Environment.GetEnvironmentVariable("VPS07B_OPERATOR_APPROVAL") !=
@@ -85,7 +85,7 @@ internal static class Program
             if (target == 18)
                 Console.WriteLine("RV02_SCHEMA18_FULL_SHA256: " + session.CatalogConflictFingerprint);
             if (target == 19)
-                Console.WriteLine("CACHE01_SCHEMA19_CANDIDATE_SHA256: " + session.PermissionGenerationCandidateFingerprint);
+                Console.WriteLine("CACHE01_SCHEMA19_FULL_SHA256: " + session.PermissionGenerationFingerprint);
             Console.WriteLine("VPS07B_SQL_VERIFIED: target=schema" + target +
                 "; source=schema" + admitted.Version + "; 2 journals reconciled.");
             return 0;

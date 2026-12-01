@@ -1,5 +1,5 @@
 -- VPS-02: explicit opt-in, run with SQLCMD :setvar WebRuntimeUser "existing_runtime_user"
--- after Provision-MyDmsVnWebPrincipals.sql on an approved isolated exact11/12/13/14/15/16/17/18 schema.
+-- after Provision-MyDmsVnWebPrincipals.sql on an approved isolated exact11/12/13/14/15/16/17/18/19 schema.
 -- This script never creates a login/user, never grants schema-wide DML or security-table DML.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;

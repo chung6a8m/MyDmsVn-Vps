@@ -266,7 +266,7 @@ jobs:
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteCatalogRuntimeSqlTests|FullyQualifiedName~MasterWriteCatalogConflictSchemaSqlTests' \
             --logger "trx;LogFileName=rv02-runtime.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-runtime.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "6"'
-      - name: CACHE01A isolated schema19 candidate and SQL generation proof
+      - name: CACHE01A exact schema19 migration and SQL generation proof
         shell: bash
         run: |
           set -euo pipefail
@@ -298,9 +298,13 @@ jobs:
               -v WebRuntimeUser=cache01_runtime MigrationUser=cache01_migration < "deployment/sql/$grants"
           done
           sql "USE [$existing]; INSERT dbo.Users(Username,NormalizedUsername,DisplayName,Source,PasswordHash,PasswordSalt,PasswordAlgorithm) VALUES(N'cache01-preserved',N'CACHE01-PRESERVED',N'Preserved user',N'Local',N'test',N'test',N'test');"
+          # Exercise the normal dedicated CONTROL maintenance identity, not just the CI sa exception.
+          sql "GRANT VIEW SERVER STATE TO cache01_migration; GRANT VIEW ANY DEFINITION TO cache01_migration; GRANT VIEW SERVER PERFORMANCE STATE TO cache01_migration; USE [$existing]; ALTER ROLE db_owner ADD MEMBER cache01_migration;"
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
           if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-refusal.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.PermissionGenerationCandidateCiOnly:' cache01-refusal.txt
+          cat cache01-refusal.txt
+          grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache01-refusal.txt
+          export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache01_migration;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
           if VPS07B_CI_FAULT=19:4 dotnet "$VPS07B_CLI_DLL" migrate schema19 >cache01-fault.txt 2>&1; then exit 1; fi
           cat cache01-fault.txt
           grep -Fq 'sql=51750;' cache01-fault.txt
@@ -309,12 +313,13 @@ jobs:
           sql "USE [$existing]; IF OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NOT NULL OR EXISTS (SELECT 1 FROM sys.triggers WHERE name LIKE N'TR[_]%[_]SecurityAuthorizationGeneration') THROW 51919,'CACHE01 rollback leaked schema',1;"
           dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-upgrade.txt
           sql "ALTER DATABASE [$existing] SET MULTI_USER;"
-          hash=$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-fresh.txt)
+          hash=$(sed -n 's/^CACHE01_SCHEMA19_FULL_SHA256: //p' cache01-fresh.txt)
           test "${#hash}" = 64
-          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-upgrade.txt)"
+          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_FULL_SHA256: //p' cache01-upgrade.txt)"
           dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache01-reentry.txt
           grep -Fq 'target=schema19; source=schema19; 2 journals reconciled.' cache01-reentry.txt
-          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_CANDIDATE_SHA256: //p' cache01-reentry.txt)"
+          test "$hash" = "$(sed -n 's/^CACHE01_SCHEMA19_FULL_SHA256: //p' cache01-reentry.txt)"
+          sql "USE [$existing]; ALTER ROLE db_owner DROP MEMBER cache01_migration;"
           # Reapply grants to the upgraded, restricted login (idempotent).
           for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
             docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \

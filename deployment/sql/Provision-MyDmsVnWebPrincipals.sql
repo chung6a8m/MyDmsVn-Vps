@@ -86,6 +86,7 @@ BEGIN
     GRANT SELECT, INSERT ON OBJECT::dbo.WebOperationJournal TO MyDmsVnWebRuntimeRole;
 END;
 
+DECLARE @generation bit=CASE WHEN OBJECT_ID(N'dbo.SecurityAuthorizationGeneration',N'U') IS NULL THEN 0 ELSE 1 END;
 DECLARE @journal bit=CASE WHEN OBJECT_ID(N'dbo.WebOperationJournal',N'U') IS NULL THEN 0 ELSE 1 END;
 DECLARE @missing int;
 EXECUTE AS USER=N'$(WebRuntimeUser)';
@@ -113,6 +114,7 @@ SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'StockBalances',N'SELECT'),
 (N'SchemaVersions',N'SELECT'),
 (N'SystemSecuritySettings',N'SELECT'),
+(N'SecurityAuthorizationGeneration',N'SELECT'),
 (N'WebAuthSessions',N'SELECT'),
 (N'WebRefreshTokens',N'SELECT'),
 (N'SalesReceipts',N'INSERT'),
@@ -133,6 +135,7 @@ SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'WebOperationJournal',N'SELECT'),
 (N'WebOperationJournal',N'INSERT') ) required(object_name,permission_name)
 WHERE (@journal=1 OR required.object_name NOT IN(N'WebDeploymentState',N'WebOperationJournal')) AND
+(@generation=1 OR required.object_name<>N'SecurityAuthorizationGeneration') AND
 (ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.object_name,N'OBJECT',required.permission_name),0)<>1 OR
 (required.permission_name IN(N'SELECT',N'UPDATE') AND EXISTS(SELECT 1 FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'dbo.'+required.object_name)
 AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.'+required.object_name,N'OBJECT',required.permission_name,c.name,N'COLUMN'),0)<>1))))

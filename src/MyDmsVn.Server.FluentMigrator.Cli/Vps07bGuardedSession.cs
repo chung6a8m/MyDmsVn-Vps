@@ -46,7 +46,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string RunnerConnectionString { get; }
     public string? CatalogRowVersionCandidateFingerprint { get; private set; }
     public string? CatalogConflictFingerprint { get; private set; }
-    public string? PermissionGenerationCandidateFingerprint { get; private set; }
+    public string? PermissionGenerationFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -54,10 +54,6 @@ internal sealed class Vps07bGuardedSession : IDisposable
         // the verified full fingerprint and versioned Catalog runtime ship together.
         if (_target == 17 && !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
-        if (_target == 19 && (!IsEphemeralCiSql() ||
-            !new SqlConnectionStringBuilder(RunnerConnectionString).InitialCatalog.StartsWith(
-                "MyDmsVnVps07bCiPermission", StringComparison.Ordinal)))
-            throw new Vps07bRefusal("Migration.PermissionGenerationCandidateCiOnly");
         _lock.Open();
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
@@ -271,9 +267,9 @@ ON dbo.FluentMigratorVersionInfo(Version);");
     {
         if (version == 19)
         {
-            PermissionGenerationCandidateFingerprint = SqlSchemaDefinitionFingerprint
+            PermissionGenerationFingerprint = SqlSchemaDefinitionFingerprint
                 .ReadSecurityAuthorizationGenerationSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
-            if (PermissionGenerationCandidateFingerprint == null)
+            if (PermissionGenerationFingerprint == null)
                 throw new Vps07bRefusal("Migration.PermissionGenerationSchemaFingerprintRefused");
             return;
         }
