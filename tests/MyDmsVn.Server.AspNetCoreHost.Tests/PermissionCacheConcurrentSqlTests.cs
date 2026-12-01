@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Identity;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.Infrastructure.Persistence;
 using Xunit;
 
@@ -81,14 +82,25 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
         var role1 = await Id("CACHE01-MIX-R1", true);
         var role2 = await Id("CACHE01-MIX-R2", true);
         var store = new SqlIdentityStore(new SqlConnectionFactory(runtime));
+        using var memory = new PermissionSnapshotMemoryCache(new(true));
+        var cached = new CachedPermissionStore(store, new SqlPermissionGenerationReader(runtime), memory);
         var startGeneration = await Generation();
         const int rounds = 8;
         var latency = new double[rounds];
+        var samples = new object[rounds];
         for (var round = 0; round < rounds; round++)
         {
             var active = round % 2 != 0;
             var revision = (long)round;
             var permission = "Cache01.Concurrent.P" + round;
+            // Each mode includes both active and inactive writer transitions.
+            var cacheEnabled = round % 4 >= 2;
+            IPermissionStore checks = cacheEnabled ? cached : store;
+            await checks.GetSnapshotAsync(member1, PermissionKeys.CatalogProductsRead, token);
+            await checks.GetSnapshotAsync(member2, permission, token);
+            await checks.GetSnapshotAsync(directUser, PermissionKeys.CatalogProductsRead, token);
+            var readerMs = new double[9];
+            var writerMs = new double[3];
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await using var admin = new SqlConnection(runtime);
             await using var importer = new SqlConnection(runtime);
@@ -96,10 +108,19 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
             await admin.OpenAsync(token);
             await importer.OpenAsync(token);
             await direct.OpenAsync(token);
+            async Task<(long Cpu, long Reads)> SessionCounters(SqlConnection connection)
+            {
+                using var command = new SqlCommand("SELECT CONVERT(bigint,cpu_time),logical_reads FROM sys.dm_exec_sessions WHERE session_id=@@SPID;", connection);
+                using var reader = await command.ExecuteReaderAsync(token);
+                Assert.True(await reader.ReadAsync(token));
+                return (reader.GetInt64(0), reader.GetInt64(1));
+            }
+            var beforeCounters = new[] { await SessionCounters(admin), await SessionCounters(importer), await SessionCounters(direct) };
 
             async Task Admin()
             {
                 await gate.Task.WaitAsync(token);
+                var start = Stopwatch.GetTimestamp();
                 using var command = new SqlCommand("dbo.ApplySecurityAdministration", admin)
                 { CommandType = System.Data.CommandType.StoredProcedure, CommandTimeout = 15 };
                 command.Parameters.AddWithValue("@Target", "Role");
@@ -115,10 +136,12 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
                 Assert.True(reader.GetBoolean(1));
                 Assert.False(await reader.ReadAsync(token));
                 Assert.False(await reader.NextResultAsync(token));
+                writerMs[0] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
             async Task Import()
             {
                 await gate.Task.WaitAsync(token);
+                var start = Stopwatch.GetTimestamp();
                 using var command = new SqlCommand("dbo.ApplySecurityPermissionImport", importer)
                 { CommandType = System.Data.CommandType.StoredProcedure, CommandTimeout = 15 };
                 command.Parameters.AddWithValue("@TargetType", "Role");
@@ -134,15 +157,18 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
                 Assert.True(reader.GetBoolean(2));
                 Assert.False(await reader.ReadAsync(token));
                 Assert.False(await reader.NextResultAsync(token));
+                writerMs[1] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
             async Task Direct()
             {
                 await gate.Task.WaitAsync(token);
+                var start = Stopwatch.GetTimestamp();
                 using var command = new SqlCommand("UPDATE dbo.Users SET IsActive=@active WHERE UserId=@user;", direct)
                 { CommandTimeout = 15 };
                 command.Parameters.AddWithValue("@active", active);
                 command.Parameters.AddWithValue("@user", directUser);
                 Assert.Equal(1, await command.ExecuteNonQueryAsync(token));
+                writerMs[2] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
             async Task Read()
             {
@@ -150,11 +176,18 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
                 // Actual SERIALIZABLE snapshots overlap the competing writer
                 // calls. During a race either committed point-in-time result
                 // is legal; post-commit reads below must be exact.
+                async Task<PermissionSnapshot> Timed(int userId, string key, int index)
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var snapshot = await checks.GetSnapshotAsync(userId, key, token);
+                    readerMs[index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return snapshot;
+                }
                 for (var i = 0; i < 3; i++)
                 {
-                    Assert.True((await store.GetSnapshotAsync(member1, PermissionKeys.CatalogProductsRead, token)).IsAccountActive);
-                    Assert.True((await store.GetSnapshotAsync(member2, permission, token)).IsAccountActive);
-                    var user = await store.GetSnapshotAsync(directUser, PermissionKeys.CatalogProductsRead, token);
+                    Assert.True((await Timed(member1, PermissionKeys.CatalogProductsRead, 3 * i)).IsAccountActive);
+                    Assert.True((await Timed(member2, permission, 3 * i + 1)).IsAccountActive);
+                    var user = await Timed(directUser, PermissionKeys.CatalogProductsRead, 3 * i + 2);
                     Assert.Equal(user.IsAccountActive ? true : (bool?)null, user.DirectDecision);
                 }
             }
@@ -164,18 +197,28 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'CACHE01-MIX-R1';",
             // A deadlock/timeout is a failing gate, not a retried-away sample.
             await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(45), token);
             latency[round] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var afterCounters = new[] { await SessionCounters(admin), await SessionCounters(importer), await SessionCounters(direct) };
+            samples[round] = new { round, cacheEnabled, active, readerMs, writerMs,
+                writerCpuMs = new[] { afterCounters[0].Cpu-beforeCounters[0].Cpu, afterCounters[1].Cpu-beforeCounters[1].Cpu, afterCounters[2].Cpu-beforeCounters[2].Cpu },
+                writerLogicalReads = new[] { afterCounters[0].Reads-beforeCounters[0].Reads, afterCounters[1].Reads-beforeCounters[1].Reads, afterCounters[2].Reads-beforeCounters[2].Reads } };
             Assert.Equal(startGeneration + 4L * (round + 1), await Generation());
             Assert.Equal(active, (await store.GetSnapshotAsync(member1, PermissionKeys.CatalogProductsRead, token)).HasRoleGrant);
             Assert.True((await store.GetSnapshotAsync(member2, permission, token)).HasRoleGrant);
             var observed = await store.GetSnapshotAsync(directUser, PermissionKeys.CatalogProductsRead, token);
             Assert.Equal(active, observed.IsAccountActive);
             Assert.Equal(active ? true : (bool?)null, observed.DirectDecision);
+            Assert.Equal(active, (await cached.GetSnapshotAsync(member1, PermissionKeys.CatalogProductsRead, token)).HasRoleGrant);
+            Assert.True((await cached.GetSnapshotAsync(member2, permission, token)).HasRoleGrant);
+            var cachedUser = await cached.GetSnapshotAsync(directUser, PermissionKeys.CatalogProductsRead, token);
+            Assert.Equal(observed.IsAccountActive, cachedUser.IsAccountActive);
+            Assert.Equal(observed.DirectDecision, cachedUser.DirectDecision);
         }
         output.WriteLine("CACHE01_CONTENTION_JSON: " + JsonSerializer.Serialize(new
         {
             rounds, generationDelta = await Generation() - startGeneration,
             writers = "admin+import+independent-DML", permissionReadsPerRound = 9,
-            elapsedMs = latency, retries = 0
+            elapsedMs = latency, retries = 0, samples,
+            scope = "three users; changing role key; eight rounds alternating off/on; writer session DMV deltas include counter-read overhead; not per-query lock durations"
         }));
     }
 }
