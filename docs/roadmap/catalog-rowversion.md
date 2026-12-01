@@ -44,29 +44,37 @@ DML atomic with the required SQL SET profile, requires the actual injected SQL
 and a schema-drift negative test. The final-head run confirmed all three migration paths, the injected 51750 rollback,
 non-CI refusal and drift rejection.
 
-## RV-02B — activate schema17 and end-to-end Catalog concurrency
+## RV-02B — activate schema18 and end-to-end Catalog concurrency
 
-Runtime source under review, not yet verified. Exact-schema17 admission is explicit
-via MYDMSVN_CATALOG_ROWVERSION=enabled, requiring coordinated Master Write. CLI remains
-CI-only for schema17; published launcher stays on schema16 until coordinated deployment
-is reviewed. The four families return rowVersion on list/detail/create/update and use
-an atomic expected-version predicate for update and active-state changes. The new
-header is bound to the operation fingerprint, not a replacement for the journal.
-Desktop preserves the accepted editor token and sends it only when the Host advertises
-catalog-rowversion-v1. SQL CI exercises all four families, concurrency, malformed/missing
-tokens, changed-intent replay, independent Host resolution and rollback.
+Initial versioned runtime HEAD `9af0363`: 12/12 workflows SUCCESS. PR #63 now
+includes the terminal conflict completion and package cutover; the new final HEAD
+must pass Full CI and review before the stacked chain is merged.
 
-**Outstanding blocker:** a bare 409 is not a terminal certificate. Desktop currently
-retains UNKNOWN on a server-reported conflict and does not silently clear/retry; it
-preserves the edit. The existing authorized NOT_EXECUTED resolution path remains
-available. A dedicated exact terminal conflict disposition and UI reload/review flow,
-updated package/migrator and restricted-principal verification are required before
-production enablement. Do not mark full RV-02B complete on this draft.
+Schema17 remains immutable. Migration 018 adds a narrow SQL terminal conflict
+procedure. Exact schema18 admission checks the pinned schema17 fingerprint and
+the exact reviewed procedure definition and metadata; the full schema18 fingerprint
+is emitted by real SQL CI for fresh/upgrade/re-entry comparison. The guarded CLI
+can explicitly migrate to schema18; the Windows package declares schema18 and
+enables coordinated Master Write and Catalog rowversion. No startup migration.
+
+All four Catalog families return rowVersion and use an atomic key-and-version
+predicate. The eight existing-row mutations bind the expected token to their
+operation identity. Only a genuinely stale zero-row mutation in the admitted
+transaction can record the fixed terminal conflict reason; audit DML and the
+general operator procedure remain unavailable to the restricted runtime. Desktop
+releases its fence only after verifying exact terminal identity and readable
+current rowversion; wrong/unavailable proof stays UNKNOWN. Dirty edits retain
+their original token until explicit reload/review. There is no automatic resend.
+
+New tests exercise the real restricted SQL login, all four families, terminal
+replay and rollback, invalid proof, exact schema admission and migration, and
+Desktop certificate mismatch/lost ACK/editor reload behavior. These additions
+are not PASS until the new final HEAD is verified. B NOT REQUESTED.
 
 Required before enabling the feature:
 
 1. Register the verified migration in the guarded FluentMigrator path. Prove
-   fresh schema17 and exact schema16-to-17 with real SQL, including both journals,
+   fresh schema18 and exact schema16-to-17-to-18 with real SQL, including both journals,
    existing rows, runtime privilege checks, invalid/partial schema rejection and
    the exact definition fingerprint. Never guess the fingerprint or relax it.
    Update deployment/package capability, launcher, preflight and rollback
@@ -89,7 +97,7 @@ Required before enabling the feature:
    List refresh never silently re-bases dirty data. On conflict keep edits,
    offer explicit reload/review, then allow a new Save using a freshly observed
    version and new operation identity. No automatic retry or force overwrite.
-   SetActive must use the same version guard. Refresh version after success.
+   SetActive must use the same version guard. Refresh version after success or require an explicit reload when a Unit response does not carry the new token.
 5. Negotiate support explicitly. Bind version into the exact original
    operation fingerprint on both serializers. Preserve historical resolution
    of committed/terminal pending operations, including across upgrade;
