@@ -51,6 +51,12 @@ namespace MyDmsVn.Desktop.Application
         protected string? ActiveRowVersion => _activeRowVersion;
         private bool _versionReloadRequired;
         public bool VersionReloadRequired => _versionReloadRequired;
+        public void RequireRecoveredVersionReload(int id)
+        {
+            ThrowIfDisposed();
+            if (SelectedId == id && EditorRowVersion != null) RequireVersionReload(true);
+        }
+
         private void RequireVersionReload(bool required)
         {
             _versionReloadRequired = required;

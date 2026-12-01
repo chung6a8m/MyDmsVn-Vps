@@ -280,8 +280,9 @@ namespace MyDmsVn.Desktop.WinForms
             return LastOperation;
         }
 
-        internal Task ReloadRecoveredResultAsync(int id)
+        internal Task ReloadRecoveredResultAsync(int id, bool conflict = false)
         {
+            if (conflict) _binding.RequireRecoveredVersionReload(id);
             LastOperation = ReloadAsync();
             return LastOperation;
 
@@ -741,6 +742,7 @@ namespace MyDmsVn.Desktop.WinForms
             private readonly Func<CancellationToken, Task> _save;
             private readonly Func<CancellationToken, Task<WorkspaceSaveOutcome>> _saveForClose;
             private readonly Func<CatalogEditSnapshot> _captureEditSnapshot;
+            private readonly Action<int> _requireRecoveredVersionReload;
             private readonly Func<int, bool, CancellationToken, Task> _setActive;
             private readonly Func<int, CancellationToken, Task> _moveToPage;
             private readonly Action _beginCreate;
@@ -769,6 +771,7 @@ namespace MyDmsVn.Desktop.WinForms
                 Func<CancellationToken, Task> save,
                 Func<CancellationToken, Task<WorkspaceSaveOutcome>> saveForClose,
                 Func<CatalogEditSnapshot> captureEditSnapshot,
+                Action<int> requireRecoveredVersionReload,
                 Func<int, bool, CancellationToken, Task> setActive,
                 Func<int, CancellationToken, Task> moveToPage,
                 Action beginCreate,
@@ -794,6 +797,7 @@ namespace MyDmsVn.Desktop.WinForms
                 _save = save;
                 _saveForClose = saveForClose;
                 _captureEditSnapshot = captureEditSnapshot;
+                _requireRecoveredVersionReload = requireRecoveredVersionReload;
                 _setActive = setActive;
                 _moveToPage = moveToPage;
                 _beginCreate = beginCreate;
@@ -846,6 +850,7 @@ namespace MyDmsVn.Desktop.WinForms
             public Task<WorkspaceSaveOutcome> SaveForCloseAsync(CancellationToken token) =>
                 _saveForClose(token);
             public CatalogEditSnapshot CaptureEditSnapshot() => _captureEditSnapshot();
+            public void RequireRecoveredVersionReload(int id) => _requireRecoveredVersionReload(id);
             public Task SetActiveAsync(int id, bool active, CancellationToken token) => _setActive(id, active, token);
             public Task MoveToPageAsync(int pageNumber, CancellationToken token) => _moveToPage(pageNumber, token);
             public void BeginCreate() => _beginCreate();
@@ -871,6 +876,7 @@ namespace MyDmsVn.Desktop.WinForms
                     viewModel.SaveAsync,
                     viewModel.SaveForCloseAsync,
                     viewModel.CaptureEditSnapshot,
+                    viewModel.RequireRecoveredVersionReload,
                     viewModel.SetActiveAsync,
                     viewModel.MoveToPageAsync,
                     viewModel.BeginCreate,

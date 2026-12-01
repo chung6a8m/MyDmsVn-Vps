@@ -339,7 +339,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     fresh.RejectionCode == CatalogRowVersion.ConflictCode
                         ? "The original Catalog edit was rejected because the row version changed. Reload and review the record before a new save."
                         : "The original intent is certified NOT_EXECUTED. Continue from current data with a new command.",
-                    true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null);
+                    true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null,
+                    rejectionCode: fresh.RejectionCode);
             }
             catch (Exception error) when (error is JsonException || error is ArgumentException ||
                 error is FormatException || error is OverflowException || error is InvalidCastException)

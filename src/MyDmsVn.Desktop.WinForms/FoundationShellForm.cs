@@ -7,6 +7,7 @@ using System.Windows.Forms;
 using MyDmsVn.Bootstrap5WinFormUI.Controls;
 using MyDmsVn.Bootstrap5WinFormUI.Theme;
 using MyDmsVn.Desktop.Application;
+using MyDmsVn.Contracts;
 using MyDmsVn.Desktop.WinForms.Features.Security;
 
 namespace MyDmsVn.Desktop.WinForms
@@ -524,7 +525,8 @@ namespace MyDmsVn.Desktop.WinForms
             {
                 var page = OpenCatalog(kind);
                 if (dialog.RecoveredWrite?.ResultId is int id && WorkspaceContent(page) is CatalogControl catalog)
-                    _ = catalog.ReloadRecoveredResultAsync(id);
+                    _ = catalog.ReloadRecoveredResultAsync(id,
+                        dialog.RecoveredWrite.RejectionCode == CatalogRowVersion.ConflictCode);
             }
             else if (dialog.RecoveredWrite?.OperationKind?.StartsWith("Security.", StringComparison.Ordinal) == true)
             {
