@@ -269,6 +269,8 @@ ON dbo.FluentMigratorVersionInfo(Version);");
                 throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
             CatalogRowVersionCandidateFingerprint = SqlSchemaDefinitionFingerprint
                 .ReadCatalogRowVersionCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            if (!string.Equals(CatalogRowVersionCandidateFingerprint, SqlSchemaDefinitionFingerprint.Schema17Candidate, StringComparison.Ordinal))
+                throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateFingerprintRefused");
             return;
         }
         SchemaCompatibilityResult proof = version switch

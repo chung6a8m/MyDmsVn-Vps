@@ -33,7 +33,14 @@ four Catalog rows, equal full fingerprints, and explicit Host refusal of schema1
 The candidate discovery proof checks all four rowversion column definitions and
 compares the rest of the schema to the immutable schema16 fingerprint. It emits the full
 schema17 fingerprint for pinning; it is not a replacement for the full runtime fingerprint.
-No guessed fingerprint is accepted.
+No guessed fingerprint is accepted. The first CI run on `1b2ac90` observed
+`BB47BE514AB4EE1035D6B644DDECA9F697C93735B4F310A319564AA885E38F2D` for the fresh schema17 path, but failed before the upgrade path at
+SQL error 1934 (sqlcmd QUOTED_IDENTIFIER OFF during Employees seed).
+[Original SQL log](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46557743045/job/142336972011).
+The review fix pins this observed candidate hash (not Host admission), makes seed
+DML atomic with the required SQL SET profile, requires the actual injected SQL
+51750 rollback result and exact schema16 recheck, adds non-CI refusal evidence
+and a schema-drift negative test. Final-head CI remains required.
 
 ## RV-02B — activate schema17 and end-to-end Catalog concurrency
 

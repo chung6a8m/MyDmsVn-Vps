@@ -173,17 +173,46 @@ jobs:
           dotnet "$VPS07B_CLI_DLL" migrate schema17 | tee rv02-fresh.txt
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_RV02_UPGRADE_SQL"
           dotnet "$VPS07B_CLI_DLL" migrate schema16
+          # The Employees.UserId filtered unique index requires the full DML SET profile.
+          # sqlcmd defaults QUOTED_IDENTIFIER OFF; seed in one atomic transaction.
           sql "USE [$existing];
+            SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON;
+            SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;
+            SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
+            SET XACT_ABORT ON; BEGIN TRANSACTION;
             INSERT dbo.Products(Code,Name,Unit) VALUES(N'RV02',N'Preserve product',N'kg');
             INSERT dbo.Warehouses(Code,Name) VALUES(N'RV02',N'Preserve warehouse');
             INSERT dbo.Employees(Code,Name) VALUES(N'RV02',N'Preserve employee');
-            INSERT dbo.Customers(Code,Name) VALUES(N'RV02',N'Preserve customer');"
-          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
-          if VPS07B_CI_FAULT=17:2 dotnet "$VPS07B_CLI_DLL" migrate schema17; then
-            echo 'RV02_ROLLBACK_ORACLE_FAILED'; exit 1
+            INSERT dbo.Customers(Code,Name) VALUES(N'RV02',N'Preserve customer');
+            COMMIT TRANSACTION;"
+          # A real schema16 target must remain unchanged without the disposable CI gate.
+          if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema17 >rv02-refusal.txt 2>&1; then
+            echo 'RV02_NON_CI_REFUSAL_FAILED'; exit 1
+          else
+            rc=$?
           fi
-          # Original native schema16 and both journals must still be exact.
+          cat rv02-refusal.txt
+          test "$rc" -eq 4
+          grep -Fq 'Migration.CatalogRowVersionCandidateCiOnly:' rv02-refusal.txt
           dotnet "$VPS07B_CLI_DLL" migrate schema16
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          if VPS07B_CI_FAULT=17:2 dotnet "$VPS07B_CLI_DLL" migrate schema17 >rv02-fault.txt 2>&1; then
+            echo 'RV02_ROLLBACK_ORACLE_FAILED'; exit 1
+          else
+            rc=$?
+          fi
+          cat rv02-fault.txt
+          test "$rc" -eq 1
+          grep -Fq 'stage=fluent-migrator-up;' rv02-fault.txt
+          grep -Fq 'sql=51750;' rv02-fault.txt
+          # Require the injected SQL failure, not merely any non-zero exit.
+          # Both journals and all four tables must still be exactly schema16.
+          dotnet "$VPS07B_CLI_DLL" migrate schema16 | tee rv02-rollback.txt
+          grep -Fq 'target=schema16; source=schema16; 2 journals reconciled.' rv02-rollback.txt
+          sql "USE [$existing];
+            IF EXISTS(SELECT 1 FROM sys.columns c JOIN sys.tables t ON c.object_id=t.object_id WHERE t.schema_id=SCHEMA_ID(N'dbo') AND t.name IN(N'Products',N'Warehouses',N'Employees',N'Customers') AND c.name=N'RowVersion') THROW 51996,'RV02 rollback column leak',1;
+            IF (SELECT COUNT(*) FROM dbo.SchemaVersions)<>16 OR (SELECT COUNT(*) FROM dbo.FluentMigratorVersionInfo)<>16 THROW 51997,'RV02 rollback journal leak',1;"
+          echo 'RV02_ROLLBACK_VERIFIED: injected SQL 51750; columns absent; both journals exact16.' | tee -a rv02-rollback.txt
           dotnet "$VPS07B_CLI_DLL" migrate schema17 | tee rv02-upgrade.txt
           # Re-entry proves both journals and no migration replay.
           dotnet "$VPS07B_CLI_DLL" migrate schema17 | tee rv02-repeat.txt
@@ -195,7 +224,7 @@ jobs:
             IF NOT EXISTS(SELECT 1 FROM dbo.Customers WHERE Code=N'RV02' AND Name=N'Preserve customer' AND DATALENGTH(RowVersion)=8) THROW 51994,'RV02 customer preservation',1;
             IF (SELECT COUNT(*) FROM dbo.SchemaVersions)<>17 OR (SELECT COUNT(*) FROM dbo.FluentMigratorVersionInfo)<>17 THROW 51995,'RV02 journal count',1;"
           hash=$(sed -n 's/^RV02_SCHEMA17_CANDIDATE_SHA256: //p' rv02-fresh.txt)
-          [[ "$hash" =~ ^[A-F0-9]{64}$ ]]
+          test "$hash" = "BB47BE514AB4EE1035D6B644DDECA9F697C93735B4F310A319564AA885E38F2D"
           test "$hash" = "$(sed -n 's/^RV02_SCHEMA17_CANDIDATE_SHA256: //p' rv02-upgrade.txt)"
           test "$hash" = "$(sed -n 's/^RV02_SCHEMA17_CANDIDATE_SHA256: //p' rv02-repeat.txt)"
           printf 'RV02_SCHEMA17_FULL_FINGERPRINT=%s\n' "$hash" | tee rv02-schema17-fingerprint.txt
@@ -203,7 +232,7 @@ jobs:
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~MasterWriteSchema17CandidateSqlTests' \
             --logger "trx;LogFileName=rv02-schema17.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-schema17.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "1"'
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../rv02-schema17.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "2"'
       - name: Preserve RV02A candidate schema proof
         if: always()
         uses: actions/upload-artifact@v6
@@ -211,6 +240,9 @@ jobs:
           name: rv02-schema17-candidate
           path: |
             rv02-fresh.txt
+            rv02-refusal.txt
+            rv02-fault.txt
+            rv02-rollback.txt
             rv02-upgrade.txt
             rv02-repeat.txt
             rv02-schema17-fingerprint.txt
