@@ -35,12 +35,14 @@ internal static class MasterWriteRequest
         return new MasterWriteIntent(new MasterWriteIdentity(id, epoch, kind, target, Convert.FromHexString(proof)), session, digest);
     }
 
-    internal static MasterWriteIntent? Catalog(HttpContext context, string kind, int? target, object typedRequest)
+    internal static MasterWriteIntent? Catalog(HttpContext context, string kind, int? target, object typedRequest, string? expectedRowVersion = null)
     {
         var request = context.Request;
         if (!SelectedMutation(request)) return null;
         var (id, epoch, session) = WriteHeaders(context);
-        var proof = MasterWriteProtocol.CatalogRequestFingerprint(kind, target, typedRequest);
+        var proof = expectedRowVersion == null
+            ? MasterWriteProtocol.CatalogRequestFingerprint(kind, target, typedRequest)
+            : CatalogRowVersion.VersionedFingerprint(kind, target!.Value, typedRequest, expectedRowVersion);
         if (proof != OperationRequest.Header(request, "X-MyDmsVn-Operation-Fingerprint")) throw new V1BindingException();
         return new MasterWriteIntent(new MasterWriteIdentity(id, epoch, kind, target, Convert.FromHexString(proof)),
             session);
@@ -68,7 +70,7 @@ internal static class MasterWriteRequest
 }
 
 public sealed record MasterWriteContextResponse(string ContractVersion, string DeploymentEpoch, int ActorUserId,
-    string[] SupportedKinds, bool CertifiedNotExecuted);
+    string[] SupportedKinds, bool CertifiedNotExecuted, string? CatalogConcurrency = null);
 
 public sealed record MasterWriteResolutionResponse(string ContractVersion, string OperationId, string DeploymentEpoch,
     int ActorUserId, string OperationKind, string Method, string RouteScope, int? RequestTargetId,

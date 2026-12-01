@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using MyDmsVn.Contracts;
 using System.Threading;
 using System.Threading.Tasks;
 using Mediator;
@@ -14,7 +16,23 @@ internal static class CatalogWriteAction
         string correlation, CatalogWriteCommand<T> command, string kind, int? target,
         object typedRequest, CancellationToken token)
     {
-        try { command.Operation = MasterWriteRequest.Catalog(context, kind, target, typedRequest); }
+        try
+        {
+            var enabled = context.RequestServices.GetService<CatalogConcurrencyMode>()?.Enabled == true;
+            var expected = OperationRequest.Header(context.Request, CatalogRowVersion.Header, optional: true);
+            if (enabled && target.HasValue)
+            {
+                if (target.Value <= 0 || !CatalogRowVersion.TryDecode(expected, out var bytes))
+                    return V1ApiResults.Invalid("rowVersion", correlation);
+                command.ExpectedRowVersion = bytes;
+            }
+            else if (expected != null)
+                return V1ApiResults.Invalid("rowVersion", correlation);
+
+            command.Operation = MasterWriteRequest.Catalog(context, kind, target, typedRequest, expected);
+            if (enabled && command.Operation == null)
+                return V1ApiResults.Invalid(null, correlation);
+        }
         catch (V1BindingException) { return V1ApiResults.Invalid(null, correlation); }
         return V1ApiResults.Map(await mediator.Send(command, token).ConfigureAwait(false), value => value, correlation);
     }

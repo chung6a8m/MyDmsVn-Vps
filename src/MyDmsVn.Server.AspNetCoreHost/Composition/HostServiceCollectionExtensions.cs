@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MyDmsVn.Server.Application;
+using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure;
 using MyDmsVn.Server.Infrastructure.Operations;
@@ -58,11 +59,17 @@ internal static class HostServiceCollectionExtensions
             services.Replace(ServiceDescriptor.Singleton<ISecurityAuditSink, TraceSecurityAuditSink>());
         }
 
-        services.AddSqlPersistence(deployment.ConnectionString);
+        var catalogVersionSetting = configuration["MYDMSVN_CATALOG_ROWVERSION"];
+        if (catalogVersionSetting != null && catalogVersionSetting != "enabled" && catalogVersionSetting != "disabled")
+            throw new InvalidOperationException("Invalid Catalog rowversion setting.");
+        var catalogVersion = catalogVersionSetting == "enabled";
+        if (catalogVersion && !requireMasterWrite)
+            throw new InvalidOperationException("Catalog rowversion requires coordinated Master Write.");
+        services.AddSqlPersistence(deployment.ConnectionString, catalogVersion);
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
-                    requireTerminalWrites: requireMasterWrite)
+                    requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

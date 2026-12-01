@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using MyDmsVn.Contracts;
+using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Operations;
 
 namespace MyDmsVn.Server.HttpHost.Features.Operations;
@@ -39,7 +40,8 @@ public sealed class ResolutionController(OperationReadBoundary boundary) : Contr
                     kinds = kinds.Concat(SecurityWriteProtocol.Kinds).ToArray();
                 return new MasterWriteContextResponse(MasterWriteProtocol.Version,
                     (await OperationReadBoundary.Epoch(unit, actor, session, token)).ToString("D"), actor,
-                    kinds.ToArray(), await unit.Repository<IMasterWriteJournal>().IsTerminalAvailableAsync(token).ConfigureAwait(false));
+                    kinds.ToArray(), await unit.Repository<IMasterWriteJournal>().IsTerminalAvailableAsync(token).ConfigureAwait(false),
+                    HttpContext.RequestServices.GetService<CatalogConcurrencyMode>()?.Enabled == true ? CatalogRowVersion.Capability : null);
             }, token);
         return boundary.Transaction(Request, async (unit, actor, session) =>
             new ResolutionContextResponse(OperationHttpMapper.ResolutionVersion,
