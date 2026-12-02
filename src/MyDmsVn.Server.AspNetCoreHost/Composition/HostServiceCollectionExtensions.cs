@@ -26,6 +26,12 @@ internal static class HostServiceCollectionExtensions
         if (generationSetting != null && generationSetting != "enabled" && generationSetting != "disabled")
             throw new InvalidOperationException("Invalid permission generation schema setting.");
         var requirePermissionGeneration = generationSetting == "enabled";
+        var catalogGenerationSetting = configuration["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"];
+        if (catalogGenerationSetting is not (null or "enabled" or "disabled"))
+            throw new InvalidOperationException("Invalid Catalog lookup generation schema setting.");
+        var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled";
+        if (requireCatalogLookupGeneration && !requirePermissionGeneration)
+            throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
         if (deployment.PermissionCache.Enabled && !requirePermissionGeneration)
             throw new InvalidOperationException("Permission cache requires the exact permission generation schema capability.");
         if (requirePermissionGeneration && (!options.Web5Enabled || !options.DesktopApiEnabled ||
@@ -84,7 +90,7 @@ internal static class HostServiceCollectionExtensions
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
                     requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion,
-                    requirePermissionGeneration: requirePermissionGeneration)
+                    requirePermissionGeneration: requirePermissionGeneration, requireCatalogLookupGeneration: requireCatalogLookupGeneration)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));
@@ -92,7 +98,7 @@ internal static class HostServiceCollectionExtensions
             requireJournal: options.Web4Enabled,
             requireResolution: options.Web5Enabled,
             requireDesktopApi: options.DesktopApiEnabled,
-            requirePermissionGeneration: requirePermissionGeneration));
+            requirePermissionGeneration: requirePermissionGeneration, requireCatalogLookupGeneration: requireCatalogLookupGeneration));
         services.AddSingleton<ISuperuserBindingValidator, SqlSuperuserBindingValidator>();
         services.AddVps10NativeApi();
         return services;

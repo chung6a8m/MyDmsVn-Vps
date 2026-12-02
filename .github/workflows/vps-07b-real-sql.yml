@@ -405,11 +405,10 @@ jobs:
           export MYDMSVN_CACHE02_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02_FRESH_SQL"
           if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-refusal.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.CatalogLookupProductCandidateCiOnly:' cache02-refusal.txt
+          grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache02-refusal.txt
           dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-fresh.txt
-          hash=$(sed -n 's/^CACHE02_SCHEMA20_CANDIDATE_SHA256: //p' cache02-fresh.txt)
-          [[ "$hash" =~ ^[A-F0-9]{64}$ ]]
-          export VPS07B_CI_CATALOG20_EXPECTED_HASH="$hash"
+          hash=$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-fresh.txt)
+          test "$hash" = "C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6"
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02_UPGRADE_SQL"
           dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache02-before.txt
           runtime_password="CiCache02@9$(openssl rand -hex 24)"
@@ -434,6 +433,9 @@ jobs:
             )
           }
           baseline 19
+          # Real dedicated operator identity, not the disposable sa exception.
+          sql "GRANT VIEW SERVER STATE TO cache02_migration; GRANT VIEW ANY DEFINITION TO cache02_migration; GRANT VIEW SERVER PERFORMANCE STATE TO cache02_migration; USE [$existing]; ALTER ROLE db_owner ADD MEMBER cache02_migration;"
+          export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02_migration;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
           if VPS07B_CI_FAULT=20:2 dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-fault.txt 2>&1; then exit 1; fi
           grep -Fq 'sql=51750;' cache02-fault.txt
@@ -441,15 +443,21 @@ jobs:
           grep -Fq 'target=schema19; source=schema19; 2 journals reconciled.' cache02-rollback.txt
           sql "USE [$existing]; IF OBJECT_ID(N'dbo.CatalogLookupGeneration',N'U') IS NOT NULL OR OBJECT_ID(N'dbo.TR_Products_CatalogLookupGeneration',N'TR') IS NOT NULL THROW 51920,'CACHE02 rollback leaked schema',1;"
           dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-upgrade.txt
-          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_CANDIDATE_SHA256: //p' cache02-upgrade.txt)"
+          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-upgrade.txt)"
           dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-reentry.txt
           grep -Fq 'target=schema20; source=schema20; 2 journals reconciled.' cache02-reentry.txt
-          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_CANDIDATE_SHA256: //p' cache02-reentry.txt)"
+          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-reentry.txt)"
           sql "USE [$existing]; DISABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;"
           if dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-drift.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.CatalogLookupProductCandidateDefinitionRefused:' cache02-drift.txt
+          grep -Fq 'Migration.CatalogLookupProductSchemaFingerprintRefused:' cache02-drift.txt
           sql "USE [$existing]; ENABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;"
           sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          sql "USE [$existing]; ALTER ROLE db_owner DROP MEMBER cache02_migration;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=cache02_runtime MigrationUser=cache02_migration < "deployment/sql/$grants"
+          done
           # Preserve generation diagnostics even if the baseline reveals a writer failure.
           baseline20_status=0
           (set -e; baseline 20) || baseline20_status=$?
@@ -460,9 +468,11 @@ jobs:
               -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheGenerationSqlTests' \
               --logger "trx;LogFileName=cache02-generation.trx" --results-directory "$GITHUB_WORKSPACE"
           ) || generation_status=$?
-          test "$baseline20_status" -eq 0 && test "$generation_status" -eq 0
+          # Export available raw baseline even if another test fails.
+          export CACHE02_BASELINE20_STATUS="$baseline20_status"
+          export CACHE02_GENERATION_STATUS="$generation_status"
           python3 - <<'PY'
-          import json, pathlib, xml.etree.ElementTree as X
+          import json, os, pathlib, xml.etree.ElementTree as X
           result = []
           for schema in (19, 20):
               root = X.parse(f"cache02-baseline-{schema}.trx")
@@ -474,15 +484,19 @@ jobs:
                       continue
                   row, _ = json.JSONDecoder().raw_decode(line.split("CACHE02_BASELINE_JSON: ",1)[1])
                   assert row["schema"] == str(schema) and row["count"] == 100 and row["cache"] == "disabled"
-                  for key in ("limit25","limit200","createRollback"):
+                  for key in ("limit25","limit200","createRollback","updateRollback","setActiveRollback"):
                       assert len(row[key]["samples"]) == 100
                   rows[row["trial"]] = row
               assert set(rows) == {1, 2, 3}, "Missing candidate baseline trials"
               result.extend(rows[k] for k in sorted(rows))
           pathlib.Path("cache02-baseline.json").write_text(json.dumps(result, indent=2))
           c = X.parse("cache02-generation.trx").find(".//{*}Counters")
-          assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "8"
+          assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "13"
           assert c.attrib["failed"] == c.attrib["notExecuted"] == "0"
+          assert os.environ["CACHE02_BASELINE20_STATUS"] == os.environ["CACHE02_GENERATION_STATUS"] == "0"
+          xe = pathlib.Path("cache02-writer-xe")
+          assert len(X.parse(xe / "writer-events.xml").findall(".//event")) > 0
+          assert (xe / "contention.json").is_file()
           PY
       - name: Preserve CACHE02A.1 candidate SQL evidence
         if: always()
@@ -493,6 +507,7 @@ jobs:
             cache02-*.txt
             cache02-*.trx
             cache02-baseline.json
+            cache02-writer-xe/**
           if-no-files-found: warn
 
       - name: Export and strictly validate CACHE01C evidence

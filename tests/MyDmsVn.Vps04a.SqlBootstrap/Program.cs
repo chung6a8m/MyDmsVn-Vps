@@ -527,7 +527,7 @@ WHERE o.is_ms_shipped=0 AND o.parent_object_id=0 AND p.permission_name IN
         var fractionalWarehouseB = await NewId(
             "INSERT dbo.Warehouses(Code,Name) OUTPUT INSERTED.WarehouseId VALUES (@code,N'CI Fractional B');", "CI-WH-B");
         var employee = await NewId("INSERT dbo.Employees(Code,Name) OUTPUT INSERTED.EmployeeId VALUES (@code,N'CI Employee');", "CI-EMP");
-        var product = await NewId("DECLARE @ids TABLE(Id int NOT NULL); INSERT dbo.Products(Code,Name,Unit) OUTPUT INSERTED.ProductId INTO @ids(Id) VALUES (@code,N'CI Product',N'EA'); SELECT Id FROM @ids;", "CI-PROD");
+        var product = await NewId(CatalogBootstrapProductSql.InsertReturningId, "CI-PROD");
         transaction.Commit();
         return (customer, warehouse, employee, product, fractionalWarehouseA, fractionalWarehouseB, inactiveUser);
     }

@@ -18,3 +18,17 @@ The same source and 250 active synthetic Products are used before and after the 
 `CatalogLookupCacheGenerationSqlTests`: 8 expected cases including fresh/upgraded hash, dual journals and old Host refusal; multirow/no-op/zero-row/rollback; missing/overflow; exact family aliases; actual restricted native writer and marker grant. `CatalogLookupCacheBaselineSqlTests`: one case per schema, six raw trials total. The CI step verifies non-empty TRX and saves raw evidence even on failure. The 8 and 6 figures are planned discovery counts, not a claim of passing execution.
 
 Not yet established: actual SQL full fingerprint, final HEAD CI, full writer inventory and observed provider SQL, journal-only replay/conflict, supported schema/principal and packaging, Product cache implementation, HTTP permission/validation parity, deterministic cache races, contention and off/cold/warm qualification. B NOT REQUESTED. No database outside the disposable workflow is modified.
+
+## Initial candidate receipt and review fixes
+
+Initial HEAD: `20a6932b8dbe08c886a2a52d5bd5e7686a6a2f76`, PR #67, [SQL run 46831973827](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46831973827), [raw ZIP 15581540158](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46831973827/artifacts/15581540158). 12/12 workflows succeeded, 8/8 generation cases and 1/1 cache-off baseline case per schema passed. ZIP SHA256 verified as `a4a904c36bdea76e6585d40c0a2f1c99946f5e50a5e2e2ec61627b0cfedef2c3`. Fresh/upgrade/re-entry all observed the full fingerprint `C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6`; the injected fault preserved exact schema19 and both journals. Independent calculation from all 1,800 raw timing samples:
+
+| Operation | schema19 mean/p50/p95/p99 ms | schema20 mean/p50/p95/p99 ms |
+| --- | --- | --- |
+| lookup limit25 | 1.3834/1.2612/1.6078/3.4436 | 1.2902/1.2172/1.4660/2.7629 |
+| lookup limit200 | 2.3683/2.3174/2.8820/3.1567 | 2.1672/2.0521/2.6533/3.0484 |
+| create/rollback | 2.8072/2.6807/3.4284/3.6275 | 2.8487/2.7198/3.3081/4.0417 |
+
+Writer mean +1.48%; pooled writer p99 +11.4%; first trial p99 3.8929 to 10.6544 ms. No causal lookup speedup or performance acceptance inferred: schema19 was measured first; no concurrent workload in that baseline. Existing TRX proves the native repository writes, not actual provider SQL text. Review findings F67-01..06 therefore require additional evidence.
+
+Review-fix implementation replaces discovery with a fixed, observed schema20 proof, retaining Security generation state checks and exact older schema paths. Explicit `MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA=enabled` requires the coordinated schema19 lineage; it selects exact schema20 and does not enable a lookup cache. Standalone migration uses ordinary guarded operator admission; Windows candidate manifest selects schema20, no implicit migration. Maintained SQL grants remain SELECT-only for both markers. New SQL cases verify drift/seed/privilege refusal, observed writer XE (raw event XML), actual bootstrap identity result, two-writer contention and journal replay/conflict/rollback generation behavior. Benchmark expands to five operations including update and set-active rollback. Planned final suite: 13 SQL generation cases, 1 baseline per schema with 3 trials each and 3,000 samples total. Review and final CI required; these new cases have not passed merely by being added. B: NOT REQUESTED.

@@ -31,4 +31,4 @@ The project does not automatically start monitoring, provision customer infrastr
 
 Infrastructure limitations and CI failures whose cause is unresolved after investigation follow the scoped debt policy in OWN-VPS-06. Known product defects remain A work; customer reports are not automatically classified as infrastructure debt.
 
-For a schema19 native Host, see the [permission cache handoff and measurement guide](permission-cache-handoff.md). The packaged Windows launcher remains cache-off; any Linux opt-in is conditional on acceptance evidence for that exact package. Cache-off does not roll back schema19 or its triggers.
+For an exact schema19 or schema20 native Host, see the [permission cache handoff and measurement guide](permission-cache-handoff.md). The current candidate Windows manifest selects schema20, with permission caching disabled and Product lookups still uncached. Any Linux opt-in requires acceptance evidence for that exact package. Cache-off does not roll back either schema or its triggers.

@@ -22,7 +22,12 @@ public static class SqlSchemaDefinitionFingerprint
         SqlConnection connection, CancellationToken cancellationToken)
     {
         var full = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
-        if (!string.Equals(full, Schema19, StringComparison.Ordinal)) return null;
+        return string.Equals(full, Schema19, StringComparison.Ordinal) &&
+            await ReadSecurityGenerationStateAsync(connection, cancellationToken).ConfigureAwait(false) ? full : null;
+    }
+
+    private static async Task<bool> ReadSecurityGenerationStateAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
         using var command = connection.CreateCommand();
         command.CommandTimeout = 30;
         command.CommandText = @"SELECT CASE WHEN
@@ -34,6 +39,32 @@ AND name IN(N'SecurityAuthorizationGeneration',N'Users',N'Roles',N'UserRoles',N'
 N'TR_Users_SecurityAuthorizationGeneration',N'TR_Roles_SecurityAuthorizationGeneration',N'TR_UserRoles_SecurityAuthorizationGeneration',
 N'TR_UserPermissions_SecurityAuthorizationGeneration',N'TR_RolePermissions_SecurityAuthorizationGeneration',N'TR_SystemSecuritySettings_SecurityAuthorizationGeneration')
 AND principal_id IS NOT NULL AND principal_id<>DATABASE_PRINCIPAL_ID(N'dbo'))
+THEN 1 ELSE 0 END;";
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 1;
+    }
+
+    // Exact full schema20 observed independently on fresh, upgrade and re-entry:
+    // run 46831973827, job 143291039041, raw artifact 15581540158 (HEAD 20a6932).
+    // Neither the database under inspection nor an environment setting supplies the expected hash.
+    public const string Schema20 = "C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6";
+    public static async Task<string?> ReadCatalogLookupProductGenerationSchemaAsync(
+        SqlConnection connection, CancellationToken cancellationToken)
+    {
+        var full = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        if (!string.Equals(full, Schema20, StringComparison.Ordinal) ||
+            !await ReadSecurityGenerationStateAsync(connection, cancellationToken).ConfigureAwait(false))
+            return null;
+        // The exact definition inventory already includes trigger text, parent, enabled state,
+        // events, constraints, and the unchanged schema19 definitions. Row state and ownership
+        // are checked separately; a forged seed or ownership change is not a valid capability.
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 30;
+        command.CommandText = @"SELECT CASE WHEN
+(SELECT COUNT_BIG(*) FROM dbo.CatalogLookupGeneration)=1
+AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='products' AND DATALENGTH(Family)=8 AND Generation>=0)
+AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id IN
+    (OBJECT_ID(N'dbo.Products'), OBJECT_ID(N'dbo.CatalogLookupGeneration'), OBJECT_ID(N'dbo.TR_Products_CatalogLookupGeneration'))
+    AND principal_id IS NOT NULL AND principal_id<>DATABASE_PRINCIPAL_ID(N'dbo'))
 THEN 1 ELSE 0 END;";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 1 ? full : null;
     }

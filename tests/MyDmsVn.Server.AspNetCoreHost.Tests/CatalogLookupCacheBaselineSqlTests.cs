@@ -21,7 +21,7 @@ public sealed class CatalogLookupCacheBaselineSqlTests(ITestOutputHelper output)
     // Pre-registered A1 diagnostic: 3 identical trials, 10 warmups, 100
     // samples per lookup limit and writer. No latency PASS is inferred.
     [Fact]
-    public async Task MeasureRawProductLookupAndRolledBackCreate()
+    public async Task MeasureRawProductLookupAndRolledBackWriters()
     {
         const int warmup = 10, samples = 100, trials = 3;
         var token = TestContext.Current.CancellationToken;
@@ -35,6 +35,8 @@ public sealed class CatalogLookupCacheBaselineSqlTests(ITestOutputHelper output)
         var generation = schema == "20"
             ? await Fixture.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", token)
             : 0L;
+        var existingId = await Fixture.Scalar<int>(oracle, "SELECT ProductId FROM dbo.Products WHERE Code=N'CACHE02-B001';", token);
+        var existingVersion = await Fixture.Scalar<byte[]>(oracle, "SELECT RowVersion FROM dbo.Products WHERE ProductId=" + existingId + ";", token);
         var services = new ServiceCollection();
         services.AddSqlPersistence(runtime, catalogRowVersion: true);
         try
@@ -58,12 +60,30 @@ public sealed class CatalogLookupCacheBaselineSqlTests(ITestOutputHelper output)
                 Assert.Equal(8, Assert.IsType<byte[]>(row.RowVersion).Length);
                 uow.Rollback();
             }
+            async Task Change(bool setActive)
+            {
+                using var uow = factory.Create();
+                uow.BeginTransaction();
+                var repository = uow.Repository<ICatalogWriteRepository>();
+                if (setActive)
+                    Assert.True(await ((ICatalogVersionedActiveRepository)repository).SetProductActiveAsync(existingId,
+                        false, DateTime.UtcNow, null, existingVersion, token));
+                else
+                {
+                    var row = new Product { Id = existingId, Code = "CACHE02-B001", Name = "Rolled back edit", Unit = "EA",
+                        RowVersion = existingVersion, UpdatedAtUtc = DateTime.UtcNow };
+                    Assert.IsType<Product>(await repository.UpdateProductAsync(row, token));
+                }
+                uow.Rollback();
+            }
             for (var trial = 1; trial <= trials; trial++)
             {
-                for (var i = 0; i < warmup; i++) { await Read(25); await Read(200); await Write(); }
+                for (var i = 0; i < warmup; i++) { await Read(25); await Read(200); await Write(); await Change(false); await Change(true); }
                 var r25 = new double[samples];
                 var r200 = new double[samples];
                 var writes = new double[samples];
+                var updates = new double[samples];
+                var active = new double[samples];
                 for (var i = 0; i < samples; i++)
                 {
                     var start = Stopwatch.GetTimestamp();
@@ -75,6 +95,12 @@ public sealed class CatalogLookupCacheBaselineSqlTests(ITestOutputHelper output)
                     start = Stopwatch.GetTimestamp();
                     await Write();
                     writes[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    start = Stopwatch.GetTimestamp();
+                    await Change(false);
+                    updates[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    start = Stopwatch.GetTimestamp();
+                    await Change(true);
+                    active[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 }
                 object Metrics(double[] values)
                 {
@@ -85,10 +111,13 @@ public sealed class CatalogLookupCacheBaselineSqlTests(ITestOutputHelper output)
                 output.WriteLine("CACHE02_BASELINE_JSON: " + JsonSerializer.Serialize(new
                 {
                     schema, trial, warmup, count = samples, cache = "disabled", pooling = true,
-                    limit25 = Metrics(r25), limit200 = Metrics(r200), createRollback = Metrics(writes)
+                    limit25 = Metrics(r25), limit200 = Metrics(r200), createRollback = Metrics(writes), updateRollback = Metrics(updates), setActiveRollback = Metrics(active)
                 }));
             }
             Assert.Equal(0, await Fixture.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.Products WHERE Code=N'CACHE02-BASELINE-ROLLBACK';", token));
+            Assert.Equal(existingVersion, await Fixture.Scalar<byte[]>(oracle, "SELECT RowVersion FROM dbo.Products WHERE ProductId=" + existingId + ";", token));
+            Assert.True(await Fixture.Scalar<bool>(oracle, "SELECT IsActive FROM dbo.Products WHERE ProductId=" + existingId + ";", token));
+            Assert.Equal("Product 1", await Fixture.Scalar<string>(oracle, "SELECT Name FROM dbo.Products WHERE ProductId=" + existingId + ";", token));
             if (schema == "20")
                 Assert.Equal(generation, await Fixture.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", token));
         }

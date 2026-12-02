@@ -133,7 +133,7 @@ function Write-FixtureManifest([string] $Root) {
     })
     [ordered]@{
         schemaVersion = 1; packageKind = 'MyDmsVn.LaptopTrial'; sourceSha = ('a' * 40)
-        desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 19
+        desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 20
         files = $entries
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Root 'package-manifest.json') -Encoding UTF8
 }
@@ -166,8 +166,8 @@ try {
     Write-FixtureManifest $package
     $admitted = Test-LaptopTrialPackage -PackageRoot $package
     Check ($admitted.SourceSha -ceq ('a' * 40)) 'complete manifest is admitted'
-    Edit-FixtureManifest $package { param($m) $m.databaseSchema = 18 }
-    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'old schema18 package manifest is not accepted by schema19 launcher'
+    Edit-FixtureManifest $package { param($m) $m.databaseSchema = 19 }
+    Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'old schema19 package manifest is not accepted by schema20 launcher'
     Write-FixtureManifest $package
     [IO.File]::AppendAllText((Join-Path $package $required[3]), 'tampered')
     Refuses { Test-LaptopTrialPackage -PackageRoot $package } 'modified binary is refused'

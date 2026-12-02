@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -52,11 +55,11 @@ public sealed class CatalogLookupCacheGenerationSqlTests(ITestOutputHelper outpu
         => Scalar<long>(db, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", token, tx);
 
     [Fact]
-    public async Task CandidateFingerprintsMatchAndExistingHostAdmissionRefusesSchema20()
+    public async Task PinnedFingerprintsMatchAndExactAdmissionRefusesOlderOrWrongMode()
     {
         var token = TestContext.Current.CancellationToken;
-        var expected = Environment.GetEnvironmentVariable("VPS07B_CI_CATALOG20_EXPECTED_HASH");
-        Assert.Matches("^[A-F0-9]{64}$", expected ?? "");
+        const string expected = "C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6";
+        Assert.Equal(expected, SqlSchemaDefinitionFingerprint.Schema20);
         foreach (var (variable, database) in new[] { ("MYDMSVN_CACHE02_FRESH_SQL", Fresh), ("MYDMSVN_CACHE02_UPGRADE_SQL", Upgrade) })
         {
             await using var db = new SqlConnection(Connection(variable, database, "sa"));
@@ -68,7 +71,14 @@ public sealed class CatalogLookupCacheGenerationSqlTests(ITestOutputHelper outpu
             Assert.Equal(SchemaCompatibilityStatus.TooNew,
                 (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, token,
                     requireCatalogConflict: true, requirePermissionGeneration: true)).Status);
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, token,
+                requireCatalogConflict: true, requirePermissionGeneration: true,
+                requireCatalogLookupGeneration: true)).IsCompatible);
         }
+        var runtime = Connection("MYDMSVN_CACHE02_RUNTIME_SQL", Upgrade, "cache02_runtime");
+        Assert.True((await new SqlWeb5SchemaCompatibilityChecker(runtime, requireCatalogLookupGeneration: true).CheckAsync(token)).IsCompatible);
+        await new SqlWebRuntimePrincipalValidator(requireDesktopApi: true, requireResolution: true,
+            requireCatalogLookupGeneration: true).ValidateAsync(runtime, token);
     }
 
     [Fact]
@@ -163,6 +173,8 @@ VALUES(N'CACHE02-GEN-A',N'first',N'EA'),(N'CACHE02-GEN-B',N'second',N'EA');", to
             await Assert.ThrowsAsync<SqlException>(() => Execute(db, "UPDATE dbo.CatalogLookupGeneration SET Generation=0;", token));
         }
 
+        await using var trace = await CatalogLookupProductWriterTrace.StartAsync(oracle, token);
+        runtime = new SqlConnectionStringBuilder(runtime) { ApplicationName = trace.ApplicationName }.ConnectionString;
         var before = await Generation(oracle, token);
         var services = new ServiceCollection();
         services.AddSqlPersistence(runtime, catalogRowVersion: true);
@@ -200,6 +212,147 @@ VALUES(N'CACHE02-GEN-A',N'first',N'EA'),(N'CACHE02-GEN-B',N'second',N'EA');", to
         Assert.Empty(await query.LookupAsync(new CatalogLookupRequest("CACHE02-NATIVE", 25), token));
         Assert.Equal(1, await Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.Products WHERE ProductId=" + id +
             " AND Code=N'CACHE02-NATIVE' AND Name=N'Updated' AND IsActive=0 AND UpdatedAtUtc IS NOT NULL AND DATALENGTH(RowVersion)=8;", token));
+        await trace.AssertWriterCommandsAsync(token);
         output.WriteLine("CACHE02_NATIVE_WRITERS: actual restricted repository create/update/set-active, committed generation +3, identity and rowversion verified.");
     }
+
+    [Fact]
+    public async Task ExactAdmissionRefusesMissingExtraSeedAndDefinitionDrift()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var db = new SqlConnection(Connection("MYDMSVN_CACHE02_FRESH_SQL", Fresh, "sa"));
+        await db.OpenAsync(token);
+        var generation = await Generation(db, token);
+        async Task AssertPartial() =>
+            Assert.Equal(SchemaCompatibilityStatus.Partial, (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(
+                db, token, requireCatalogLookupGeneration: true)).Status);
+        async Task Refuse(string change, string restore)
+        {
+            await Execute(db, change, token);
+            try { await AssertPartial(); }
+            finally { await Execute(db, restore, CancellationToken.None); }
+            Assert.Equal(SqlSchemaDefinitionFingerprint.Schema20,
+                await SqlSchemaDefinitionFingerprint.ReadCatalogLookupProductGenerationSchemaAsync(db, token));
+        }
+        await Refuse("DISABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;",
+            "ENABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;");
+        await Refuse("INSERT dbo.CatalogLookupGeneration(Family,Generation) VALUES('warehouses',0);",
+            "DELETE dbo.CatalogLookupGeneration WHERE Family='warehouses';");
+        await Refuse("DELETE dbo.CatalogLookupGeneration WHERE Family='products';",
+            "INSERT dbo.CatalogLookupGeneration(Family,Generation) VALUES('products'," +
+            generation.ToString(System.Globalization.CultureInfo.InvariantCulture) + ");");
+        await Refuse("CREATE TABLE dbo.Cache02Unexpected(Id int NOT NULL);", "DROP TABLE dbo.Cache02Unexpected;");
+    }
+
+    [Fact]
+    public async Task AdmissionRefusesMissingAndUnsafeEffectiveMarkerGrants()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var db = new SqlConnection(Connection("MYDMSVN_CACHE02_UPGRADE_SQL", Upgrade, "sa"));
+        await db.OpenAsync(token);
+        var runtime = Connection("MYDMSVN_CACHE02_RUNTIME_SQL", Upgrade, "cache02_runtime");
+        var validator = new SqlWebRuntimePrincipalValidator(requireResolution: true, requireDesktopApi: true,
+            requireCatalogLookupGeneration: true);
+        await validator.ValidateAsync(runtime, token);
+        async Task Refuse(string change, string restore, string code)
+        {
+            await Execute(db, change, token);
+            try
+            {
+                var error = await Assert.ThrowsAsync<DesktopStartupException>(() => validator.ValidateAsync(runtime, token));
+                Assert.Equal(code, error.Code);
+            }
+            finally { await Execute(db, restore, CancellationToken.None); }
+            await validator.ValidateAsync(runtime, token);
+        }
+        await Refuse("REVOKE SELECT ON OBJECT::dbo.CatalogLookupGeneration FROM MyDmsVnWebRuntimeRole;",
+            "GRANT SELECT ON OBJECT::dbo.CatalogLookupGeneration TO MyDmsVnWebRuntimeRole;",
+            "Security.WebRuntimePrincipalUnderprivileged");
+        await Refuse("GRANT UPDATE ON OBJECT::dbo.CatalogLookupGeneration TO cache02_runtime;",
+            "REVOKE UPDATE ON OBJECT::dbo.CatalogLookupGeneration FROM cache02_runtime;",
+            "Security.WebRuntimePrincipalOverprivileged");
+        await Refuse("GRANT ALTER ON OBJECT::dbo.Products TO cache02_runtime;",
+            "REVOKE ALTER ON OBJECT::dbo.Products FROM cache02_runtime;",
+            "Security.WebRuntimePrincipalOverprivileged");
+    }
+
+    [Fact]
+    public async Task ConcurrentProductWritersKeepGenerationAtomic()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cs = Connection("MYDMSVN_CACHE02_UPGRADE_SQL", Upgrade, "sa");
+        var runtime = Connection("MYDMSVN_CACHE02_RUNTIME_SQL", Upgrade, "cache02_runtime");
+        await using var oracle = new SqlConnection(cs);
+        await using var first = new SqlConnection(runtime);
+        await using var second = new SqlConnection(runtime);
+        await oracle.OpenAsync(token);
+        await first.OpenAsync(token);
+        await second.OpenAsync(token);
+        var before = await Generation(oracle, token);
+        var firstId = await Scalar<int>(first, "SELECT CONVERT(int,@@SPID);", token);
+        var secondId = await Scalar<int>(second, "SELECT CONVERT(int,@@SPID);", token);
+        var nameA = await Scalar<string>(oracle, "SELECT Name FROM dbo.Products WHERE Code=N'CACHE02-B001';", token);
+        using var tx = first.BeginTransaction();
+        Assert.Equal(1, await Execute(first, "UPDATE dbo.Products SET Name=N'Uncommitted CACHE02' WHERE Code=N'CACHE02-B001';", token, tx));
+        var start = Stopwatch.GetTimestamp();
+        var pending = Execute(second, "UPDATE dbo.Products SET Name=Name WHERE Code=N'CACHE02-B002';", token);
+        string? wait = null;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!pending.IsCompleted)
+            {
+                using var command = new SqlCommand("SELECT wait_type FROM sys.dm_exec_requests WHERE session_id=@second AND blocking_session_id=@first;", oracle);
+                command.Parameters.AddWithValue("@second", secondId);
+                command.Parameters.AddWithValue("@first", firstId);
+                wait = await command.ExecuteScalarAsync(deadline.Token) as string;
+                if (wait != null && wait.StartsWith("LCK_M_", StringComparison.Ordinal)) break;
+                await Task.Delay(20, deadline.Token);
+            }
+            Assert.NotNull(wait);
+            Assert.StartsWith("LCK_M_", wait, StringComparison.Ordinal);
+            Assert.False(pending.IsCompleted);
+        }
+        finally { if (tx.Connection != null) tx.Rollback(); }
+        Assert.Equal(1, await pending);
+        Assert.Equal(nameA, await Scalar<string>(oracle, "SELECT Name FROM dbo.Products WHERE Code=N'CACHE02-B001';", token));
+        Assert.Equal(before + 1, await Generation(oracle, token));
+        var evidence = new { firstId, secondId, wait, generationBefore = before, generationAfter = before + 1,
+            blockedWriterElapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds, firstRolledBack = true, secondCommitted = true };
+        var directory = Path.Combine(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")!, "cache02-writer-xe");
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, "contention.json"), JsonSerializer.Serialize(evidence), token);
+    }
+
+    [Fact]
+    public async Task JournalOnlyConflictAndReplayDoNotChangeProductGeneration() =>
+        await MasterWriteCatalogRuntimeSqlTests.RunCatalogMutationMatrix("products", "Products", "ProductId", "Products", productGeneration: true);
+
+
+    [Fact]
+    public async Task MaintainedBootstrapIdentityBatchReturnsOnlyExpectedIdentity()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var db = new SqlConnection(Connection("MYDMSVN_CACHE02_RUNTIME_SQL", Upgrade, "cache02_runtime"));
+        await using var oracle = new SqlConnection(Connection("MYDMSVN_CACHE02_UPGRADE_SQL", Upgrade, "sa"));
+        await db.OpenAsync(token);
+        await oracle.OpenAsync(token);
+        var before = await Generation(oracle, token);
+        int id;
+        using (var command = new SqlCommand(MyDmsVn.Vps04a.SqlBootstrap.CatalogBootstrapProductSql.InsertReturningId, db))
+        {
+            command.Parameters.Add("@code", System.Data.SqlDbType.NVarChar, 32).Value = "CACHE02-BOOTSTRAP";
+            using var reader = await command.ExecuteReaderAsync(token);
+            Assert.True(await reader.ReadAsync(token));
+            Assert.Equal(1, reader.FieldCount);
+            id = reader.GetInt32(0);
+            Assert.True(id > 0);
+            Assert.False(await reader.ReadAsync(token));
+            Assert.False(await reader.NextResultAsync(token));
+        }
+        Assert.Equal(id, await Scalar<int>(oracle, "SELECT ProductId FROM dbo.Products WHERE Code=N'CACHE02-BOOTSTRAP';", token));
+        Assert.Equal(before + 1, await Generation(oracle, token));
+    }
+
 }

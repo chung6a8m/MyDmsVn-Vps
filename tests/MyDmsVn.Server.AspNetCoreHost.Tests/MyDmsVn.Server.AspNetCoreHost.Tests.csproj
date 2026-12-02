@@ -21,10 +21,12 @@
     <Compile Remove="MasterWrite*SqlTests.cs" />
     <Compile Remove="PermissionCache*SqlTests.cs" />
     <Compile Remove="CatalogLookupCache*SqlTests.cs" />
+    <Compile Remove="CatalogLookupProductWriterTrace.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(MasterWriteSql)' == 'true'">
     <!-- Test-only compile of the production CLI command/engine sources against
          disposable SQL2022. No alternate authorization implementation. -->
+    <Compile Include="../MyDmsVn.Vps04a.SqlBootstrap/CatalogBootstrapProductSql.cs" Link="SqlBootstrap/CatalogBootstrapProductSql.cs" />
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/DatabaseMigrationPrincipalValidator.cs" Link="SecurityCli/DatabaseMigrationPrincipalValidator.cs" />
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/MaintenanceSql.cs" Link="SecurityCli/MaintenanceSql.cs" />
     <Compile Include="../../src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/ProvisioningSecretReader.cs" Link="SecurityCli/ProvisioningSecretReader.cs" />
