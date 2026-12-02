@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "baselineHead": "92e8064c354da663f679af9f1d90873f866a0528",
+  "fixtureRows": 250,
+  "pairs": 6,
+  "warmupPerOperation": 50,
+  "samplesPerOperation": 400,
+  "order": [
+    [
+      19,
+      20
+    ],
+    [
+      20,
+      19
+    ],
+    [
+      19,
+      20
+    ],
+    [
+      20,
+      19
+    ],
+    [
+      19,
+      20
+    ],
+    [
+      20,
+      19
+    ]
+  ],
+  "operations": [
+    "limit25",
+    "limit200",
+    "createRollback",
+    "updateRollback",
+    "setActiveRollback"
+  ],
+  "tolerance": {
+    "meanMs": {
+      "relative": 0.1,
+      "absolute": 0.25
+    },
+    "p95Ms": {
+      "relative": 0.15,
+      "absolute": 0.5
+    },
+    "p99Ms": {
+      "relative": 0.2,
+      "absolute": 1
+    },
+    "cpuUsPerOperation": {
+      "relative": 0.25,
+      "absolute": 250
+    },
+    "lookupReadsPerOperation": {
+      "relative": 0.1,
+      "absolute": 2
+    },
+    "writerReadsPerOperation": {
+      "relative": 0.3,
+      "absolute": 12
+    }
+  },
+  "mixedCases": [
+    "commit-commit",
+    "commit-rollback",
+    "rollback-commit",
+    "rollback-rollback"
+  ]
+}

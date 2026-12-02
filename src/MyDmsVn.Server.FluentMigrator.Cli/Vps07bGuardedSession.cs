@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19 && target != 20)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -47,6 +47,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string? CatalogRowVersionCandidateFingerprint { get; private set; }
     public string? CatalogConflictFingerprint { get; private set; }
     public string? PermissionGenerationFingerprint { get; private set; }
+    public string? CatalogLookupProductFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -117,7 +118,7 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 19)
+            if (version < 9 || version > 20)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
             VerifyNative(version);
         }
@@ -265,6 +266,14 @@ ON dbo.FluentMigratorVersionInfo(Version);");
 
     private void VerifyNative(int version)
     {
+        if (version == 20)
+        {
+            CatalogLookupProductFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadCatalogLookupProductGenerationSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            if (CatalogLookupProductFingerprint == null)
+                throw new Vps07bRefusal("Migration.CatalogLookupProductSchemaFingerprintRefused");
+            return;
+        }
         if (version == 19)
         {
             PermissionGenerationFingerprint = SqlSchemaDefinitionFingerprint
@@ -281,7 +290,7 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         }
         if (version == 17)
         {
-            if (_target != 18 && _target != 19 && (_target != 17 || !IsEphemeralCiSql()))
+            if (_target != 18 && _target != 19 && _target != 20 && (_target != 17 || !IsEphemeralCiSql()))
                 throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
             CatalogRowVersionCandidateFingerprint = SqlSchemaDefinitionFingerprint
                 .ReadCatalogRowVersionCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();

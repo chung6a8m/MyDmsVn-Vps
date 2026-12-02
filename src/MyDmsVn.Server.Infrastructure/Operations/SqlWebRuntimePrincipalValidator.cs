@@ -11,9 +11,10 @@ public sealed class SqlWebRuntimePrincipalValidator : IRuntimeSqlPrincipalValida
     private readonly bool _requireJournal;
     private readonly bool _requireResolution;
     private readonly bool _requireDesktopApi;
+    private readonly bool _requireCatalogLookupGeneration;
     private readonly bool _requirePermissionGeneration;
-    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false, bool requirePermissionGeneration = false)
-    { _requirePermissionGeneration = requirePermissionGeneration; _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
+    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false)
+    { _requireCatalogLookupGeneration = requireCatalogLookupGeneration; _requirePermissionGeneration = requirePermissionGeneration || requireCatalogLookupGeneration; _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
     private const string MissingPermissionSql = @"SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION'),0)<>1 OR EXISTS (
 SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'Roles',N'SELECT'),
@@ -187,6 +188,19 @@ AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.SecurityAuthorizationGeneration',N'OBJECT',N'
 THEN 1 ELSE 0 END;");
             if (Convert.ToInt32(await markerGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
                 throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged", "Permission generation requires restricted read authority.");
+        }
+        if (_requireCatalogLookupGeneration)
+        {
+            elevated = elevated.Replace("N'SecurityAuthorizationGeneration', N'WebAuthSessions',",
+                "N'SecurityAuthorizationGeneration', N'CatalogLookupGeneration', N'WebAuthSessions',");
+            using var markerGrant = SqlRead.Command(connection, null, @"
+SELECT CASE WHEN OBJECT_ID(N'dbo.CatalogLookupGeneration',N'U') IS NOT NULL
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.CatalogLookupGeneration',N'OBJECT',N'SELECT'),0)=1
+AND NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.CatalogLookupGeneration')
+AND ISNULL(HAS_PERMS_BY_NAME(N'dbo.CatalogLookupGeneration',N'OBJECT',N'SELECT',name,N'COLUMN'),0)<>1)
+THEN 1 ELSE 0 END;");
+            if (Convert.ToInt32(await markerGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+                throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged", "Catalog lookup generation requires restricted read authority.");
         }
         if (_requireResolution && _requireDesktopApi)
         {

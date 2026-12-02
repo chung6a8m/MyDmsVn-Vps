@@ -16,15 +16,18 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     public static readonly IReadOnlyList<string> CatalogRowVersionScripts = TerminalWriteScripts.Concat(new[] { "017_CatalogRowVersion.sql" }).ToArray();
     public static readonly IReadOnlyList<string> CatalogConflictScripts = CatalogRowVersionScripts.Concat(new[] { "018_CatalogConflictTerminal.sql" }).ToArray();
     public static readonly IReadOnlyList<string> PermissionGenerationScripts = CatalogConflictScripts.Concat(new[] { "019_SecurityAuthorizationGeneration.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> CatalogLookupProductGenerationScripts = PermissionGenerationScripts.Concat(new[] { "020_CatalogLookupProductGeneration.sql" }).ToArray();
+    private readonly bool _requireCatalogLookupGeneration;
     private readonly bool _requirePermissionGeneration;
     private readonly bool _requireCatalogConflict;
     private readonly bool _requireCatalogRowVersion;
     private readonly string _connectionString;
     private readonly bool _acceptMasterWrites;
     private readonly bool _requireTerminalWrites;
-    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false)
+    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false)
     {
-        _requirePermissionGeneration = requirePermissionGeneration;
+        _requireCatalogLookupGeneration = requireCatalogLookupGeneration;
+        _requirePermissionGeneration = requirePermissionGeneration || requireCatalogLookupGeneration;
         _requireCatalogConflict = requireCatalogConflict;
         _requireCatalogRowVersion = requireCatalogRowVersion;
         _connectionString = connectionString;
@@ -35,16 +38,16 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     {
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion, _requireCatalogConflict, _requirePermissionGeneration).ConfigureAwait(false);
+        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion, _requireCatalogConflict, _requirePermissionGeneration, _requireCatalogLookupGeneration).ConfigureAwait(false);
     }
-    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false)
+    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false)
     {
         using var command = connection.CreateCommand(); command.CommandTimeout = 30;
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
         var journal = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         if (journal == null || journal == DBNull.Value)
         {
-            if (requirePermissionGeneration || requireCatalogConflict) return Result(SchemaCompatibilityStatus.TooOld);
+            if (requireCatalogLookupGeneration || requirePermissionGeneration || requireCatalogConflict) return Result(SchemaCompatibilityStatus.TooOld);
             return await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
         }
         command.CommandText = "SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;";
@@ -56,7 +59,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
-        var allowed = requirePermissionGeneration ? PermissionGenerationScripts : requireCatalogConflict ? CatalogConflictScripts : requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
+        var allowed = requireCatalogLookupGeneration ? CatalogLookupProductGenerationScripts : requirePermissionGeneration ? PermissionGenerationScripts : requireCatalogConflict ? CatalogConflictScripts : requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
             !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
@@ -65,6 +68,12 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
         {
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
+        }
+        if (requireCatalogLookupGeneration)
+        {
+            if (scripts.Count != CatalogLookupProductGenerationScripts.Count) return Result(SchemaCompatibilityStatus.TooOld);
+            return Result(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupProductGenerationSchemaAsync(connection, cancellationToken).ConfigureAwait(false) != null
+                ? SchemaCompatibilityStatus.Compatible : SchemaCompatibilityStatus.Partial);
         }
         if (requirePermissionGeneration)
         {

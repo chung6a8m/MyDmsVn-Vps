@@ -188,3 +188,9 @@ public sealed class SecurityAuthorizationGeneration019 : ImmutableSqlMigration
 {
     protected override string ScriptName => "019_SecurityAuthorizationGeneration.sql";
 }
+
+[Migration(20, "020_CatalogLookupProductGeneration.sql")]
+public sealed class CatalogLookupProductGeneration020 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "020_CatalogLookupProductGeneration.sql";
+}

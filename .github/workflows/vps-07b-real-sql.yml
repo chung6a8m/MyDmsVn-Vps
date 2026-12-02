@@ -28,6 +28,8 @@ jobs:
         run: python3 scripts/verify-vps-07a.py
       - name: Test CACHE01C evidence export and strict failure gates
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache01c_*.py' -v
+      - name: Test CACHE02A.1 focused evidence evaluator and strict failure gates
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02a1_*.py' -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -387,6 +389,141 @@ jobs:
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~PermissionCacheWorkloadSqlTests' \
             --logger "trx;LogFileName=cache01c-workload.trx" --results-directory "$GITHUB_WORKSPACE"
+
+      - name: CACHE02A.1 isolated schema20 Product generation and actual writer proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh=MyDmsVnVps07bCiCatalogLookupFresh
+          existing=MyDmsVnVps07bCiCatalogLookupUpgrade
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          sql "CREATE DATABASE [$fresh] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          sql "CREATE DATABASE [$existing] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          export MYDMSVN_CACHE02_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
+          export MYDMSVN_CACHE02_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02_FRESH_SQL"
+          if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-refusal.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache02-refusal.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-fresh.txt
+          hash=$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-fresh.txt)
+          test "$hash" = "C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02_UPGRADE_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache02-before.txt
+          runtime_password="CiCache02@9$(openssl rand -hex 24)"
+          migration_password="CiCache02@9$(openssl rand -hex 24)"
+          echo "::add-mask::$runtime_password"
+          echo "::add-mask::$migration_password"
+          sql "CREATE LOGIN cache02_runtime WITH PASSWORD='$runtime_password'; CREATE LOGIN cache02_migration WITH PASSWORD='$migration_password';"
+          sql "USE [$existing]; CREATE USER cache02_runtime FOR LOGIN cache02_runtime; CREATE USER cache02_migration FOR LOGIN cache02_migration;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=cache02_runtime MigrationUser=cache02_migration < "deployment/sql/$grants"
+          done
+          sql "USE [$existing]; WITH n AS (SELECT TOP (250) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Products(Code,Name,Unit) SELECT CONCAT(N'CACHE02-B',RIGHT(CONCAT('000',i),3)),CONCAT(N'Product ',i),N'EA' FROM n;"
+          export MYDMSVN_CACHE02_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02_runtime;Password=$runtime_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          baseline() {
+            (
+              cd src/MyDmsVn.Server.AspNetCoreHost
+              MYDMSVN_CACHE02_BASELINE_SCHEMA="$1" dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+                -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~CatalogLookupCacheBaselineSqlTests' \
+                --logger "trx;LogFileName=cache02-baseline-$1.trx" --results-directory "$GITHUB_WORKSPACE"
+            )
+          }
+          baseline 19
+          # Real dedicated operator identity, not the disposable sa exception.
+          sql "GRANT VIEW SERVER STATE TO cache02_migration; GRANT VIEW ANY DEFINITION TO cache02_migration; GRANT VIEW SERVER PERFORMANCE STATE TO cache02_migration; USE [$existing]; ALTER ROLE db_owner ADD MEMBER cache02_migration;"
+          export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02_migration;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          if VPS07B_CI_FAULT=20:2 dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-fault.txt 2>&1; then exit 1; fi
+          grep -Fq 'sql=51750;' cache02-fault.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema19 | tee cache02-rollback.txt
+          grep -Fq 'target=schema19; source=schema19; 2 journals reconciled.' cache02-rollback.txt
+          sql "USE [$existing]; IF OBJECT_ID(N'dbo.CatalogLookupGeneration',N'U') IS NOT NULL OR OBJECT_ID(N'dbo.TR_Products_CatalogLookupGeneration',N'TR') IS NOT NULL THROW 51920,'CACHE02 rollback leaked schema',1;"
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-upgrade.txt
+          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-upgrade.txt)"
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02-reentry.txt
+          grep -Fq 'target=schema20; source=schema20; 2 journals reconciled.' cache02-reentry.txt
+          test "$hash" = "$(sed -n 's/^CACHE02_SCHEMA20_FULL_SHA256: //p' cache02-reentry.txt)"
+          sql "USE [$existing]; DISABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;"
+          if dotnet "$VPS07B_CLI_DLL" migrate schema20 >cache02-drift.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.CatalogLookupProductSchemaFingerprintRefused:' cache02-drift.txt
+          sql "USE [$existing]; ENABLE TRIGGER dbo.TR_Products_CatalogLookupGeneration ON dbo.Products;"
+          sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          sql "USE [$existing]; ALTER ROLE db_owner DROP MEMBER cache02_migration;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$existing" \
+              -v WebRuntimeUser=cache02_runtime MigrationUser=cache02_migration < "deployment/sql/$grants"
+          done
+          # Preserve generation diagnostics even if the baseline reveals a writer failure.
+          baseline20_status=0
+          (set -e; baseline 20) || baseline20_status=$?
+          generation_status=0
+          (
+            cd src/MyDmsVn.Server.AspNetCoreHost
+            dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+              -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheGenerationSqlTests' \
+              --logger "trx;LogFileName=cache02-generation.trx" --results-directory "$GITHUB_WORKSPACE"
+          ) || generation_status=$?
+          # Export available raw baseline even if another test fails.
+          export CACHE02_BASELINE20_STATUS="$baseline20_status"
+          export CACHE02_GENERATION_STATUS="$generation_status"
+          python3 - <<'PY'
+          import json, os, pathlib, xml.etree.ElementTree as X
+          result = []
+          for schema in (19, 20):
+              root = X.parse(f"cache02-baseline-{schema}.trx")
+              c = root.find(".//{*}Counters")
+              assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "1"
+              rows = {}
+              for line in "".join(root.getroot().itertext()).splitlines():
+                  if "CACHE02_BASELINE_JSON: " not in line:
+                      continue
+                  row, _ = json.JSONDecoder().raw_decode(line.split("CACHE02_BASELINE_JSON: ",1)[1])
+                  assert row["schema"] == str(schema) and row["count"] == 100 and row["cache"] == "disabled"
+                  for key in ("limit25","limit200","createRollback","updateRollback","setActiveRollback"):
+                      assert len(row[key]["samples"]) == 100
+                  rows[row["trial"]] = row
+              assert set(rows) == {1, 2, 3}, "Missing candidate baseline trials"
+              result.extend(rows[k] for k in sorted(rows))
+          pathlib.Path("cache02-baseline.json").write_text(json.dumps(result, indent=2))
+          c = X.parse("cache02-generation.trx").find(".//{*}Counters")
+          assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "13"
+          assert c.attrib["failed"] == c.attrib["notExecuted"] == "0"
+          assert os.environ["CACHE02_BASELINE20_STATUS"] == os.environ["CACHE02_GENERATION_STATUS"] == "0"
+          xe = pathlib.Path("cache02-writer-xe")
+          assert len(X.parse(xe / "writer-events.xml").findall(".//event")) > 0
+          assert (xe / "contention.json").is_file()
+          PY
+      - name: Preserve CACHE02A.1 candidate SQL evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02-schema20-candidate
+          path: |
+            cache02-*.txt
+            cache02-*.trx
+            cache02-baseline.json
+            cache02-writer-xe/**
+          if-no-files-found: warn
+
+      - name: CACHE02A.1 focused paired schema performance and mixed marker contention
+        shell: bash
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/qualify-cache02a1-focused-perf.sh
+      - name: Preserve CACHE02A.1 focused raw evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02a1-focused-perf
+          path: cache02-focused/**
+          if-no-files-found: warn
 
       - name: Export and strictly validate CACHE01C evidence
         if: always()

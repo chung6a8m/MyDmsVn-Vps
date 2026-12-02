@@ -144,6 +144,9 @@ public sealed class Vps10HostCompositionTests
     [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "")]
     [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "ENABLED")]
     [InlineData("MYDMSVN_PERMISSION_GENERATION_SCHEMA", "enabled")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "ENABLED")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "enabled")]
     public void Invalid_deployment_refuses_composition_before_startup(string key, string? value)
     {
         var settings = Settings("web5");

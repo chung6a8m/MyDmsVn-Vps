@@ -4,24 +4,24 @@ Authority: [OWN-VPS-07](../decisions/OWN-VPS-07.md), [OWN-VPS-09](../decisions/O
 
 ## Admission and package identity
 
-Select a reviewed binary from the successful exact-SHA [Linux package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/vps-08-linux-deploy.yml) or [Windows package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/windows-laptop-trial.yml). Record full source SHA, manifest digest, SQL engine and schema19 fingerprint, restricted principal and CI/benchmark artifact links. Use the existing [Linux deployment](vps-08-linux-deployment.md), [database preparation](prepare-trial-database.md) and [Windows trial](laptop-product-trial.md) procedures. The Owner accepts the documented performance trade-off under OWN-VPS-09, not an unverified package. Record actual artifact identity at final review and keep exact-HEAD correctness, evidence and package gates. Never edit the extracted package or store secrets in the manifest.
+Select a reviewed binary from the successful exact-SHA [Linux package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/vps-08-linux-deploy.yml) or [Windows package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/windows-laptop-trial.yml). Record full source SHA, manifest digest, SQL engine and exact schema19/20 fingerprint, restricted principal and CI/benchmark artifact links. Use the existing [Linux deployment](vps-08-linux-deployment.md), [database preparation](prepare-trial-database.md) and [Windows trial](laptop-product-trial.md) procedures. The Owner accepts the documented performance trade-off under OWN-VPS-09, not an unverified package. Record actual artifact identity at final review and keep exact-HEAD correctness, evidence and package gates. Never edit the extracted package or store secrets in the manifest.
 
 ## Enable/disable on Linux
 
-Keep disabled until the exact candidate's correctness, measurement and handoff gates are verified and the operator chooses opt-in. Drain/stop the Host; verify schema19 and maintained read-only runtime grants through the guarded tooling. The native Host requires the coordinated schema19 flags and validates capability/principal before listening. No migration or downgrade on startup.
+Keep disabled until the exact candidate's correctness, measurement and handoff gates are verified and the operator chooses opt-in. Drain/stop the Host; verify the selected exact schema19/20 and maintained read-only runtime grants through the guarded tooling. The native Host requires the coordinated schema19 flags (plus the explicit Catalog generation selector for schema20) and validates capability/principal before listening. No migration or downgrade on startup.
 
 Use the private systemd runtime environment (not a public example or a command line containing secrets):
 
 | Setting | Default | Opt-in |
 | --- | --- | --- |
-| MYDMSVN_PERMISSION_GENERATION_SCHEMA | deployment-specific | enabled on exact schema19 |
+| MYDMSVN_PERMISSION_GENERATION_SCHEMA | deployment-specific | enabled on exact schema19 or schema20 lineage |
 | MYDMSVN_PERMISSION_CACHE | disabled | enabled |
 | MYDMSVN_PERMISSION_CACHE_TTL_SECONDS | 300 | integer 1..3600 |
 | MYDMSVN_PERMISSION_CACHE_SIZE_MIB | 16 | integer 1..256 |
 
 Restart and verify service identity, health, login/session, explicit permission check, protected command and capabilities using a controlled test account. Perform grant/revoke only in a designated non-production test database. Check that new requests after commit see the new permission. Never use a protected/production system as the disposable CI test target. TTL controls residence, not freshness; size is accounting, not RSS.
 
-To disable, drain, set MYDMSVN_PERMISSION_CACHE=disabled and restart. The runtime returns to the raw SQL authorization store; schema19 and its triggers remain. Do not downgrade schema. Failed startup/probe is an error, not permission denial or a reason to use cached grants. Use sanitized correlation IDs and the existing security/audit procedures.
+To disable, drain, set MYDMSVN_PERMISSION_CACHE=disabled and restart. The runtime returns to the raw SQL authorization store; the selected schema and its triggers remain. Do not downgrade schema. Failed startup/probe is an error, not permission denial or a reason to use cached grants. Use sanitized correlation IDs and the existing security/audit procedures.
 
 ## Restore, target change and maintenance
 
