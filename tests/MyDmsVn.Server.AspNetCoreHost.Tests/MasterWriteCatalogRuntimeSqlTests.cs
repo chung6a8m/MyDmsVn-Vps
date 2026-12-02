@@ -2,6 +2,13 @@ using System;
 using System.Data;
 using System.Linq;
 using System.Net;
+using System.Diagnostics.Metrics;
+using System.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using MyDmsVn.Server.HttpHost;
+using MyDmsVn.Server.Application.Persistence;
+using MyDmsVn.Server.Infrastructure.Catalog.Caching;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -26,7 +33,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         await RunCatalogMutationMatrix(family, table, key, permissionFamily, productGeneration: false);
 
     internal static async Task RunCatalogMutationMatrix(
-        string family, string table, string key, string permissionFamily, bool productGeneration)
+        string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false)
     {
         var token = TestContext.Current.CancellationToken;
         var source = Environment.GetEnvironmentVariable(productGeneration ? "MYDMSVN_CACHE02_UPGRADE_SQL" : "MYDMSVN_RV02_UPGRADE_SQL");
@@ -47,7 +54,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         }
         var suffix = Guid.NewGuid().ToString("N")[..16];
         var user = "rv-" + suffix;
-        var code = "r-" + suffix;
+        var code = (productCache ? "A-CACHE02A3-" : "r-") + suffix;
         var session = Guid.NewGuid();
         var actor = (int)(await Sql(@"
 DECLARE @created TABLE(UserId int NOT NULL);
@@ -94,7 +101,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             return doc.RootElement.Clone();
         }
         async Task<System.Net.Http.HttpResponseMessage> Send(LiveFixture host, string action, int? target,
-            Guid id, object body, string? version, string? proofOverride = null, string? wireVersionOverride = null)
+            Guid id, object body, string? version, string? proofOverride = null, string? wireVersionOverride = null, string? correlation = null)
         {
             var route = target.HasValue ? prefix + "/" + target.Value : prefix;
             if (action == "SetActive") route += "/active";
@@ -107,10 +114,41 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             return await host.SendAsync(target.HasValue ? "PUT" : "POST", route, wire,
                 operationKey: id.ToString("D"), operationEpoch: epoch.ToString("D"),
                 operationFingerprint: proof, masterWriteProtocol: MasterWriteProtocol.Version,
-                expectedRowVersion: wireVersionOverride ?? version);
+                expectedRowVersion: wireVersionOverride ?? version, correlationId: correlation);
         }
-        await using var first = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true);
-        await using var second = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true);
+        var probes = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (productCache && instrument.Meter.Name == "MyDmsVn.CatalogLookupCache" && instrument.Name == "catalog_lookup_cache.operations")
+                l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "outcome" && Equals(tag.Value, "probe")) Interlocked.Add(ref probes, checked((int)count));
+        });
+        listener.Start();
+        Action<IServiceCollection>? configure = productCache ? services =>
+            services.AddCatalogLookupMemoryCache(new(true), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
+        async Task AssertLookup(LiveFixture host, bool present, string? name = null)
+        {
+            if (!productCache) return;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var response = await host.SendAsync("GET", prefix + "/lookup?limit=25", null);
+                var rows = (await Json(response, HttpStatusCode.OK)).GetProperty("data").EnumerateArray().ToArray();
+                if (present)
+                {
+                    var row = Assert.Single(rows, r => r.GetProperty("code").GetString() == code);
+                    Assert.Equal(name, row.GetProperty("name").GetString());
+                    Assert.True(row.GetProperty("isActive").GetBoolean());
+                }
+                else Assert.DoesNotContain(rows, r => r.GetProperty("code").GetString() == code);
+            }
+        }
+        await using var first = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true, configureRealSql: configure);
+        await using var second = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true, configureRealSql: configure);
         using (var context = await first.SendAsync("GET", "/api/v2/operations/context", null,
             masterWriteProtocol: MasterWriteProtocol.Version))
         {
@@ -126,6 +164,8 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 Assert.Equal(markerBefore + expected,
                     (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
+        await AssertLookup(first, false);
+        await AssertLookup(second, false);
         var createId = Guid.NewGuid();
         var createBody = Body("initial");
         using var created = await Send(first, "Create", null, createId, createBody, null);
@@ -134,6 +174,8 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         var v1 = initial.GetProperty("rowVersion").GetString()!;
         Assert.True(CatalogRowVersion.TryDecode(v1, out _));
         await Marker(1);
+        await AssertLookup(first, true, "initial");
+        await AssertLookup(second, true, "initial");
         if (productGeneration)
         {
             // F67-07: Master Write does not replay a successful mutation response.
@@ -179,7 +221,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
 
             // Recovery is read-only and is the only supported way to obtain the
             // retained outcome. Use a new Host and the original operation proof.
-            await using (var recoveryHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true))
+            await using (var recoveryHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true, configureRealSql: configure))
             {
                 using var recoveredCreate = await recoveryHost.SendAsync("GET",
                     "/api/v2/operations/" + createId.ToString("D") + "/resolution", null,
@@ -199,12 +241,14 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             using var response = await host.SendAsync("GET", route, null);
             return (await Json(response, HttpStatusCode.OK)).GetProperty("data");
         }
+        var probesBeforeDetail = probes;
         Assert.Equal(v1, (await Get(first)).GetProperty("rowVersion").GetString());
         using (var page = await second.SendAsync("GET", prefix + "?search=" + code, null))
         {
             var items = (await Json(page, HttpStatusCode.OK)).GetProperty("data").GetProperty("items");
             Assert.Equal(v1, items.EnumerateArray().Single().GetProperty("rowVersion").GetString());
         }
+        Assert.Equal(probesBeforeDetail, probes);
         var invalidId = Guid.NewGuid();
         using (var missing = await Send(first, "Update", id, invalidId, Body("missing"), null))
             Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
@@ -240,6 +284,8 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id AND ReasonCode='CatalogConcurrencyConflict';", ("@id", loserId)));
         Assert.Equal(runtimeLogin, await Sql("SELECT OperatorDatabaseUser FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id;", ("@id", loserId)));
         await Marker(2);
+        await AssertLookup(first, true, winningName);
+        await AssertLookup(second, true, winningName);
         var staleActiveId = Guid.NewGuid();
         using (var stale = await Send(first, "SetActive", id, staleActiveId, false, v1))
             Assert.Equal(CatalogRowVersion.ConflictCode, (await Json(stale, HttpStatusCode.Conflict)).GetProperty("error").GetProperty("code").GetString());
@@ -252,16 +298,21 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         var v3 = disabled.GetProperty("rowVersion").GetString()!;
         Assert.NotEqual(v2, v3);
         Assert.False(disabled.GetProperty("isActive").GetBoolean());
+        await AssertLookup(first, false);
+        await AssertLookup(second, false);
         using (var reactivate = await Send(first, "SetActive", id, Guid.NewGuid(), true, v3))
             Assert.Equal(HttpStatusCode.OK, reactivate.StatusCode);
         var v4 = (await Get(second)).GetProperty("rowVersion").GetString()!;
         await Marker(4);
+        await AssertLookup(first, true, winningName);
+        await AssertLookup(second, true, winningName);
         // A changed expected token cannot replay the winning operation.
         using (var replay = await Send(second, "Update", id, winnerId, winningBody, v4))
             Assert.Equal("Idempotency.KeyConflict", (await Json(replay, HttpStatusCode.Conflict)).GetProperty("error").GetProperty("code").GetString());
         // Independent Host instance after other successful edits: journal
         // resolves the ORIGINAL intent, not the current rowversion.
-        await using var restarted = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true);
+        await using var restarted = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true, configureRealSql: configure);
+        var beforeResolution = probes;
         var originalProof = CatalogRowVersion.VersionedFingerprint(kind + ".Update", id, winningBody, v1);
         using (var recovered = await restarted.SendAsync("GET", "/api/v2/operations/" + winnerId.ToString("D") + "/resolution", null,
             operationEpoch: epoch.ToString("D"), operationFingerprint: originalProof, masterWriteProtocol: MasterWriteProtocol.Version))
@@ -294,6 +345,8 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         }
         await AssertTerminal(loserId, "Update", losingBody);
         await AssertTerminal(staleActiveId, "SetActive", false);
+        Assert.Equal(beforeResolution, probes);
+        await AssertLookup(restarted, true, winningName);
         Assert.Equal(winningName, await Sql($"SELECT Name FROM dbo.{table} WHERE {key}=@id;", ("@id", id)));
         Assert.Equal(v4, CatalogRowVersion.Encode((byte[])(await Sql($"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))!));
         // A failure to persist the negative certificate must NOT produce a
@@ -326,5 +379,82 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         }
         finally { await Sql($"ALTER TABLE dbo.MasterWriteJournal DROP CONSTRAINT [{constraint}];"); }
         await Marker(4);
+        await AssertLookup(first, true, winningName);
+        if (productCache)
+        {
+            // Actual Kestrel response abort after the native handler has committed.
+            var drop = Guid.NewGuid().ToString("N");
+            var lostId = Guid.NewGuid();
+            var lostBody = Body("committed lost ACK");
+            await using var lostHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live,
+                catalogRowVersion: true, configureRealSql: configure, abortAfterCorrelation: drop);
+            await AssertLookup(lostHost, true, winningName);
+            await Assert.ThrowsAnyAsync<System.Net.Http.HttpRequestException>(() =>
+                Send(lostHost, "Update", id, lostId, lostBody, v4, correlation: drop));
+            await Marker(5);
+            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", lostId)));
+            await AssertLookup(first, true, "committed lost ACK");
+            await AssertLookup(lostHost, true, "committed lost ACK");
+            var beforeLookupResolution = probes;
+            using var resolved = await restarted.SendAsync("GET", "/api/v2/operations/" + lostId.ToString("D") + "/resolution", null,
+                operationEpoch: epoch.ToString("D"),
+                operationFingerprint: CatalogRowVersion.VersionedFingerprint(kind + ".Update", id, lostBody, v4),
+                masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal("COMMITTED", (await Json(resolved, HttpStatusCode.OK)).GetProperty("data").GetProperty("state").GetString());
+            Assert.Equal(beforeLookupResolution, probes);
+            var v5 = (await Get(restarted)).GetProperty("rowVersion").GetString()!;
+            var cleanupId = Guid.NewGuid();
+            var cleanupBody = Body("committed cleanup failure");
+            var armed = 0;
+            var injected = 0;
+            void WithCleanupFault(IServiceCollection services)
+            {
+                configure!(services);
+                var original = services.Single(x => x.ServiceType == typeof(IUnitOfWorkFactory));
+                services.Replace(ServiceDescriptor.Scoped<IUnitOfWorkFactory>(provider =>
+                    new PostCommitFaultFactory((IUnitOfWorkFactory)original.ImplementationFactory!(provider), () =>
+                    {
+                        if (Interlocked.Exchange(ref armed, 0) == 1)
+                        {
+                            Interlocked.Increment(ref injected);
+                            throw new InvalidOperationException("Injected post-COMMIT cleanup failure");
+                        }
+                    })));
+            }
+            await using var faultHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live,
+                catalogRowVersion: true, configureRealSql: WithCleanupFault);
+            await AssertLookup(faultHost, true, "committed lost ACK");
+            Volatile.Write(ref armed, 1);
+            using (var failed = await Send(faultHost, "Update", id, cleanupId, cleanupBody, v5))
+                Assert.NotEqual(HttpStatusCode.OK, failed.StatusCode);
+            Assert.Equal(1, injected);
+            await Marker(6);
+            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", cleanupId)));
+            await AssertLookup(first, true, "committed cleanup failure");
+            await AssertLookup(faultHost, true, "committed cleanup failure");
+            using var cleanupResolved = await restarted.SendAsync("GET", "/api/v2/operations/" + cleanupId.ToString("D") + "/resolution", null,
+                operationEpoch: epoch.ToString("D"),
+                operationFingerprint: CatalogRowVersion.VersionedFingerprint(kind + ".Update", id, cleanupBody, v5),
+                masterWriteProtocol: MasterWriteProtocol.Version);
+            Assert.Equal("COMMITTED", (await Json(cleanupResolved, HttpStatusCode.OK)).GetProperty("data").GetProperty("state").GetString());
+        }
+    }
+
+    // The actual SQL commit completes; inject only the exception that a
+    // failing post-commit cleanup would surface. Existing foundation tests
+    // separately prove actual transaction-disposal state semantics.
+    private sealed class PostCommitFaultFactory(IUnitOfWorkFactory inner, Action fault) : IUnitOfWorkFactory
+    {
+        public IUnitOfWork Create() => new FaultedUnit(inner.Create(), fault);
+        public async Task<IUnitOfWork> CreateAsync(CancellationToken token) => new FaultedUnit(await inner.CreateAsync(token), fault);
+        private sealed class FaultedUnit(IUnitOfWork unit, Action fault) : IUnitOfWork
+        {
+            public UnitOfWorkState State => unit.State;
+            public void BeginTransaction() => unit.BeginTransaction();
+            public T Repository<T>() where T : class => unit.Repository<T>();
+            public void Rollback() => unit.Rollback();
+            public void Dispose() => unit.Dispose();
+            public void Commit() { unit.Commit(); fault(); }
+        }
     }
 }
