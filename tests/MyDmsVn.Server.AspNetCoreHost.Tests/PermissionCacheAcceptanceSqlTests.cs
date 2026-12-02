@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Xml.Linq;
 using System.Collections.Generic;
 using System.Linq;
@@ -827,6 +828,42 @@ WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime'
         var marker = await f.Scalar<int>("SELECT OBJECT_ID(N'dbo.SecurityAuthorizationGeneration');");
         Assert.True(database > 4 && marker > 0);
         var generation = await f.Generation();
+        var evidenceDirectory = Path.Combine(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE") ?? Directory.GetCurrentDirectory(), "cache01c-xe-raw");
+        Directory.CreateDirectory(evidenceDirectory);
+        async Task<List<Dictionary<string, object?>>> Rows(string sql, CancellationToken token,
+            params (string Name, object Value)[] parameters)
+        {
+            using var command = new SqlCommand(sql, f.Writer) { CommandTimeout = 15 };
+            foreach (var parameter in parameters) command.Parameters.AddWithValue(parameter.Name, parameter.Value);
+            using var reader = await command.ExecuteReaderAsync(token);
+            var rows = new List<Dictionary<string, object?>>();
+            while (await reader.ReadAsync(token))
+            {
+                var row = new Dictionary<string, object?>();
+                for (var i = 0; i < reader.FieldCount; i++)
+                    row.Add(reader.GetName(i), reader.IsDBNull(i) ? null : reader.GetValue(i));
+                rows.Add(row);
+            }
+            return rows;
+        }
+        var engine = await f.Scalar<string>("SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'));");
+        var partitions = await Rows(@"SELECT object_id,index_id,partition_number,partition_id,hobt_id
+FROM sys.partitions WHERE object_id=@marker ORDER BY index_id,partition_number;", f.Token, ("@marker", marker));
+        var columns = await Rows(@"SELECT object_name,object_package_guid,name,column_type,type_name,type_package_guid,description
+FROM sys.dm_xe_object_columns WHERE object_name IN (N'lock_acquired',N'lock_released')
+AND object_package_guid IN (SELECT guid FROM sys.dm_xe_packages WHERE name=N'sqlserver')
+ORDER BY object_name,name;", f.Token);
+        var maps = await Rows(@"SELECT m.name,m.object_package_guid,m.map_key,m.map_value FROM sys.dm_xe_map_values m
+WHERE EXISTS (SELECT 1 FROM sys.dm_xe_object_columns c JOIN sys.dm_xe_packages p ON p.guid=c.object_package_guid
+WHERE p.name=N'sqlserver' AND c.object_name IN (N'lock_acquired',N'lock_released') AND c.name IN (N'mode',N'resource_type')
+AND c.type_name=m.name AND c.type_package_guid=m.object_package_guid)
+ORDER BY m.name,m.map_key;", f.Token);
+        await File.WriteAllTextAsync(Path.Combine(evidenceDirectory, "metadata.json"), JsonSerializer.Serialize(new
+        {
+            sourceSha = Environment.GetEnvironmentVariable("GITHUB_SHA"), engine, schema = 19,
+            databaseId = database, markerObjectId = marker, generation, partitions, columns, maps,
+            scope = "disposable SQL2022 diagnostic workload; DMV observations extend the deliberately held transaction; not a latency benchmark"
+        }, new JsonSerializerOptions { WriteIndented = true }), f.Token);
         for (var round = 1; round <= 3; round++)
         {
             var modes = new[] { "off", "cold", "warm" };
@@ -854,9 +891,85 @@ WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime'
                 if (mode == "warm")
                     Assert.True((await warmStore.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
                 var target = "/var/opt/mssql/log/" + prefix;
+                var diagnostic = prefix + "_lockdiag";
+                var diagnosticTarget = "/var/opt/mssql/log/lockdiag_" + prefix;
+                var evidenceStem = Path.Combine(evidenceDirectory, $"round-{round}-{mode}");
+                var originalStarted = false;
+                var diagnosticStarted = false;
+                var evidenceCaptured = false;
+                var events = new List<XElement>();
+                var diagnosticEvents = new List<XElement>();
+                var blockingRequests = new List<Dictionary<string, object?>>();
+                var blockingLocks = new List<Dictionary<string, object?>>();
+                var writerSessionId = 0;
+                long observedWaitMs = 0;
+                async Task<List<XElement>> PreserveSession(string session, string path, string label, bool started, CancellationToken token)
+                {
+                    var captured = new List<XElement>();
+                    var records = new XElement("xeRecords", new XAttribute("session", session), new XAttribute("label", label));
+                    if (started)
+                    {
+                        using var stop = new SqlCommand($@"IF EXISTS(SELECT 1 FROM sys.dm_xe_sessions WHERE name=N'{session}')
+ALTER EVENT SESSION [{session}] ON SERVER STATE=STOP;", f.Writer) { CommandTimeout = 15 };
+                        await stop.ExecuteNonQueryAsync(token);
+                        using var read = new SqlCommand("SELECT file_name,file_offset,event_data FROM sys.fn_xe_file_target_read_file(@path,NULL,NULL,NULL);", f.Writer) { CommandTimeout = 15 };
+                        read.Parameters.AddWithValue("@path", path + "*.xel");
+                        using var reader = await read.ExecuteReaderAsync(token);
+                        while (await reader.ReadAsync(token))
+                        {
+                            var item = XElement.Parse(reader.GetString(2));
+                            captured.Add(item);
+                            records.Add(new XElement("record", new XAttribute("fileName", reader.GetString(0)),
+                                new XAttribute("fileOffset", reader.GetInt64(1)), new XElement(item)));
+                        }
+                    }
+                    await File.WriteAllTextAsync(evidenceStem + "-" + label + ".xml", records.ToString(), token);
+                    return captured;
+                }
+                async Task PreserveEvidence()
+                {
+                    // The test token may already be cancelled. Bound this independent
+                    // capture so a failed assertion/cancellation does not erase evidence.
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    Exception? captureFailure = null;
+                    var captureErrors = new List<object>();
+                    void RecordFailure(string label, Exception error)
+                    {
+                        captureFailure ??= error;
+                        captureErrors.Add(new { label, errorType = error.GetType().Name,
+                            sqlNumber = (error as SqlException)?.Number, error.HResult });
+                    }
+                    try
+                    {
+                        try { events = await PreserveSession(prefix, target, "original", originalStarted, deadline.Token); }
+                        catch (Exception error) { RecordFailure("original", error); }
+                        try { diagnosticEvents = await PreserveSession(diagnostic, diagnosticTarget, "diagnostic", diagnosticStarted, deadline.Token); }
+                        catch (Exception error) { RecordFailure("diagnostic", error); }
+                    }
+                    finally
+                    {
+                        object[] Counts(IEnumerable<XElement> items) => items
+                            .GroupBy(e => string.Join("|", (string?)e.Attribute("name"),
+                                e.Elements("data").FirstOrDefault(x => (string?)x.Attribute("name") == "resource_type")?.Element("text")?.Value,
+                                e.Elements("data").FirstOrDefault(x => (string?)x.Attribute("name") == "mode")?.Element("text")?.Value))
+                            .Select(g => (object)new { eventResourceMode = g.Key, count = g.Count() }).ToArray();
+                        await File.WriteAllTextAsync(evidenceStem + "-context.json", JsonSerializer.Serialize(new
+                        {
+                            round, mode, databaseId = database, markerObjectId = marker, writerSessionId,
+                            rawApp, probeApp, writerApp, blockedApp, observedWaitMs,
+                            blockingRequests, blockingLocks, captureErrors,
+                            originalEvents = events.Count, diagnosticEvents = diagnosticEvents.Count,
+                            originalCounts = Counts(events), diagnosticCounts = Counts(diagnosticEvents)
+                        }, new JsonSerializerOptions { WriteIndented = true }), CancellationToken.None);
+                        output.WriteLine($"CACHE01C_XE_RAW_FILES: round-{round}-{mode}; original={events.Count}; diagnostic={diagnosticEvents.Count}");
+                    }
+                    evidenceCaptured = true;
+                    if (captureFailure != null)
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captureFailure).Throw();
+                }
                 // Names and path are generated exclusively from a GUID. The
                 // session captures only this fixture's explicit app names.
-                await f.Execute($@"CREATE EVENT SESSION [{prefix}] ON SERVER
+                var originalDdl = $@"CREATE EVENT SESSION [{prefix}] ON SERVER
 ADD EVENT sqlserver.sql_statement_completed(
     ACTION(sqlserver.client_app_name)
     WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
@@ -870,10 +983,28 @@ ADD EVENT sqlserver.lock_released(
     ACTION(sqlserver.transaction_id)
     WHERE (database_id={database} AND object_id={marker} AND [sqlserver].[client_app_name]=N'{writerApp}'))
 ADD TARGET package0.event_file(SET filename=N'{target}.xel', max_file_size=(8), max_rollover_files=(2))
-WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATENCY=1 SECONDS, STARTUP_STATE=OFF);");
+WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATENCY=1 SECONDS, STARTUP_STATE=OFF);";
+                await File.WriteAllTextAsync(evidenceStem + "-original.sql", originalDdl, f.Token);
+                await f.Execute(originalDdl);
                 try
                 {
+                    // Separate, narrowly owned diagnostic capture. The original
+                    // marker predicate and acceptance oracle remain unchanged.
+                    var diagnosticDdl = $@"CREATE EVENT SESSION [{diagnostic}] ON SERVER
+ADD EVENT sqlserver.lock_acquired(SET collect_resource_description=(1)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
+    WHERE (database_id={database} AND [sqlserver].[client_app_name]=N'{writerApp}')),
+ADD EVENT sqlserver.lock_released(SET collect_resource_description=(1)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
+    WHERE (database_id={database} AND [sqlserver].[client_app_name]=N'{writerApp}'))
+ADD TARGET package0.event_file(SET filename=N'{diagnosticTarget}.xel', max_file_size=(8), max_rollover_files=(2))
+WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATENCY=1 SECONDS, STARTUP_STATE=OFF);";
+                    await File.WriteAllTextAsync(evidenceStem + "-diagnostic.sql", diagnosticDdl, f.Token);
+                    await f.Execute(diagnosticDdl);
                     await f.Execute($"ALTER EVENT SESSION [{prefix}] ON SERVER STATE=START;");
+                    originalStarted = true;
+                    await f.Execute($"ALTER EVENT SESSION [{diagnostic}] ON SERVER STATE=START;");
+                    diagnosticStarted = true;
                     for (var i = 0; i < count; i++)
                     {
                         using var cold = mode == "cold" ? new PermissionSnapshotMemoryCache(new(true)) : null;
@@ -892,9 +1023,9 @@ WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATEN
                     await using var writer = new SqlConnection(Named(
                         Connection("MYDMSVN_CACHE01_UPGRADE_SQL"), writerApp, false));
                     await writer.OpenAsync(f.Token);
+                    writerSessionId = writer.ServerProcessId;
                     using var tx = writer.BeginTransaction();
                     Task<long>? pending = null;
-                    long observedWaitMs = 0;
                     try
                     {
                         using var change = new SqlCommand("UPDATE dbo.UserPermissions SET Granted=0 WHERE UserId=@id AND PermissionKey=@key;", writer, tx) { CommandTimeout = 15 };
@@ -917,21 +1048,24 @@ WHERE s.program_name=@app AND r.blocking_session_id=@writer AND r.wait_type LIKE
                             Assert.False(pending.IsCompleted, "Freshness probe escaped the uncommitted marker writer.");
                             await Task.Delay(25, deadline.Token);
                         }
+                        blockingRequests = await Rows(@"SELECT r.session_id,r.blocking_session_id,r.wait_type,r.wait_time,r.wait_resource,r.transaction_id,s.program_name
+FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
+WHERE r.session_id=@writer OR s.program_name=@app;", deadline.Token,
+                            ("@writer", writerSessionId), ("@app", blockedApp));
+                        blockingLocks = await Rows(@"SELECT request_session_id,resource_type,resource_subtype,resource_database_id,
+resource_associated_entity_id,resource_description,request_mode,request_status,request_owner_type,request_owner_id
+FROM sys.dm_tran_locks WHERE request_session_id=@writer OR request_session_id IN
+(SELECT session_id FROM sys.dm_exec_sessions WHERE program_name=@app);", deadline.Token,
+                            ("@writer", writerSessionId), ("@app", blockedApp));
                     }
                     finally { tx.Rollback(); }
                     Assert.NotNull(pending);
                     Assert.Equal(generation, await pending!.WaitAsync(TimeSpan.FromSeconds(15), f.Token));
                     Assert.Equal(generation, await f.Generation());
 
-                    await f.Execute($"ALTER EVENT SESSION [{prefix}] ON SERVER STATE=STOP;");
-                    var events = new List<XElement>();
-                    using (var read = new SqlCommand("SELECT event_data FROM sys.fn_xe_file_target_read_file(@path,NULL,NULL,NULL);", f.Writer) { CommandTimeout = 30 })
-                    {
-                        read.Parameters.AddWithValue("@path", target + "*.xel");
-                        using var result = await read.ExecuteReaderAsync(f.Token);
-                        while (await result.ReadAsync(f.Token))
-                            events.Add(XElement.Parse(result.GetString(0)));
-                    }
+                    // Write the complete raw events/context BEFORE any parsing
+                    // or pairing assertion. Finally also captures earlier failures.
+                    await PreserveEvidence();
                     string Field(XElement e, string kind, string name, string element = "value") =>
                         e.Elements(kind).Single(x => (string?)x.Attribute("name") == name).Element(element)!.Value;
                     string Data(XElement e, string name) => Field(e, "data", name);
@@ -993,7 +1127,18 @@ WHERE s.program_name=@app AND r.blocking_session_id=@writer AND r.wait_type LIKE
                 }
                 finally
                 {
-                    await f.Execute($"DROP EVENT SESSION [{prefix}] ON SERVER;");
+                    try
+                    {
+                        if (!evidenceCaptured) await PreserveEvidence();
+                    }
+                    finally
+                    {
+                        using var cleanupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                        using var cleanup = new SqlCommand($@"IF EXISTS(SELECT 1 FROM sys.server_event_sessions WHERE name=N'{diagnostic}')
+DROP EVENT SESSION [{diagnostic}] ON SERVER;
+DROP EVENT SESSION [{prefix}] ON SERVER;", f.Writer) { CommandTimeout = 15 };
+                        await cleanup.ExecuteNonQueryAsync(cleanupDeadline.Token);
+                    }
                     using var rawPool = new SqlConnection(rawConnection);
                     using var probePool = new SqlConnection(new SqlConnectionStringBuilder(probeConnection)
                         { Enlist = false, ApplicationIntent = ApplicationIntent.ReadWrite }.ConnectionString);

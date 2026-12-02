@@ -26,6 +26,8 @@ jobs:
           dotnet-version: '10.0.404'
       - name: Verify immutable SQL source and imported checksum
         run: python3 scripts/verify-vps-07a.py
+      - name: Test CACHE01C evidence export and strict failure gates
+        run: python3 -m unittest discover -s scripts/tests -p test_cache01c_evidence.py -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -380,65 +382,14 @@ jobs:
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheAcceptanceSqlTests' \
             --logger "trx;LogFileName=cache01c-acceptance.trx" --results-directory "$GITHUB_WORKSPACE"
-          python3 - <<'PY'
-          import json, pathlib, xml.etree.ElementTree as X
-          root = X.parse("../../cache01c-acceptance.trx")
-          counters = root.find(".//{*}Counters").attrib
-          assert counters["total"] == counters["passed"] == counters["executed"] == "11"
-          assert counters["failed"] == counters["notExecuted"] == "0"
-          rows = []
-          for line in "".join(root.getroot().itertext()).splitlines():
-              if "CACHE01C_SAMPLE_JSON: " in line:
-                  row, _ = json.JSONDecoder().raw_decode(line.split("CACHE01C_SAMPLE_JSON: ",1)[1])
-                  rows.append(row)
-          assert len(rows) == 9, "Expected three measured rounds of off/cold/warm"
-          assert {(r["round"],r["mode"]) for r in rows} == {(n,m) for n in range(1,4) for m in ("off","cold","warm")}
-          for row in rows:
-              assert len(row["samples"]) == row["checks"] == 200
-              assert all(v >= 0 for v in row["samples"])
-              expected = {"off":(0,200),"cold":(400,200),"warm":(200,0)}[row["mode"]]
-              assert (row["probes"],row["rawSnapshots"]) == expected
-          pathlib.Path("../../cache01c-store-benchmark.json").write_text(json.dumps(rows, indent=2))
-          print("CACHE01C_STORE_MEASUREMENTS_RECORDED: 9 rows, 200 samples each.")
-          http_rows = []
-          for line in "".join(root.getroot().itertext()).splitlines():
-              if "CACHE01C_HTTP_JSON: " in line:
-                  row, _ = json.JSONDecoder().raw_decode(line.split("CACHE01C_HTTP_JSON: ",1)[1])
-                  http_rows.append(row)
-          assert len(http_rows) == 9
-          assert {(r["round"],r["mode"]) for r in http_rows} == {(n,m) for n in range(1,4) for m in ("off","cold-first","warm")}
-          for row in http_rows:
-              n = 1 if row["mode"] == "cold-first" else 200
-              assert len(row["samples"]) == row["checks"] == row["sessionValidations"] == n
-              assert all(v >= 0 for v in row["samples"])
-              expected = {"off":(0,200),"cold-first":(2,1),"warm":(200,0)}[row["mode"]]
-              assert (row["probes"],row["rawSnapshots"]) == expected
-          pathlib.Path("../../cache01c-http-benchmark.json").write_text(json.dumps(http_rows, indent=2))
-          print("CACHE01C_HTTP_MEASUREMENTS_RECORDED: loopback Kestrel; off/warm 200 samples each and one first cold request per round.")
-          def read_rows(prefix):
-              result = []
-              for line in "".join(root.getroot().itertext()).splitlines():
-                  if prefix in line:
-                      row, _ = json.JSONDecoder().raw_decode(line.split(prefix,1)[1])
-                      result.append(row)
-              return result
-          xe = read_rows("CACHE01C_SQL_XE_JSON: ")
-          assert len(xe) == 9
-          assert {(r["round"],r["mode"]) for r in xe} == {(n,m) for n in range(1,4) for m in ("off","cold","warm")}
-          for row in xe:
-              assert row["checks"] == 200
-              assert (len(row["probes"]),len(row["raw"])) == {"off":(0,200),"cold":(400,200),"warm":(200,0)}[row["mode"]]
-              assert all(v[k] >= 0 for v in row["probes"] + row["raw"] for k in ("cpuUs","logicalReads","durationUs"))
-              assert row["markerExclusiveLockMs"] and all(v >= 0 for v in row["markerExclusiveLockMs"])
-              assert row["observedWaitMs"] >= 0
-          pathlib.Path("../../cache01c-sql-xe.json").write_text(json.dumps(xe, indent=2))
-          recovery = read_rows("CACHE01C_LOST_HTTP_ACK_JSON: ") + read_rows("CACHE01C_COMMIT_FAILURE_JSON: ")
-          assert len(recovery) == 2 and all(r["correlation"] and r["operation"] for r in recovery)
-          assert recovery[0]["journalRows"] == recovery[0]["securityResultRows"] == recovery[0]["auditRows"] == 1
-          assert recovery[1]["journalRows"] == recovery[1]["securityResultRows"] == recovery[1]["auditRows"] == 0
-          assert recovery[1]["failedCommit"] == 1 and recovery[1]["resolution"] == "Operation.NotObserved"
-          pathlib.Path("../../cache01c-recovery.json").write_text(json.dumps(recovery, indent=2))
-          PY
+
+      - name: Export and strictly validate CACHE01C evidence
+        if: always()
+        shell: bash
+        run: |
+          python3 scripts/cache01c_evidence.py \
+            --trx "$GITHUB_WORKSPACE/cache01c-acceptance.trx" \
+            --output-directory "$GITHUB_WORKSPACE"
 
       - name: Preserve CACHE01A candidate SQL evidence
         if: always()
@@ -454,6 +405,8 @@ jobs:
             cache01c-http-benchmark.json
             cache01c-sql-xe.json
             cache01c-recovery.json
+            cache01c-evidence-summary.json
+            cache01c-xe-raw/**
             cache01-baseline-*.trx
             cache01-baseline.json
           if-no-files-found: warn
