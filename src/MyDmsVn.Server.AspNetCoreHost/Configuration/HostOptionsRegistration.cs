@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.HttpHost.Security.Caching;
+using MyDmsVn.Server.Infrastructure.Catalog.Caching;
 
 namespace MyDmsVn.Server.HttpHost;
 
@@ -13,7 +14,8 @@ namespace MyDmsVn.Server.HttpHost;
 internal sealed class HostDeploymentOptions
 {
     internal HostDeploymentOptions(WebHostOptions web, WebAuthSessionOptions sessions,
-        LoopbackProxySettings? proxy, string connectionString, string superuserUsername, PermissionCacheOptions permissionCache)
+        LoopbackProxySettings? proxy, string connectionString, string superuserUsername, PermissionCacheOptions permissionCache,
+        CatalogLookupCacheOptions catalogLookupCache)
     {
         Web = web;
         Sessions = sessions;
@@ -21,6 +23,7 @@ internal sealed class HostDeploymentOptions
         ConnectionString = connectionString;
         SuperuserUsername = superuserUsername;
         PermissionCache = permissionCache;
+        CatalogLookupCache = catalogLookupCache;
     }
 
     internal WebHostOptions Web { get; }
@@ -29,6 +32,7 @@ internal sealed class HostDeploymentOptions
     internal string ConnectionString { get; }
     internal string SuperuserUsername { get; }
     internal PermissionCacheOptions PermissionCache { get; }
+    internal CatalogLookupCacheOptions CatalogLookupCache { get; }
 }
 
 internal static class HostOptionsRegistration
@@ -48,6 +52,11 @@ internal static class HostOptionsRegistration
         "MYDMSVN_CATALOG_ROWVERSION",
         "MYDMSVN_PERMISSION_GENERATION_SCHEMA",
         "MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA",
+        "MYDMSVN_CATALOG_LOOKUP_CACHE",
+        "MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES",
+        "MYDMSVN_CATALOG_LOOKUP_CACHE_SEARCH",
+        "MYDMSVN_CATALOG_LOOKUP_CACHE_TTL_SECONDS",
+        "MYDMSVN_CATALOG_LOOKUP_CACHE_SIZE_MIB",
         "MYDMSVN_PERMISSION_CACHE",
         "MYDMSVN_PERMISSION_CACHE_TTL_SECONDS",
         "MYDMSVN_PERMISSION_CACHE_SIZE_MIB",
@@ -97,7 +106,8 @@ internal static class HostOptionsRegistration
         if (proxy != null)
             LoopbackProxyBoundary.RequireSqlTls(connection);
 
-        return new HostDeploymentOptions(web, sessions, proxy, connection, superuser, PermissionCacheOptions.Read(ReadSetting));
+        return new HostDeploymentOptions(web, sessions, proxy, connection, superuser, PermissionCacheOptions.Read(ReadSetting),
+            CatalogLookupCacheOptions.Read(ReadSetting));
     }
 
     // Called only after AddVps10HostServices successfully parses the same

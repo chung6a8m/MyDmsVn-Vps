@@ -7,6 +7,7 @@ using MyDmsVn.Server.Application;
 using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure;
+using MyDmsVn.Server.Infrastructure.Catalog.Caching;
 using MyDmsVn.Server.Infrastructure.Operations;
 using MyDmsVn.Server.HttpHost.Security.Caching;
 using MyDmsVn.Server.HttpHost.Features.Operations;
@@ -32,6 +33,8 @@ internal static class HostServiceCollectionExtensions
         var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled";
         if (requireCatalogLookupGeneration && !requirePermissionGeneration)
             throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
+        if (deployment.CatalogLookupCache.Enabled && !requireCatalogLookupGeneration)
+            throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 generation capability.");
         if (deployment.PermissionCache.Enabled && !requirePermissionGeneration)
             throw new InvalidOperationException("Permission cache requires the exact permission generation schema capability.");
         if (requirePermissionGeneration && (!options.Web5Enabled || !options.DesktopApiEnabled ||
@@ -86,6 +89,7 @@ internal static class HostServiceCollectionExtensions
             throw new InvalidOperationException("Catalog rowversion requires coordinated Master Write.");
         services.AddSqlPersistence(deployment.ConnectionString, catalogVersion);
         services.AddNativePermissionCache(deployment.PermissionCache, deployment.ConnectionString);
+        services.AddCatalogLookupMemoryCache(deployment.CatalogLookupCache, deployment.ConnectionString);
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,

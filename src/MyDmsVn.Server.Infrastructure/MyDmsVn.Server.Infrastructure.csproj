@@ -7,6 +7,12 @@
     <NuGetLockFilePath Condition="'$(Vps04Server)' == 'true' and '$(Vps06bMediator)' != 'true'">$(MSBuildProjectDirectory)/packages.vps04a.lock.json</NuGetLockFilePath>
     <NuGetLockFilePath Condition="'$(Vps04Server)' == 'true' and '$(Vps06bMediator)' == 'true'">$(MSBuildProjectDirectory)/packages.vps06b.lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Vps04Server)' != 'true'">
+    <Compile Remove="Catalog/Caching/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Vps04Server)' == 'true'">
+    <InternalsVisibleTo Include="MyDmsVn.Server.AspNetCoreHost.Tests" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BCrypt.Net-Next" />
     <PackageReference Include="linq2db" />
