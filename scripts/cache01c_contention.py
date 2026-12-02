@@ -2,9 +2,10 @@
 """Reconcile mixed workload timing/metrics with scoped raw SQL XE (not a speed gate)."""
 import argparse
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import xml.etree.ElementTree as ET
@@ -84,41 +85,98 @@ def validate_sample(row):
             "otherMs": max(0, row["elapsedMs"] - total("probe_call") - total("raw_call") - total("gate_wait"))}
 
 
-def sql_for_read(row, result, events, apps):
-    # The test has exactly one sequential measured reader, app names are
-    # unique per block, and CI SQL runs on the same host clock. Do not assign
-    # events outside the recorded read window to it. Exact statement counts
-    # independently prove the window association; ambiguous windows fail.
-    lo, hi = time(row["startedUtc"]), time(row["endedUtc"])
-    selected = [e for e in events if lo <= time(e.attrib["timestamp"]) <= hi]
-    for family, app, statement, expected in (
-        ("raw", apps[0], "FROM dbo.Users AS u", result["rawCalls"]),
-        ("probe", apps[1], "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)", result["probeCalls"]),
+def reconcile_calls(calls, events, apps):
+    # Exact association is by ordered calls and statements, not by clock
+    # windows. The ledger includes unmeasured calls too. There is one
+    # sequential reader and no other caller using these named SQL connections.
+    by_kind = {"raw": [], "probe": []}
+    seq = lambda event: int(field(event, "action", "event_sequence"))
+    events = sorted(events, key=seq)
+    require(len({seq(e) for e in events}) == len(events), "Duplicate XE event sequence")
+    for index, call in enumerate(calls):
+        require(call["ordinal"] == index and call["completed"] is True and call["kind"] in by_kind,
+                "Call ledger incomplete or out of order")
+        require(time(call["startedUtc"]) <= time(call["endedUtc"]), "Invalid SQL call times")
+        require((call["round"] is None) == (call["readIndex"] is None), "Partial read correlation")
+        if index:
+            require(time(calls[index-1]["endedUtc"]) <= time(call["startedUtc"]), "Overlapping SQL calls")
+        by_kind[call["kind"]].append(call)
+    for family, app, statement in (
+        ("raw", apps[0], "FROM dbo.Users AS u"),
+        ("probe", apps[1], "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)"),
     ):
-        matched = [e for e in selected if field(e, "action", "client_app_name") == app and
+        matched = [e for e in events if field(e, "action", "client_app_name") == app and
                    e.attrib["name"] in ("sql_statement_completed", "sp_statement_completed") and
                    statement.lower() in (field(e, "data", "statement") or "").lower()]
         adhoc = [e for e in matched if e.attrib["name"] == "sql_statement_completed"]
         proc = [e for e in matched if e.attrib["name"] == "sp_statement_completed"]
+        expected = len(by_kind[family])
         require(len(adhoc) in (0, expected) and len(proc) in (0, expected) and
                 (len(adhoc) == expected or len(proc) == expected),
-                f"{family} XE counts mismatch at {row['round']}/{row['index']}: {len(adhoc)}/{len(proc)} expected {expected}")
+                f"{family} XE counts mismatch: SQL={len(adhoc)} SP={len(proc)} expected {expected}")
         actual = adhoc if len(adhoc) == expected else proc
+        for call, event in zip(by_kind[family], actual):
+            spid = int(field(event, "action", "session_id"))
+            require(spid > 0, "Invalid statement SPID")
+            if family == "raw":
+                require(spid == call["sessionId"], "Raw XE SPID does not match actual opened connection")
+            call["statementSessionId"] = spid
+            call["statementSequence"] = seq(event)
+            call["sqlDurationMs"] = int(field(event, "data", "duration")) / 1000
+            call["sqlCpuUs"] = int(field(event, "data", "cpu_time"))
+            call["sqlLogicalReads"] = int(field(event, "data", "logical_reads"))
+            call["waitMsByType"] = {}
+            require(all(nonnegative(call[k]) for k in ("sqlDurationMs", "sqlCpuUs", "sqlLogicalReads")), "Invalid statement cost")
+    require([c["statementSequence"] for c in calls] == sorted(c["statementSequence"] for c in calls),
+            "SQL statements do not follow the serialized call ledger")
+
+    # Completed non-preemptive waits are observations, not a wall-clock
+    # decomposition. Timestamp resolution can make neighboring calls
+    # ambiguous; retain those events in the raw XML rather than assigning
+    # them twice. Statement costs above do not depend on clock resolution.
+    wait_counts = Counter()
+    margin = timedelta(milliseconds=1)
+    for event in events:
+        if event.attrib["name"] != "wait_info":
+            continue
+        require(field(event, "data", "opcode") == "1", "Unexpected wait opcode")
+        app = field(event, "action", "client_app_name")
+        require(app in apps, "Unexpected wait app")
+        spid = int(field(event, "action", "session_id"))
+        name = field(event, "data", "wait_type", "text")
+        duration = int(field(event, "data", "duration"))
+        require(bool(name) and nonnegative(duration), "Invalid wait event")
+        stamp = time(event.attrib["timestamp"])
+        candidates = [c for c in by_kind["raw" if app == apps[0] else "probe"]
+                      if c["statementSessionId"] == spid and
+                      time(c["startedUtc"]) - margin <= stamp <= time(c["endedUtc"]) + margin]
+        wait_counts["captured"] += 1
+        if len(candidates) != 1:
+            wait_counts["ambiguous" if candidates else "outsideWindow"] += 1
+            continue
+        call = candidates[0]
+        waits = call["waitMsByType"]
+        waits[name] = waits.get(name, 0) + duration
+        wait_counts["assigned"] += 1
+    return calls, dict(wait_counts)
+
+
+def sql_for_read(row, result, calls):
+    selected = [c for c in calls if (c["round"], c["readIndex"]) == (row["round"], row["index"])]
+    for family, expected in (("raw", result["rawCalls"]), ("probe", result["probeCalls"])):
+        actual = [c for c in selected if c["kind"] == family]
+        require(len(actual) == expected, "Per-read call ledger does not match measured metrics")
         if family == "raw":
-            require(Counter(int(field(e, "action", "session_id")) for e in actual) == Counter(row["rawSessionIds"]),
-                    "Raw XE SPIDs do not match actual opened connections")
-        result[family + "SqlDurationMs"] = sum(int(field(e, "data", "duration")) for e in actual) / 1000
-        result[family + "SqlCpuUs"] = sum(int(field(e, "data", "cpu_time")) for e in actual)
-        result[family + "SqlLogicalReads"] = sum(int(field(e, "data", "logical_reads")) for e in actual)
+            require([c["sessionId"] for c in actual] == row["rawSessionIds"], "Per-read raw SPID mismatch")
+        result[family + "SqlDurationMs"] = sum(c["sqlDurationMs"] for c in actual)
+        result[family + "SqlCpuUs"] = sum(c["sqlCpuUs"] for c in actual)
+        result[family + "SqlLogicalReads"] = sum(c["sqlLogicalReads"] for c in actual)
         waits = Counter()
-        for e in selected:
-            if e.attrib["name"] == "wait_info" and field(e, "action", "client_app_name") == app:
-                require(field(e, "data", "opcode") == "1", "Unexpected wait opcode")
-                name = field(e, "data", "wait_type", "text")
-                require(bool(name), "Missing wait type mapping")
-                waits[name] += int(field(e, "data", "duration"))
+        for call in actual:
+            waits.update(call["waitMsByType"])
         result[family + "WaitMsByType"] = dict(waits)
         result[family + "LockWaitMs"] = sum(v for k, v in waits.items() if k.startswith("LCK_M_"))
+        result[family + "StatementSequences"] = [c["statementSequence"] for c in actual]
     return result
 
 
@@ -153,6 +211,9 @@ def review_block(directory, label, pooling, diagnose):
         require(status == {"droppedEvents": 0, "droppedBuffers": 0, "error": None}, "XE capture incomplete")
         events = ET.parse(directory / f"{label}-xe.xml").findall("./record/event")
         require(bool(events), "Missing raw XE")
+        calls, wait_counts = reconcile_calls(read_json(directory / f"{label}-calls.json"), events,
+                                               (block["rawApp"], block["probeApp"]))
+        (directory / f"{label}-attributed-calls.json").write_text(json.dumps(calls, indent=2) + "\n", encoding="utf-8")
         per_read = []
         previous_end = None
         for i, row in enumerate(rows):
@@ -162,9 +223,11 @@ def review_block(directory, label, pooling, diagnose):
             if previous_end is not None:
                 require(previous_end <= time(row["startedUtc"]), "Overlapping sequential read windows")
             previous_end = time(row["endedUtc"])
-            per_read.append(sql_for_read(row, validate_sample(row), events, (block["rawApp"], block["probeApp"])))
+            per_read.append(sql_for_read(row, validate_sample(row), calls))
         (directory / f"{label}-attributed.json").write_text(json.dumps(per_read, indent=2) + "\n", encoding="utf-8")
         result["xeEvents"] = len(events)
+        result["statementCalls"] = len(calls)
+        result["waitEvents"] = wait_counts
         result["paths"] = {}
         for path in sorted({r["path"] for r in per_read}):
             values = [r for r in per_read if r["path"] == path]
@@ -198,10 +261,10 @@ def main():
         except (ValueError, OSError, ET.ParseError, KeyError, TypeError, AttributeError, IndexError) as exc:
             errors.append(f"{label}: {exc}")
     shas = {r["sourceSha"] for r in reports}
-    if len(shas) != 1 or None in shas:
+    if len(shas) != 1 or None in shas or (os.environ.get("GITHUB_SHA") and shas != {os.environ["GITHUB_SHA"]}):
         errors.append("All blocks must identify one actual CI checkout")
     summary = {"validationPassed": not errors, "blocks": reports, "errors": errors,
-               "limits": "Untraced timings are the comparison; traced timings include instrumentation. XE waits are observed non-preemptive completed worker waits, not additive wall time; zero observed waits is not proof of no waits. 36 reader samples per mode per block; not a production SLO."}
+               "limits": "Untraced timings are the comparison; traced timings include instrumentation. XE waits are observed non-preemptive completed worker waits, assigned only to unambiguous call windows; not additive wall time. Zero observed waits is not proof of no waits. 36 reader samples per mode per block; not a production SLO."}
     (args.directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     for block in reports:
         print("CACHE01C_CONTENTION_BLOCK: " + json.dumps(block, separators=(",", ":")))

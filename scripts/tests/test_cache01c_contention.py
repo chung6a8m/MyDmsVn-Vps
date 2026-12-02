@@ -1,11 +1,11 @@
 """Controlled inputs for mixed-reader evidence validation."""
-import copy
+import xml.etree.ElementTree as ET
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cache01c_contention import validate_sample, distribution
+from cache01c_contention import validate_sample, distribution, reconcile_calls
 
 
 def row(mode):
@@ -68,6 +68,29 @@ class ContentionTraceTests(unittest.TestCase):
             sample[field] = value
             with self.assertRaises(ValueError):
                 validate_sample(sample)
+
+    def test_call_ledger_uses_exact_sequence_not_rounded_timestamps(self):
+        calls = [dict(ordinal=i, kind=kind, round=0, readIndex=0, completed=True,
+                      sessionId=58 if kind == "raw" else None,
+                      startedUtc=f"2026-12-02T00:00:00.00{i}100+00:00",
+                      endedUtc=f"2026-12-02T00:00:00.00{i}900+00:00")
+                 for i, kind in enumerate(("probe", "raw", "probe"))]
+        def event(i, app, statement, spid):
+            e = ET.Element("event", name="sql_statement_completed", timestamp="2026-12-02T00:00:00.000Z")
+            for name, value in (("statement", statement), ("duration", "200"), ("cpu_time", "100"), ("logical_reads", "3")):
+                ET.SubElement(ET.SubElement(e, "data", name=name), "value").text = value
+            for name, value in (("client_app_name", app), ("session_id", str(spid)), ("event_sequence", str(i))):
+                ET.SubElement(ET.SubElement(e, "action", name=name), "value").text = value
+            return e
+        probe = "SELECT Generation FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)"
+        events = [event(5, "probe", probe, 59), event(6, "raw", "SELECT * FROM dbo.Users AS u", 58),
+                  event(7, "probe", probe, 59)]
+        result, _ = reconcile_calls(calls, list(reversed(events)), ("raw", "probe"))
+        self.assertEqual([5, 6, 7], [c["statementSequence"] for c in result])
+        with self.assertRaises(ValueError):
+            reconcile_calls(calls, events[:-1], ("raw", "probe"))
+        with self.assertRaises(ValueError):
+            reconcile_calls(calls, events + [events[0]], ("raw", "probe"))
 
     def test_nearest_rank_is_explicit(self):
         self.assertEqual(19, distribution(list(range(1, 21)))["p95Ms"])

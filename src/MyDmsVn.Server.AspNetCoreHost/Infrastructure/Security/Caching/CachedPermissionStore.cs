@@ -46,19 +46,16 @@ internal sealed class CachedPermissionStore : IPermissionStore
             Count("miss");
             var gate = _cache.Gate(key);
             var gateStarted = Stopwatch.GetTimestamp();
-            bool immediate;
-            try
+            var immediate = gate.Wait(0, cancellationToken);
+            if (!immediate)
             {
-                immediate = gate.Wait(0, cancellationToken);
-                if (!immediate)
-                {
-                    Count("gate_waited");
-                    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
+                Count("gate_waited");
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
-            finally { Observe("gate_wait", gateStarted); }
             try
             {
+                // Observe only after entering the release-protected region.
+                Observe("gate_wait", gateStarted);
                 // A waiter may have crossed a committed grant/revocation.
                 // Never use the previous generation's result in that case.
                 if (!immediate && await Probe(cancellationToken).ConfigureAwait(false) != g0)

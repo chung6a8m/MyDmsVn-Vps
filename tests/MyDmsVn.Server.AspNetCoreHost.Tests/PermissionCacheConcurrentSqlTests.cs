@@ -128,11 +128,14 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'{normalizedPrefix}
         var samples = new object?[rounds];
         var completed = false;
         long generationDelta = 0;
-        await using var capture = diagnose
-            ? await PermissionCacheContentionXe.StartAsync(oracle, rawApp, probeApp, stem, token)
-            : null;
+        // Priming was outside the XE window. Every later SQL read, including
+        // unmeasured priming and postcommit oracle checks, is in the call ledger.
+        trace?.Calls.Clear();
         try
         {
+            await using var capture = diagnose
+                ? await PermissionCacheContentionXe.StartAsync(oracle, rawApp, probeApp, stem, token)
+                : null;
             for (var round = 0; round < rounds; round++)
             {
                 var active = round % 2 != 0;
@@ -278,7 +281,10 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'{normalizedPrefix}
             var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
             await File.WriteAllTextAsync(stem + "-block.json", JsonSerializer.Serialize(receipt, options), CancellationToken.None);
             if (trace != null)
+            {
                 await File.WriteAllTextAsync(stem + "-readers.json", JsonSerializer.Serialize(trace.Samples, options), CancellationToken.None);
+                await File.WriteAllTextAsync(stem + "-calls.json", JsonSerializer.Serialize(trace.Calls, options), CancellationToken.None);
+            }
             if (label == "u0" && completed)
                 output.WriteLine("CACHE01_CONTENTION_JSON: " + JsonSerializer.Serialize(receipt));
             if (pooling)

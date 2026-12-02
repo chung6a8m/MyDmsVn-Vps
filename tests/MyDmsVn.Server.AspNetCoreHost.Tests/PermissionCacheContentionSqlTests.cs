@@ -35,7 +35,21 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
         public List<int> RawSessionIds { get; } = new();
     }
 
+    internal sealed class Call
+    {
+        public int Ordinal { get; init; }
+        public string Kind { get; init; } = "";
+        public int? Round { get; init; }
+        public int? ReadIndex { get; init; }
+        public DateTimeOffset StartedUtc { get; init; }
+        public DateTimeOffset EndedUtc { get; set; }
+        public int? SessionId { get; set; }
+        public bool Completed { get; set; }
+    }
+
     private readonly AsyncLocal<Sample?> _current = new();
+    private readonly AsyncLocal<Call?> _currentCall = new();
+    public List<Call> Calls { get; } = new();
     private readonly MeterListener _listener = new();
     public List<Sample> Samples { get; } = new();
 
@@ -91,6 +105,25 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
     public IPermissionStore WrapRaw(IPermissionStore raw) => new TimedRaw(this, raw);
     public IPermissionGenerationReader WrapProbe(IPermissionGenerationReader probe) => new TimedProbe(this, probe);
 
+    private Call BeginCall(string kind)
+    {
+        if (_currentCall.Value != null) throw new InvalidOperationException("Overlapping reader SQL calls.");
+        var call = new Call
+        {
+            Ordinal = Calls.Count, Kind = kind, Round = _current.Value?.Round,
+            ReadIndex = _current.Value?.Index, StartedUtc = DateTimeOffset.UtcNow
+        };
+        Calls.Add(call);
+        _currentCall.Value = call;
+        return call;
+    }
+
+    private void EndCall(Call call)
+    {
+        call.EndedUtc = DateTimeOffset.UtcNow;
+        _currentCall.Value = null;
+    }
+
     private void Record(string name, long start) =>
         _current.Value?.Stages.Add(new(name, Stopwatch.GetElapsedTime(start).TotalMilliseconds));
 
@@ -104,7 +137,11 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
             try
             {
                 var connection = await inner.OpenConnectionAsync(token).ConfigureAwait(false);
-                if (connection is SqlConnection sql) trace._current.Value?.RawSessionIds.Add(sql.ServerProcessId);
+                if (connection is SqlConnection sql)
+                {
+                    trace._current.Value?.RawSessionIds.Add(sql.ServerProcessId);
+                    if (trace._currentCall.Value is { } call) call.SessionId = sql.ServerProcessId;
+                }
                 return connection;
             }
             finally { trace.Record("raw_open", start); }
@@ -115,9 +152,19 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
     {
         public async Task<PermissionSnapshot> GetSnapshotAsync(int userId, string permissionKey, CancellationToken token)
         {
+            var call = trace.BeginCall("raw");
             var start = Stopwatch.GetTimestamp();
-            try { return await inner.GetSnapshotAsync(userId, permissionKey, token).ConfigureAwait(false); }
-            finally { trace.Record("raw_call", start); }
+            try
+            {
+                var result = await inner.GetSnapshotAsync(userId, permissionKey, token).ConfigureAwait(false);
+                call.Completed = true;
+                return result;
+            }
+            finally
+            {
+                trace.Record("raw_call", start);
+                trace.EndCall(call);
+            }
         }
     }
 
@@ -125,14 +172,20 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
     {
         public async Task<long> ReadCurrentAsync(CancellationToken token)
         {
+            var call = trace.BeginCall("probe");
             var start = Stopwatch.GetTimestamp();
             try
             {
                 var generation = await inner.ReadCurrentAsync(token).ConfigureAwait(false);
                 trace._current.Value?.Generations.Add(generation);
+                call.Completed = true;
                 return generation;
             }
-            finally { trace.Record("probe_call", start); }
+            finally
+            {
+                trace.Record("probe_call", start);
+                trace.EndCall(call);
+            }
         }
     }
 
@@ -160,7 +213,10 @@ ADD EVENT sqlserver.sql_statement_completed({action} WHERE {appFilter}),
 ADD EVENT sqlserver.sp_statement_completed({action} WHERE {appFilter}),
 ADD EVENT sqlos.wait_info({action} WHERE ([opcode]=(1) AND [duration]>(0) AND {appFilter}))
 ADD TARGET package0.event_file(SET filename=N'{path}.xel',max_file_size=(16),max_rollover_files=(2))
-WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY=1 SECONDS,STARTUP_STATE=OFF);";
+WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=ALLOW_SINGLE_EVENT_LOSS,MAX_DISPATCH_LATENCY=1 SECONDS,STARTUP_STATE=OFF);";
+        // SQL2022 refuses wait_info in a NO_EVENT_LOSS session. A loss-capable
+        // session is admitted only with zero observed dropped events/buffers
+        // AND exact statement reconciliation; the original marker XE gate is unchanged.
         await File.WriteAllTextAsync(stem + "-xe.sql", ddl, token);
         try
         {
@@ -190,10 +246,13 @@ WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
         var records = new XElement("xeRecords", new XAttribute("session", session));
         long droppedEvents = -1, droppedBuffers = -1;
         string? error = null;
+        Exception? captureFailure = null;
         try
         {
             if (_started)
             {
+                try
+                {
                 using (var count = new SqlCommand(@"SELECT CONVERT(bigint,dropped_event_count),CONVERT(bigint,dropped_buffer_count)
 FROM sys.dm_xe_sessions WHERE name=@session;", control) { CommandTimeout = 15 })
                 {
@@ -203,6 +262,14 @@ FROM sys.dm_xe_sessions WHERE name=@session;", control) { CommandTimeout = 15 })
                     droppedEvents = reader.GetInt64(0);
                     droppedBuffers = reader.GetInt64(1);
                 }
+                }
+                catch (Exception ex)
+                {
+                    // A missing status receipt fails validation, but still
+                    // attempt to preserve whatever raw stream was captured.
+                    captureFailure = ex;
+                    error = ex.GetType().Name;
+                }
                 await Execute($"ALTER EVENT SESSION [{session}] ON SERVER STATE=STOP;", token);
                 using var command = new SqlCommand("SELECT file_name,file_offset,event_data FROM sys.fn_xe_file_target_read_file(@path,NULL,NULL,NULL);", control) { CommandTimeout = 15 };
                 command.Parameters.AddWithValue("@path", path + "*.xel");
@@ -211,6 +278,8 @@ FROM sys.dm_xe_sessions WHERE name=@session;", control) { CommandTimeout = 15 })
                     records.Add(new XElement("record", new XAttribute("fileName", events.GetString(0)),
                         new XAttribute("fileOffset", events.GetInt64(1)), XElement.Parse(events.GetString(2))));
             }
+            if (captureFailure != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captureFailure).Throw();
         }
         catch (Exception ex)
         {
