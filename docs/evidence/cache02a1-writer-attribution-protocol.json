@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "reviewedHead": "8549d4e535880cf226b762aa3ecebe897686444f",
+  "order": [
+    [
+      19,
+      20
+    ],
+    [
+      20,
+      19
+    ],
+    [
+      19,
+      20
+    ],
+    [
+      20,
+      19
+    ]
+  ],
+  "operations": [
+    "createRollback",
+    "updateRollback",
+    "setActiveRollback"
+  ],
+  "warmupPerBlock": 20,
+  "samplesPerBlock": 200,
+  "cache": "disabled",
+  "pooling": true,
+  "scope": "diagnostic only; no new performance tolerance; original paired and mixed gate unchanged"
+}

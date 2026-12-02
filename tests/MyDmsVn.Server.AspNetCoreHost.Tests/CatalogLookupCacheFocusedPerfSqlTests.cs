@@ -164,7 +164,7 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
             fixtureUnchanged = true, generation20Unchanged = true }, token);
     }
 
-    private sealed class Operation : IDisposable
+    internal sealed class Operation : IDisposable
     {
         private readonly string _connection;
         private readonly ServiceProvider _provider;
@@ -220,6 +220,50 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
             }
             uow.Rollback();
         }
+        // Diagnostic-only phase clocks. The pinned acceptance Run method above
+        // is deliberately unchanged; use identical repository calls and rollback.
+        internal async Task<WriterPhase> MeasureWriter(CancellationToken token)
+        {
+            Assert.True(Key is "createRollback" or "updateRollback" or "setActiveRollback");
+            var start = Stopwatch.GetTimestamp();
+            var uow = _factory.Create();
+            long began, wrote, rolledBack;
+            try
+            {
+                uow.BeginTransaction();
+                began = Stopwatch.GetTimestamp();
+                var repository = uow.Repository<ICatalogWriteRepository>();
+                switch (Key)
+                {
+                    case "createRollback":
+                        var row = new Product { Code = "CACHE02-FOCUSED-ROLLBACK", Name = "Rolled back", Unit = "EA" };
+                        Assert.True(await repository.InsertProductAsync(row, token) > 0);
+                        Assert.Equal(8, Assert.IsType<byte[]>(row.RowVersion).Length);
+                        break;
+                    case "updateRollback":
+                        var edit = new Product { Id = _existingId, Code = "CACHE02-B001", Name = "Rolled back edit", Unit = "EA",
+                            RowVersion = _version, UpdatedAtUtc = DateTime.UtcNow };
+                        Assert.IsType<Product>(await repository.UpdateProductAsync(edit, token));
+                        break;
+                    case "setActiveRollback":
+                        Assert.True(await ((ICatalogVersionedActiveRepository)repository).SetProductActiveAsync(
+                            _existingId, false, DateTime.UtcNow, null, _version, token));
+                        break;
+                    default: throw new InvalidOperationException("Unknown pinned operation.");
+                }
+                wrote = Stopwatch.GetTimestamp();
+                uow.Rollback();
+                rolledBack = Stopwatch.GetTimestamp();
+            }
+            finally { uow.Dispose(); }
+            var finished = Stopwatch.GetTimestamp();
+            return new WriterPhase(Stopwatch.GetElapsedTime(start, finished).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(start, began).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(began, wrote).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(wrote, rolledBack).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(rolledBack, finished).TotalMilliseconds);
+        }
+
         public void Dispose()
         {
             _scope.Dispose();
@@ -228,6 +272,8 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
             SqlConnection.ClearPool(pool);
         }
     }
+
+    internal sealed record WriterPhase(double TotalMs, double OpenBeginMs, double WriteMs, double RollbackMs, double DisposeMs);
 
     // Top-level RPC/batch counters only: never sum nested statement events with
     // the enclosing RPC. Includes any driver/pool SQL work attributable to the
@@ -241,7 +287,7 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
         private ServerWorkTrace(SqlConnection oracle, string name, string stem)
         { _oracle = oracle; _name = name; _stem = stem; }
 
-        internal static async Task<ServerWorkTrace> Start(SqlConnection db, string name, string stem, string[] apps, CancellationToken token, bool includeErrors = false)
+        internal static async Task<ServerWorkTrace> Start(SqlConnection db, string name, string stem, string[] apps, CancellationToken token, bool includeErrors = false, bool includeWaits = false)
         {
             var trace = new ServerWorkTrace(db, name, stem);
             var predicate = string.Join(" OR ", apps.Select(x => $"[sqlserver].[client_app_name]=N'{x}'"));
@@ -251,10 +297,15 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
             // SQL Server refuses error_reported in a NO_EVENT_LOSS session.
             // Only the mixed diagnostic needs that event. The evaluator still
             // rejects any observed loss, missing sequence, or missing fault proof.
-            var retention = includeErrors ? "ALLOW_SINGLE_EVENT_LOSS" : "NO_EVENT_LOSS";
+            // Wait tracing is confined to a separate attribution experiment.
+            // Its observations are not the pinned paired performance measurements.
+            var waits = includeWaits
+                ? $",\nADD EVENT sqlos.wait_info(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ([opcode]=(1) AND ({predicate})))"
+                : "";
+            var retention = includeErrors || includeWaits ? "ALLOW_SINGLE_EVENT_LOSS" : "NO_EVENT_LOSS";
             var ddl = $@"CREATE EVENT SESSION [{name}] ON SERVER
 ADD EVENT sqlserver.rpc_completed(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate})),
-ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate})){errors}
+ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate})){errors}{waits}
 ADD TARGET package0.event_file(SET filename=N'{trace.Target}.xel',max_file_size=(32),max_rollover_files=(4))
 WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE={retention},MAX_DISPATCH_LATENCY=1 SECONDS,STARTUP_STATE=OFF);";
             await File.WriteAllTextAsync(Path.Combine(Evidence, stem + "-xe.sql"), ddl, token);

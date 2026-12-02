@@ -7,6 +7,9 @@ cd "$GITHUB_WORKSPACE"
 protocol=docs/evidence/cache02a1-focused-perf-protocol.json
 mkdir -p cache02-focused
 cp "$protocol" cache02-focused/protocol.json
+mkdir -p cache02-focused/writer-attribution
+cp docs/evidence/cache02a1-writer-attribution-protocol.json cache02-focused/writer-attribution/protocol.json
+sha256sum docs/evidence/cache02a1-writer-attribution-protocol.json > cache02-focused/writer-attribution/protocol.sha256
 export CACHE02_CHECKOUT_SHA="$(git rev-parse HEAD)"
 export CACHE02_CHECKOUT_TREE="$(git rev-parse HEAD^{tree})"
 export CACHE02_PROTOCOL_SHA="$(sha256sum "$protocol" | cut -d' ' -f1)"
@@ -78,6 +81,13 @@ run_test() {
 # contention then deliberately changes Product state only on schema20.
 paired_status=0
 run_test CatalogLookupCacheFocusedPerfSqlTests paired || paired_status=$?
+# Attribution runs after the original paired workload and before mixed changes
+# schema20 Product rows. Separate TRX, raw files, verdict; no acceptance waiver.
+writer_status=1
+if [[ "$paired_status" == 0 ]]; then
+  writer_status=0
+  run_test CatalogLookupCacheWriterAttributionSqlTests writer-attribution || writer_status=$?
+fi
 mixed_status=0
 if [[ "$paired_status" == 0 ]]; then
   run_test CatalogLookupCacheMixedContentionSqlTests mixed || mixed_status=$?
@@ -87,4 +97,7 @@ fi
 evaluation_status=0
 python3 scripts/evaluate-cache02a1-focused-perf.py --root cache02-focused --protocol "$protocol" || evaluation_status=$?
 printf 'paired=%s\nmixed=%s\nevaluation=%s\n' "$paired_status" "$mixed_status" "$evaluation_status" > cache02-focused/gate-status.txt
-test "$paired_status" == 0 && test "$mixed_status" == 0 && test "$evaluation_status" == 0
+attribution_status=0
+python3 scripts/evaluate-cache02a1-writer-attribution.py --root cache02-focused --protocol docs/evidence/cache02a1-writer-attribution-protocol.json || attribution_status=$?
+printf 'writer=%s\nattribution=%s\n' "$writer_status" "$attribution_status" > cache02-focused/writer-gate-status.txt
+test "$paired_status" == 0 && test "$mixed_status" == 0 && test "$evaluation_status" == 0 && test "$writer_status" == 0 && test "$attribution_status" == 0
