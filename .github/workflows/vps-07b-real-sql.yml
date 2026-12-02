@@ -32,6 +32,8 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02a1_*.py' -v
       - name: Test CACHE02A.3 workload evidence verifier
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02a3_workload.py' -v
+      - name: Test CACHE02B.1 screening evidence verifier
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02b1.py' -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -666,6 +668,45 @@ jobs:
         with:
           name: vps07b-sql-oracle-lock
           path: tests/MyDmsVn.Vps07b.SqlOracle/packages.lock.json
+          if-no-files-found: warn
+      - name: CACHE02B.1 disposable Warehouse and searched lookup screening
+        shell: bash
+        run: |
+          set -euo pipefail
+          db=MyDmsVnVps07bCiCache02B1
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          export MYDMSVN_CACHE02B1_ADMIN_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$db}"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B1_ADMIN_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b1-migration.txt
+          password="CiCache02B1@9$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          sql "CREATE LOGIN cache02b1_runtime WITH PASSWORD='$password'; USE [$db]; CREATE USER cache02b1_runtime FOR LOGIN cache02b1_runtime; CREATE USER cache02b1_migration WITHOUT LOGIN;"
+          for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+            docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$db" -v WebRuntimeUser=cache02b1_runtime MigrationUser=cache02b1_migration < "deployment/sql/$grants"
+          done
+          sql "USE [$db]; WITH n AS (SELECT TOP (250) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Products(Code,Name,Unit,IsActive) SELECT CONCAT(N'B2-',RIGHT(CONCAT('000',i),3)),CASE WHEN i=1 THEN N'literal%_[' ELSE CONCAT(N'Product ',i) END,N'EA',IIF(i%10=0,0,1) FROM n;"
+          sql "USE [$db]; WITH n AS (SELECT TOP (40) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Warehouses(Code,Name,IsActive) SELECT CONCAT(N'B2-',RIGHT(CONCAT('000',i),3)),CASE WHEN i=1 THEN N'literal%_[' ELSE CONCAT(N'Warehouse ',i) END,IIF(i%10=0,0,1) FROM n;"
+          export MYDMSVN_CACHE02B1_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$db;User ID=cache02b1_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB1SqlTests.ScreenWarehouseAndSearchedLookupOnDisposableSql' --logger 'trx;LogFileName=cache02b1.trx' --results-directory "$GITHUB_WORKSPACE"
+      - name: Validate CACHE02B.1 raw screening receipts
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02b1.py
+      - name: Preserve CACHE02B.1 raw screening receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02b1-warehouse-search-screening
+          path: |
+            cache02b1/**
+            cache02b1.trx
+            cache02b1-migration.txt
           if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
