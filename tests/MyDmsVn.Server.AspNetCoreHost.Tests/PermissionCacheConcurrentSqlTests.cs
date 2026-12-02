@@ -33,9 +33,10 @@ public sealed class PermissionCacheConcurrentSqlTests(ITestOutputHelper output)
     [Fact]
     public async Task AdminImportIndependentDmlAndPermissionReadersCommitConsistently()
     {
-        // Keep the original unpooled workload. Additional blocks differ only in
-        // reader connection pooling or diagnostic instrumentation. Every block
-        // uses new synthetic users/roles and the same eight-round mutation oracle.
+        // Keep the original unpooled workload and all four diagnostic controls.
+        // Additional blocks differ only in reader connection pooling, reuse or
+        // diagnostic instrumentation. Every block uses new synthetic users/roles
+        // and the same eight-round mutation oracle.
         await RunWorkload("u0", pooling: false, diagnose: false);
         await RunWorkload("p0", pooling: true, diagnose: false);
         await RunWorkload("u1", pooling: false, diagnose: true);

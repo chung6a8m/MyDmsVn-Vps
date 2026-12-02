@@ -116,7 +116,6 @@ namespace MyDmsVn.Server.Infrastructure.Identity
         public static async Task<PermissionSnapshot> ReadSnapshotOnOpenConnectionAsync(
             IDbConnection connection, int userId, string permissionKey, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
             try
             {

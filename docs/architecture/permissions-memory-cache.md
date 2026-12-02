@@ -126,7 +126,10 @@ snapshot is published; an ambient-scope check preserves the old read path.
 Raw XE
 must reconcile statement count, app, order and actual SQL SPID, including the
 same session for G0/raw/G1 and any mismatch read within each uncontended check.
-Original nine marker-lock XE rows remain as separate baseline diagnostics.
+Original nine marker-lock XE rows retain the same statement counts, lock-pair
+and DMV blocking gates; cold/warm exercise the optimized reader and expect
+its shared application identity. The separate-connection mixed blocks are
+same-HEAD protocol/performance controls.
 The candidate must remain HOLD until exact-head CI, recovery and raw evidence
 are verified and repeated untraced latency supports a performance disposition.
 

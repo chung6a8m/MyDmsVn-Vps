@@ -294,7 +294,7 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
             await using (var spare = new SqlConnection(connection))
             {
                 await spare.OpenAsync(deadline.Token);
-                Assert.Equal(ConnectionState.Open, spare.State);
+                Assert.Equal(System.Data.ConnectionState.Open, spare.State);
             }
             Assert.Equal(1, await f.SetGrant(id, true));
             Assert.True(await f.Generation() > old);
@@ -994,7 +994,7 @@ ORDER BY m.name,m.map_key;", f.Token);
                 var sql = new SqlIdentityStore(new SqlConnectionFactory(rawConnection));
                 var probe = new SqlPermissionGenerationReader(probeConnection);
                 using var warm = new PermissionSnapshotMemoryCache(new(true));
-                var warmStore = new CachedPermissionStore(sql, probe, warm);
+                var warmStore = new CachedPermissionStore(() => probe.CreateCheckSession(sql), warm);
                 for (var i = 0; i < 10; i++)
                 {
                     Assert.True((await sql.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
@@ -1083,10 +1083,10 @@ ALTER EVENT SESSION [{session}] ON SERVER STATE=STOP;", f.Writer) { CommandTimeo
                 // session captures only this fixture's explicit app names.
                 var originalDdl = $@"CREATE EVENT SESSION [{prefix}] ON SERVER
 ADD EVENT sqlserver.sql_statement_completed(
-    ACTION(sqlserver.client_app_name)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
     WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
 ADD EVENT sqlserver.sp_statement_completed(
-    ACTION(sqlserver.client_app_name)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
     WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
 ADD EVENT sqlserver.lock_acquired(SET collect_resource_description=(1)
     ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
@@ -1124,7 +1124,7 @@ WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATEN
                         IPermissionStore store = mode switch
                         {
                             "off" => sql,
-                            "cold" => new CachedPermissionStore(sql, probe, cold!),
+                            "cold" => new CachedPermissionStore(() => probe.CreateCheckSession(sql), cold!),
                             _ => warmStore
                         };
                         Assert.True((await store.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
@@ -1188,8 +1188,12 @@ FROM sys.dm_tran_locks WHERE request_session_id=@writer OR request_session_id IN
                     var statements = events.Where(e => Event(e) is "sql_statement_completed" or "sp_statement_completed").ToArray();
                     object[] Capture(string app, string expectedSql, int expected)
                     {
-                        var matched = statements.Where(e => Field(e, "action", "client_app_name") == app &&
+                        var matched = statements.Where(e =>
                             Data(e, "statement").Contains(expectedSql, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        // Raw and probe share the probe app in the optimized
+                        // cold path. Count all matching events, not just those
+                        // already carrying the expected app, to catch extras.
+                        Assert.All(matched, e => Assert.Equal(app, Field(e, "action", "client_app_name")));
                         // A parameterized SqlCommand may execute through
                         // sp_executesql. Capture both statement event families,
                         // never count overlapping events twice or silently
@@ -1205,7 +1209,7 @@ FROM sys.dm_tran_locks WHERE request_session_id=@writer OR request_session_id IN
                         return selected.Select(e => (object)new { eventName = Event(e), cpuUs = Number(e, "cpu_time"), logicalReads = Number(e, "logical_reads"),
                             durationUs = Number(e, "duration") }).ToArray();
                     }
-                    var raw = Capture(rawApp, "FROM dbo.Users AS u", mode == "warm" ? 0 : count);
+                    var raw = Capture(mode == "off" ? rawApp : probeApp, "FROM dbo.Users AS u", mode == "warm" ? 0 : count);
                     var probes = Capture(probeApp, "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)",
                         mode == "off" ? 0 : mode == "cold" ? count * 2 : count);
                     var pairs = PermissionCacheXePairing.PairExclusiveMarkerLocks(events, database, marker,
@@ -1240,7 +1244,7 @@ FROM sys.dm_tran_locks WHERE request_session_id=@writer OR request_session_id IN
                     }).ToArray();
                     output.WriteLine("CACHE01C_SQL_XE_JSON: " + JsonSerializer.Serialize(new { round, mode, checks = count,
                         raw, probes, markerExclusiveLockMs = tenure, markerExclusiveLocks, observedWaitMs,
-                        scope = "SQL statement-completed counters and paired exclusive marker locks; separate diagnostic workload" }));
+                        scope = "SQL statement-completed counters and paired exclusive marker locks; separate diagnostic workload; cache-on uses check-local reuse" }));
                 }
                 finally
                 {
