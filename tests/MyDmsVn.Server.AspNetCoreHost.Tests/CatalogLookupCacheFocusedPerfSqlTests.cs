@@ -248,11 +248,15 @@ WHERE database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", token);
             var errors = includeErrors
                 ? $",\nADD EVENT sqlserver.error_reported(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate}))"
                 : "";
+            // SQL Server refuses error_reported in a NO_EVENT_LOSS session.
+            // Only the mixed diagnostic needs that event. The evaluator still
+            // rejects any observed loss, missing sequence, or missing fault proof.
+            var retention = includeErrors ? "ALLOW_SINGLE_EVENT_LOSS" : "NO_EVENT_LOSS";
             var ddl = $@"CREATE EVENT SESSION [{name}] ON SERVER
 ADD EVENT sqlserver.rpc_completed(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate})),
 ADD EVENT sqlserver.sql_batch_completed(ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence) WHERE ({predicate})){errors}
 ADD TARGET package0.event_file(SET filename=N'{trace.Target}.xel',max_file_size=(32),max_rollover_files=(4))
-WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY=1 SECONDS,STARTUP_STATE=OFF);";
+WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE={retention},MAX_DISPATCH_LATENCY=1 SECONDS,STARTUP_STATE=OFF);";
             await File.WriteAllTextAsync(Path.Combine(Evidence, stem + "-xe.sql"), ddl, token);
             try
             {

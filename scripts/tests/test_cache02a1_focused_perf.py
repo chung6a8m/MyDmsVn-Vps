@@ -75,6 +75,51 @@ class FocusedPerfEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 perf.read_xe(root, "t", {"lookup": "app"})
 
+    def test_mixed_error_capture_requires_zero_drops_and_contiguous_sequence(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            health = root / "m-xe-health.json"
+            events = root / "m-xe.xml"
+            rpc = """<record fileName="f" fileOffset="0">
+<event name="rpc_completed" timestamp="2026-01-01T00:00:00Z">
+<action name="event_sequence"><value>1</value></action>
+<action name="session_id"><value>55</value></action>
+<action name="client_app_name"><value>writer</value></action>
+<data name="cpu_time"><value>12</value></data>
+<data name="logical_reads"><value>3</value></data>
+</event></record>"""
+            err = """<record fileName="f" fileOffset="0">
+<event name="error_reported" timestamp="2026-01-01T00:00:00Z">
+<action name="event_sequence"><value>2</value></action>
+<action name="session_id"><value>55</value></action>
+<action name="client_app_name"><value>writer</value></action>
+<data name="error_number"><value>547</value></data>
+<data name="severity"><value>16</value></data>
+<data name="message"><value>Constraint CK_Cache02_Fault</value></data>
+</event></record>"""
+            def write(records, event_drops=0, buffer_drops=0):
+                health.write_text(json.dumps({"dropped_event_count": event_drops,
+                                               "dropped_buffer_count": buffer_drops}))
+                events.write_text('<xeRecords session="mixed">' + records + '</xeRecords>')
+            write(rpc + err)
+            result, count = perf.read_xe(root, "m", {"journal": "writer"}, allow_errors=True)
+            self.assertEqual(count, 2)
+            self.assertEqual(result["journal"]["commands"], 1)
+            self.assertEqual(result["journal"]["errors"][0]["number"], 547)
+            with self.assertRaises(ValueError):
+                perf.read_xe(root, "m", {"journal": "writer"})
+            for event_drops, buffer_drops in ((1, 0), (0, 1)):
+                write(rpc + err, event_drops, buffer_drops)
+                with self.assertRaisesRegex(ValueError, "dropped XE"):
+                    perf.read_xe(root, "m", {"journal": "writer"}, allow_errors=True)
+            write(rpc + err.replace("<value>2</value>", "<value>3</value>"))
+            with self.assertRaisesRegex(ValueError, "missing XE event sequence"):
+                perf.read_xe(root, "m", {"journal": "writer"}, allow_errors=True)
+            write(rpc.replace("<value>1</value>", "<value>2</value>") +
+                  err.replace("<value>2</value>", "<value>3</value>"))
+            with self.assertRaisesRegex(ValueError, "missing XE event sequence"):
+                perf.read_xe(root, "m", {"journal": "writer"}, allow_errors=True)
+
     def test_resource_identity_requires_database_type_hobt_and_description(self):
         owner = {"databaseId": 5, "resourceType": "KEY", "resourceId": 1234, "description": "(abcd)"}
         self.assertTrue(perf.same_resource(owner, dict(owner)))

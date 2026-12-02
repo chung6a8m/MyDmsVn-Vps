@@ -121,6 +121,11 @@ def read_xe(root, stem, applications, *, allow_errors=False):
             role["cpu"] += number(int(field(event, "data", "cpu_time")))
             role["reads"] += number(int(field(event, "data", "logical_reads")))
             role["commands"] += 1
+    # Loss-tolerant session mode is required by SQL Server for error_reported,
+    # but observed event loss is never admissible. Health counters above reject
+    # drops, and sequence continuity independently rejects holes in the export.
+    require(min(sequences) == 1 and max(sequences) == len(sequences),
+            f"{stem}: missing XE event sequence")
     require(0 < len(files) < 4, f"{stem}: rollover capacity reached; capture may be incomplete")
     require(all(x["commands"] > 0 for x in result.values()), f"{stem}: missing role SQL commands")
     return result, len(records)
