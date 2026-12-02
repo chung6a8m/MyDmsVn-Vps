@@ -45,9 +45,18 @@ internal sealed class CachedPermissionStore : IPermissionStore
 
             Count("miss");
             var gate = _cache.Gate(key);
-            var immediate = gate.Wait(0, cancellationToken);
-            if (!immediate)
-                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var gateStarted = Stopwatch.GetTimestamp();
+            bool immediate;
+            try
+            {
+                immediate = gate.Wait(0, cancellationToken);
+                if (!immediate)
+                {
+                    Count("gate_waited");
+                    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally { Observe("gate_wait", gateStarted); }
             try
             {
                 // A waiter may have crossed a committed grant/revocation.
@@ -121,7 +130,7 @@ internal sealed class CachedPermissionStore : IPermissionStore
 
     private static void Count(string outcome) =>
         Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
-    private static void Observe(string stage, long start) =>
+    internal static void Observe(string stage, long start) =>
         Duration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds,
             new KeyValuePair<string, object?>("stage", stage));
 }

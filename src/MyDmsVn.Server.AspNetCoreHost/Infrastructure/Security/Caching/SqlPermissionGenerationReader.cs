@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -27,17 +28,24 @@ internal sealed class SqlPermissionGenerationReader : IPermissionGenerationReade
     public async Task<long> ReadCurrentAsync(CancellationToken cancellationToken)
     {
         await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        using var command = new SqlCommand(
-            "SELECT Generation FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK) WHERE Id=1;",
-            connection);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ||
-            reader.IsDBNull(0))
-            throw new InvalidOperationException("Permission generation marker is missing or invalid.");
-        var generation = reader.GetInt64(0);
-        if (generation < 0 || await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            throw new InvalidOperationException("Permission generation marker is invalid.");
-        return generation;
+        var opened = Stopwatch.GetTimestamp();
+        try { await connection.OpenAsync(cancellationToken).ConfigureAwait(false); }
+        finally { CachedPermissionStore.Observe("probe_open", opened); }
+        var queried = Stopwatch.GetTimestamp();
+        try
+        {
+            using var command = new SqlCommand(
+                "SELECT Generation FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK) WHERE Id=1;",
+                connection);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ||
+                reader.IsDBNull(0))
+                throw new InvalidOperationException("Permission generation marker is missing or invalid.");
+            var generation = reader.GetInt64(0);
+            if (generation < 0 || await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Permission generation marker is invalid.");
+            return generation;
+        }
+        finally { CachedPermissionStore.Observe("probe_sql", queried); }
     }
 }
