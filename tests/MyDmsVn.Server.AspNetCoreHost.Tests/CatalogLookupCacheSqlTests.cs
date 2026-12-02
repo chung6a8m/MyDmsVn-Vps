@@ -136,8 +136,9 @@ ORDER BY Code,ProductId;", Db) { CommandTimeout = 15 };
             };
             for (var i = 0; i < mutations.Length; i++)
             {
-                // Independent restricted writer; no callback to the cache.
-                await using var writer = new SqlConnection(f.Runtime);
+                // Restricted writer for supported insert/update; administrative DELETE
+                // uses a separate elevated connection, never broadens runtime grants.
+                await using var writer = new SqlConnection(i == 4 ? Admission.Connection("MYDMSVN_CACHE02_UPGRADE_SQL", Admission.Upgrade, "sa") : f.Runtime);
                 await writer.OpenAsync(Token);
                 Assert.True(await Admission.Execute(writer, mutations[i], Token) > 0);
                 Assert.Equal(before + i + 1, await f.Generation());
@@ -201,7 +202,7 @@ UPDATE p SET IsActive=1 FROM dbo.Products p JOIN #a3_active a ON a.ProductId=p.P
         });
         try
         {
-            await entered.Task.WaitAsync(Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(20), Token);
             await f.Sql("INSERT dbo.Products(Code,Name,Unit) VALUES(N'A-CACHE02A3-LATE',N'Committed during fill',N'EA');");
             Assert.Equal(g + 1, await f.Generation());
             release.SetResult(true);
@@ -252,7 +253,7 @@ UPDATE p SET IsActive=1 FROM dbo.Products p JOIN #a3_active a ON a.ProductId=p.P
             try
             {
                 pending = f.Get();
-                await waiting.Task.WaitAsync(Token);
+                await waiting.Task.WaitAsync(TimeSpan.FromSeconds(20), Token);
                 Assert.Equal(1, f.Reader.Calls);
                 await f.Sql("INSERT dbo.Products(Code,Name,Unit) VALUES(N'A-CACHE02A3-WAITER',N'Committed while waiting',N'EA');");
                 Assert.Equal(g + 1, await f.Generation());
