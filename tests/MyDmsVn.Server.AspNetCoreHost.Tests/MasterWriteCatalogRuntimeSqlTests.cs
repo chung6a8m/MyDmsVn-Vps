@@ -127,7 +127,8 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                     (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
         var createId = Guid.NewGuid();
-        using var created = await Send(first, "Create", null, createId, Body("initial"), null);
+        var createBody = Body("initial");
+        using var created = await Send(first, "Create", null, createId, createBody, null);
         var initial = (await Json(created, HttpStatusCode.OK)).GetProperty("data");
         var id = initial.GetProperty("id").GetInt32();
         var v1 = initial.GetProperty("rowVersion").GetString()!;
@@ -135,11 +136,62 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         await Marker(1);
         if (productGeneration)
         {
-            using var sameCreate = await Send(second, "Create", null, createId, Body("initial"), null);
-            var replayed = (await Json(sameCreate, HttpStatusCode.OK)).GetProperty("data");
-            Assert.Equal(id, replayed.GetProperty("id").GetInt32());
-            Assert.Equal(v1, replayed.GetProperty("rowVersion").GetString());
-            await Marker(1);
+            // F67-07: Master Write does not replay a successful mutation response.
+            // Snapshot the committed rows independently of the HTTP response.
+            var createProof = MasterWriteProtocol.CatalogRequestFingerprint(kind + ".Create", null, createBody);
+            async Task<string> JournalSnapshot() => Assert.IsType<string>(await Sql(@"
+SELECT (SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,
+               PublicProof,ResultId,ExpiresAtUtc
+        FROM dbo.MasterWriteJournal WHERE ActorUserId=@actor
+        ORDER BY OperationId FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@actor", actor)));
+            async Task<string> ProductSnapshot() => Assert.IsType<string>(await Sql(@"
+SELECT (SELECT ProductId,Code,Name,Unit,IsActive,CreatedAtUtc,CreatedByUserId,
+               UpdatedAtUtc,UpdatedByUserId,RowVersion
+        FROM dbo.Products WHERE ProductId=@id FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@id", id)));
+            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE ActorUserId=@actor;", ("@actor", actor)));
+            Assert.Equal(1, await Sql(@"
+SELECT COUNT(*) FROM dbo.MasterWriteJournal
+WHERE OperationId=@operation AND DeploymentEpoch=@epoch AND ActorUserId=@actor
+AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND ResultId=@result;",
+                ("@operation", createId), ("@epoch", epoch), ("@actor", actor),
+                ("@kind", kind + ".Create"), ("@proof", Convert.FromHexString(createProof)), ("@result", id)));
+            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.Products WHERE Code=@code;", ("@code", code)));
+            var journalBefore = await JournalSnapshot();
+            var productBefore = await ProductSnapshot();
+            async Task AssertCreateUnchanged()
+            {
+                await Marker(1);
+                Assert.Equal(journalBefore, await JournalSnapshot());
+                Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@operation;", ("@operation", createId)));
+                Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;", ("@operation", createId)));
+                Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.Products WHERE Code=@code;", ("@code", code)));
+                Assert.Equal(productBefore, await ProductSnapshot());
+                Assert.Equal(v1, CatalogRowVersion.Encode(Assert.IsType<byte[]>(await Sql(
+                    "SELECT RowVersion FROM dbo.Products WHERE ProductId=@id;", ("@id", id)))));
+            }
+            await AssertCreateUnchanged();
+            using (var sameCreate = await Send(second, "Create", null, createId, createBody, null))
+            {
+                var error = (await Json(sameCreate, HttpStatusCode.Conflict)).GetProperty("error");
+                Assert.Equal("Idempotency.KeyConflict", error.GetProperty("code").GetString());
+            }
+            await AssertCreateUnchanged();
+
+            // Recovery is read-only and is the only supported way to obtain the
+            // retained outcome. Use a new Host and the original operation proof.
+            await using (var recoveryHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live, catalogRowVersion: true))
+            {
+                using var recoveredCreate = await recoveryHost.SendAsync("GET",
+                    "/api/v2/operations/" + createId.ToString("D") + "/resolution", null,
+                    operationEpoch: epoch.ToString("D"), operationFingerprint: createProof,
+                    masterWriteProtocol: MasterWriteProtocol.Version);
+                var result = (await Json(recoveredCreate, HttpStatusCode.OK)).GetProperty("data");
+                Assert.Equal("COMMITTED", result.GetProperty("state").GetString());
+                Assert.Equal(id, result.GetProperty("resultId").GetInt32());
+                Assert.Equal(createId.ToString("D"), result.GetProperty("operationId").GetString());
+                Assert.Equal(createProof, result.GetProperty("requestFingerprint").GetString());
+            }
+            await AssertCreateUnchanged();
         }
         var route = prefix + "/" + id;
         async Task<JsonElement> Get(LiveFixture host)
