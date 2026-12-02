@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19 && target != 20)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -47,6 +47,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string? CatalogRowVersionCandidateFingerprint { get; private set; }
     public string? CatalogConflictFingerprint { get; private set; }
     public string? PermissionGenerationFingerprint { get; private set; }
+    public string? CatalogLookupProductCandidateFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -54,6 +55,9 @@ internal sealed class Vps07bGuardedSession : IDisposable
         // the verified full fingerprint and versioned Catalog runtime ship together.
         if (_target == 17 && !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
+        // Schema20 is an observation-only candidate; no production or operator path is admitted.
+        if (_target == 20 && !IsCatalog20CandidateCiSql())
+            throw new Vps07bRefusal("Migration.CatalogLookupProductCandidateCiOnly");
         _lock.Open();
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
@@ -117,8 +121,10 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 19)
+            if (version < 9 || version > 20)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
+            if (version == 20 && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VPS07B_CI_CATALOG20_EXPECTED_HASH")))
+                throw new Vps07bRefusal("Migration.CatalogLookupProductCandidateReentryRequiresReceipt");
             VerifyNative(version);
         }
 
@@ -178,6 +184,13 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
             !connection.IntegratedSecurity &&
             string.Equals(connection.UserID, "sa", StringComparison.OrdinalIgnoreCase) &&
             !connection.TrustServerCertificate && connection.Encrypt.ToString() == "True";
+    }
+
+    private bool IsCatalog20CandidateCiSql()
+    {
+        var database = new SqlConnectionStringBuilder(RunnerConnectionString).InitialCatalog;
+        return IsEphemeralCiSql() && (database == "MyDmsVnVps07bCiCatalogLookupFresh" ||
+            database == "MyDmsVnVps07bCiCatalogLookupUpgrade");
     }
 
     private void VerifySchema9ValuationReadiness()
@@ -265,6 +278,11 @@ ON dbo.FluentMigratorVersionInfo(Version);");
 
     private void VerifyNative(int version)
     {
+        if (version == 20)
+        {
+            VerifyCatalogLookupProductCandidate();
+            return;
+        }
         if (version == 19)
         {
             PermissionGenerationFingerprint = SqlSchemaDefinitionFingerprint
@@ -281,7 +299,7 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         }
         if (version == 17)
         {
-            if (_target != 18 && _target != 19 && (_target != 17 || !IsEphemeralCiSql()))
+            if (_target != 18 && _target != 19 && _target != 20 && (_target != 17 || !IsEphemeralCiSql()))
                 throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
             CatalogRowVersionCandidateFingerprint = SqlSchemaDefinitionFingerprint
                 .ReadCatalogRowVersionCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
@@ -307,6 +325,42 @@ ON dbo.FluentMigratorVersionInfo(Version);");
         };
         if (!proof.IsCompatible)
             throw new Vps07bRefusal("Migration.NativeSchemaFingerprintRefused");
+    }
+
+    // CI-only discovery, deliberately NOT a Host admission oracle. Re-entry must
+    // match the full hash independently observed on the fresh candidate. The
+    // hash must be pinned in a later change before opening operator/Host paths.
+    private void VerifyCatalogLookupProductCandidate()
+    {
+        if (!IsCatalog20CandidateCiSql() || _target != 20)
+            throw new Vps07bRefusal("Migration.CatalogLookupProductCandidateCiOnly");
+
+        using var command = new SqlCommand(@"
+SELECT m.definition FROM sys.triggers t
+JOIN sys.sql_modules m ON m.object_id=t.object_id
+WHERE t.object_id=OBJECT_ID(N'dbo.TR_Products_CatalogLookupGeneration',N'TR')
+AND t.parent_id=OBJECT_ID(N'dbo.Products',N'U')
+AND t.is_disabled=0 AND t.is_instead_of_trigger=0 AND t.is_not_for_replication=0
+AND m.execute_as_principal_id IS NULL AND m.uses_ansi_nulls=1 AND m.uses_quoted_identifier=1
+AND (SELECT COUNT(*) FROM sys.trigger_events WHERE object_id=t.object_id)=3
+AND (SELECT COUNT(*) FROM sys.trigger_events WHERE object_id=t.object_id AND type_desc IN (N'INSERT',N'UPDATE',N'DELETE'))=3
+AND (SELECT COUNT_BIG(*) FROM dbo.CatalogLookupGeneration)=1
+AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='products' AND DATALENGTH(Family)=8 AND Generation>=0)
+AND EXISTS(SELECT 1 FROM sys.schemas WHERE name=N'dbo' AND principal_id=DATABASE_PRINCIPAL_ID(N'dbo'))
+AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id IN
+    (OBJECT_ID(N'dbo.Products'), OBJECT_ID(N'dbo.CatalogLookupGeneration'), t.object_id)
+    AND principal_id IS NOT NULL AND principal_id<>DATABASE_PRINCIPAL_ID(N'dbo'));", _lock) { CommandTimeout = 30 };
+        var definition = command.ExecuteScalar() as string;
+        var expected = ImmutableSqlScript.Batches("020_CatalogLookupProductGeneration.sql")[1]
+            .Trim('\r', '\n').Replace("\r\n", "\n");
+        if (definition == null || !string.Equals(definition.Replace("\r\n", "\n"), expected, StringComparison.Ordinal))
+            throw new Vps07bRefusal("Migration.CatalogLookupProductCandidateDefinitionRefused");
+        var observed = SqlSchemaDefinitionFingerprint.ReadAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+        var expectedHash = Environment.GetEnvironmentVariable("VPS07B_CI_CATALOG20_EXPECTED_HASH");
+        if (!string.IsNullOrEmpty(expectedHash) &&
+            !string.Equals(observed, expectedHash, StringComparison.Ordinal))
+            throw new Vps07bRefusal("Migration.CatalogLookupProductCandidateFingerprintRefused");
+        CatalogLookupProductCandidateFingerprint = observed;
     }
 
     private int LegacyCountAndPrefix()

@@ -46,15 +46,15 @@ CACHE-01B: main-push 11/11 workflows SUCCESS, 33 successful jobs, 6 conditional 
 
 ## VPS-CACHE-02 — Catalog lookup memory cache
 
-**Owner scope approved on 2026-12-01; design/roadmap recorded; runtime NOT STARTED.** [OWN-VPS-08](../decisions/OWN-VPS-08.md), [design](../architecture/catalog-lookup-memory-cache.md) and [implementation roadmap](vps-cache-02-catalog-lookups.md) move the earlier Product lookup pilot into VPS-CACHE-02. Scope is one native Host: bounded lookup-only cache, committed SQL generation per Catalog family, unchanged permission/wire/SQL lookup contracts. List/detail/edit/recovery, transaction/journal, inventory and costing remain on existing SQL paths.
+**Owner scope approved on 2026-12-01; design/roadmap recorded; 02A schema20 isolated-CI candidate under development; runtime NOT STARTED.** [OWN-VPS-08](../decisions/OWN-VPS-08.md), [design](../architecture/catalog-lookup-memory-cache.md) and [implementation roadmap](vps-cache-02-catalog-lookups.md) move the earlier Product lookup pilot into VPS-CACHE-02. Scope is one native Host: bounded lookup-only cache, committed SQL generation per Catalog family, unchanged permission/wire/SQL lookup contracts. List/detail/edit/recovery, transaction/journal, inventory and costing remain on existing SQL paths.
 
 | Increment | Live status | Deliverable / evidence required |
 | --- | --- | --- |
-| VPS-CACHE-02A — Product lookup pilot | NOT STARTED | Product generation/writer compatibility, bounded empty-search cache, HTTP/SQL races, off/cold/warm measurements and exact package/runbooks. |
+| VPS-CACHE-02A — Product lookup pilot | IN PROGRESS — 02A.1 schema20 isolated-CI candidate; 02A.2/02A.3 not started | Product generation/writer compatibility, bounded empty-search cache, HTTP/SQL races, off/cold/warm measurements and exact package/runbooks. |
 | VPS-CACHE-02B — Warehouse and bounded query eligibility | NOT STARTED | Warehouse family isolation and equivalent acceptance; searched mode only with reproducible benefit, default disabled. |
 | VPS-CACHE-02C — Customer/Employee expansion | NOT STARTED — CONDITIONAL | Separate per-family go/no-go from measurements; implement/qualify only selected families, otherwise record deferred with evidence. |
 
-Permissions remains the first priority. VPS-CACHE-02 does not require permissions cache to be enabled; each uses its own cache/SQL marker and qualifies the actual combined migration lineage if present. Each 02 increment owns correctness, metrics, memory bounds, concurrency, benchmark and handoff; these are not postponed to 03. This change is documentation only; no runtime, database mutation or cache performance PASS is established. **B: NOT REQUESTED.**
+Permissions remains the first priority. VPS-CACHE-02 does not require permissions cache to be enabled; each uses its own cache/SQL marker and qualifies the actual combined migration lineage if present. Each 02 increment owns correctness, metrics, memory bounds, concurrency, benchmark and handoff; these are not postponed to 03. The schema20 discovery candidate is explicitly restricted to the named disposable CI databases; no native Host or operator migration admission, runtime cache, or cache performance PASS is established. Review its exact candidate fingerprint and real writer results before opening the supported schema20 path. **B: NOT REQUESTED.**
 
 ## VPS-CACHE-03 — Multi-Host cache
 

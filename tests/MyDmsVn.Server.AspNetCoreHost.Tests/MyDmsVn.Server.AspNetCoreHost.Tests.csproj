@@ -20,6 +20,7 @@
     <!-- SQL execution is separately required by the disposable schema14 workflow. -->
     <Compile Remove="MasterWrite*SqlTests.cs" />
     <Compile Remove="PermissionCache*SqlTests.cs" />
+    <Compile Remove="CatalogLookupCache*SqlTests.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(MasterWriteSql)' == 'true'">
     <!-- Test-only compile of the production CLI command/engine sources against
