@@ -34,9 +34,11 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
 
     internal static async Task RunCatalogMutationMatrix(
         string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false,
-        bool warehouseCandidate = false)
+        bool warehouseCandidate = false, bool warehouseCache = false)
     {
         var token = TestContext.Current.CancellationToken;
+        Assert.False(warehouseCache && !warehouseCandidate);
+        var cacheLookup = productCache || warehouseCache;
         if (warehouseCandidate)
         {
             Assert.False(productGeneration);
@@ -68,7 +70,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         }
         var suffix = Guid.NewGuid().ToString("N")[..16];
         var user = "rv-" + suffix;
-        var code = (productCache ? "A-CACHE02A3-" : "r-") + suffix;
+        var code = (warehouseCache ? "A-CACHE02B3-" : productCache ? "A-CACHE02A3-" : "r-") + suffix;
         var session = Guid.NewGuid();
         var actor = (int)(await Sql(@"
 DECLARE @created TABLE(UserId int NOT NULL);
@@ -137,7 +139,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, l) =>
         {
-            if (productCache && instrument.Meter.Name == "MyDmsVn.CatalogLookupCache" && instrument.Name == "catalog_lookup_cache.operations")
+            if (cacheLookup && instrument.Meter.Name == "MyDmsVn.CatalogLookupCache" && instrument.Name == "catalog_lookup_cache.operations")
                 l.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
@@ -146,11 +148,11 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 if (tag.Key == "outcome" && Equals(tag.Value, "probe")) Interlocked.Add(ref probes, checked((int)count));
         });
         listener.Start();
-        Action<IServiceCollection>? configure = productCache ? services =>
-            services.AddCatalogLookupMemoryCache(new(true), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
+        Action<IServiceCollection>? configure = cacheLookup ? services =>
+            services.AddCatalogLookupMemoryCache(new(true, families: warehouseCache ? "warehouses" : "products"), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
         async Task AssertLookup(LiveFixture host, bool present, string? name = null)
         {
-            if (!productCache) return;
+            if (!cacheLookup) return;
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var response = await host.SendAsync("GET", prefix + "/lookup?limit=25", null);
@@ -403,7 +405,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         finally { await Sql($"ALTER TABLE dbo.MasterWriteJournal DROP CONSTRAINT [{constraint}];"); }
         await Marker(4);
         await AssertLookup(first, true, winningName);
-        if (productCache)
+        if (cacheLookup)
         {
             // Actual Kestrel response abort after the native handler has committed.
             var drop = Guid.NewGuid().ToString("N");
