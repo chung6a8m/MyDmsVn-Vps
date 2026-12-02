@@ -107,6 +107,15 @@ namespace MyDmsVn.Server.Infrastructure.Identity
             using var connection = await _connectionFactory
                 .OpenConnectionAsync(cancellationToken)
                 .ConfigureAwait(false);
+            return await ReadSnapshotOnOpenConnectionAsync(connection, userId, permissionKey, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // The caller owns this open connection. This method owns exactly one
+        // SERIALIZABLE transaction; no command/reader/transaction escapes it.
+        public static async Task<PermissionSnapshot> ReadSnapshotOnOpenConnectionAsync(
+            IDbConnection connection, int userId, string permissionKey, CancellationToken cancellationToken)
+        {
             using var transaction = connection.BeginTransaction(IsolationLevel.Serializable);
             try
             {

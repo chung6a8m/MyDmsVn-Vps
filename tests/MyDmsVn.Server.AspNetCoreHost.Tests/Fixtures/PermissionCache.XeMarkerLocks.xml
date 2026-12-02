@@ -1,0 +1,228 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Captured SQL Server 2022 XE replay fixture. Event values and attributes are unchanged;
+only the event subset and presentation whitespace differ from the source artifact.
+PR HEAD: a44c0209532cae9f64ae313c0c6b4c54e7e884ea
+Captured sourceSha (PR merge): 978fbf2959db32b57388d7291d4cfe9597d75958
+Run: https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46804544539
+Artifact: https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46804544539/artifacts/15568925376
+Artifact name: cache01-schema19-candidate
+Artifact ZIP SHA256: 6137ce3c1b719edd7a2b81e7d93c8a0e6e4585542d8d86adf44734188b496259
+Source member: cache01c-xe-raw/round-1-off-diagnostic.xml
+Source member SHA256: 39e163df4b81d19a97bdf5e8730918c961c6cb216e06a0ec6dc879a49618226a
+event_sequence: 90, 91, 112, 125, 127, 129, 130, 132, 134, 135.
+metadata.json: DB 11; marker object 62623266; marker HoBT 72057594050052096.
+round-1-off-context.json: writer SPID 58; writerApp matches retained actions.
+-->
+<events>
+  <event name="lock_acquired" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>11</value><text>METADATA</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616335</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>837206359</value></data>
+    <data name="resource_1"><value>171</value></data>
+    <data name="resource_2"><value>0</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>0</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>qds_statement_key = 0xab31e6c1</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>90</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_released" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>11</value><text>METADATA</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616335</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>837206359</value></data>
+    <data name="resource_1"><value>171</value></data>
+    <data name="resource_2"><value>0</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>18446181123756392448</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>qds_statement_key = 0xab31e6c1</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>91</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_acquired" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>131</value></data>
+    <data name="resource_1"><value>2302148864</value></data>
+    <data name="resource_2"><value>2341664043</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594046513152</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(38892bf5928b)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>112</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_acquired" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>5</value><text>OBJECT</text></data>
+    <data name="mode"><value>8</value><text>IX</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>62623266</value></data>
+    <data name="resource_1"><value>0</value></data>
+    <data name="resource_2"><value>0</value></data>
+    <data name="object_id"><value>62623266</value></data>
+    <data name="associated_object_id"><value>62623266</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value /></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>125</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_acquired" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>4</value><text>U</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>185</value></data>
+    <data name="resource_1"><value>130875648</value></data>
+    <data name="resource_2"><value>1735361387</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594050052096</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(cd076b836f67)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>127</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_acquired" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>185</value></data>
+    <data name="resource_1"><value>130875648</value></data>
+    <data name="resource_2"><value>1735361387</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594050052096</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(cd076b836f67)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>129</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_released" package="sqlserver" timestamp="2026-12-02T03:46:43.804Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>0</value><text>NL</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>185</value></data>
+    <data name="resource_1"><value>130875648</value></data>
+    <data name="resource_2"><value>1735361387</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594050052096</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(cd076b836f67)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>130</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_released" package="sqlserver" timestamp="2026-12-02T03:46:43.858Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>185</value></data>
+    <data name="resource_1"><value>130875648</value></data>
+    <data name="resource_2"><value>1735361387</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594050052096</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(cd076b836f67)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>132</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_released" package="sqlserver" timestamp="2026-12-02T03:46:43.858Z">
+    <data name="resource_type"><value>5</value><text>OBJECT</text></data>
+    <data name="mode"><value>8</value><text>IX</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>62623266</value></data>
+    <data name="resource_1"><value>0</value></data>
+    <data name="resource_2"><value>0</value></data>
+    <data name="object_id"><value>62623266</value></data>
+    <data name="associated_object_id"><value>62623266</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value /></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>134</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+  <event name="lock_released" package="sqlserver" timestamp="2026-12-02T03:46:43.858Z">
+    <data name="resource_type"><value>7</value><text>KEY</text></data>
+    <data name="mode"><value>5</value><text>X</text></data>
+    <data name="owner_type"><value>1</value><text>Transaction</text></data>
+    <data name="transaction_id"><value>8616330</value></data>
+    <data name="database_id"><value>11</value></data>
+    <data name="lockspace_workspace_id"><value>0x0000000e261ed8a0</value></data>
+    <data name="lockspace_sub_id"><value>1</value></data>
+    <data name="lockspace_nest_id"><value>1</value></data>
+    <data name="resource_0"><value>131</value></data>
+    <data name="resource_1"><value>2302148864</value></data>
+    <data name="resource_2"><value>2341664043</value></data>
+    <data name="object_id"><value>0</value></data>
+    <data name="associated_object_id"><value>72057594046513152</value></data>
+    <data name="duration"><value>0</value></data>
+    <data name="resource_description"><value>(38892bf5928b)</value></data>
+    <data name="database_name"><value /></data>
+    <action name="event_sequence" package="package0"><value>135</value></action>
+    <action name="session_id" package="sqlserver"><value>58</value></action>
+    <action name="client_app_name" package="sqlserver"><value>cache01c_871a7d5e905e44fa8148c4953e6d664e_writer</value></action>
+  </event>
+</events>

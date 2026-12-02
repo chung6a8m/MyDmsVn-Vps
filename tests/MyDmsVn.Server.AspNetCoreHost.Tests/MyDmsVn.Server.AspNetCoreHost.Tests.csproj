@@ -14,6 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Fixtures/017_CatalogRowVersion.candidate.sql" LogicalName="CatalogRowVersion.Candidate.sql" />
+    <EmbeddedResource Include="Fixtures/PermissionCache.XeMarkerLocks.xml" LogicalName="PermissionCache.XeMarkerLocks.xml" />
   </ItemGroup>
   <ItemGroup Condition="'$(MasterWriteSql)' != 'true'">
     <!-- SQL execution is separately required by the disposable schema14 workflow. -->

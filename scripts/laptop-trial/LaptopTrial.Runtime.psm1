@@ -87,7 +87,7 @@ function Test-LaptopTrialPackage {
             'migrator/MyDmsVn.Server.FluentMigrator.Cli.dll', 'migrator/MyDmsVn.Server.FluentMigrator.Cli.deps.json',
             'migrator/MyDmsVn.Server.FluentMigrator.Cli.runtimeconfig.json', 'security-admin/MyDmsVn.Server.DbMigrator.exe',
             'sql/Provision-MyDmsVnWebPrincipals.sql', 'sql/Provision-MyDmsVnDesktopApiGrants.sql',
-            'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md'
+            'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md', 'docs/permission-cache-handoff.md'
         )) { if (-not $listed.Contains($required)) { Refuse-LaptopTrial 'PackageComponentMissing' } }
         return [pscustomobject]@{ Root = $root; ManifestHash = $manifestHash; SourceSha = $manifest.sourceSha; FileCount = $entries.Count }
     } catch {
@@ -712,7 +712,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
                 ASPNETCORE_Kestrel__Certificates__Default__Password = $state.configuration.certificatePassword
                 MYDMSVN_WEB_ORIGIN = $state.configuration.origin; MYDMSVN_WEB_JWT_ISSUER = $state.configuration.origin
                 MYDMSVN_WEB_JWT_AUDIENCE = ('mydmsvn-trial-' + $state.instanceId); MYDMSVN_WEB_JWT_ACTIVE_KID = 'trial-v1'; MYDMSVN_WEB_JWT_KEYS = ('trial-v1:' + $state.jwtKey)
-                MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'; MYDMSVN_CATALOG_ROWVERSION = 'enabled'; MYDMSVN_PERMISSION_GENERATION_SCHEMA = 'enabled'
+                MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'; MYDMSVN_CATALOG_ROWVERSION = 'enabled'; MYDMSVN_PERMISSION_GENERATION_SCHEMA = 'enabled'; MYDMSVN_PERMISSION_CACHE = 'disabled'
                 MYDMSVN_WEB_OPERATION_MODE = 'web5'; MYDMSVN_WEB_DESKTOP_API = 'enabled'; MYDMSVN_WEB_SUPERUSER_USERNAME = $state.configuration.superuserUsername
                 MYDMSVN_WEB_SQL_CONNECTION_STRING = $state.configuration.sqlConnectionString; MYDMSVN_WEB6_RESEND_ELIGIBILITY = 'receipt-v1'
                 MYDMSVN_WEB6_CANDIDATE_ID = ('trial-' + $state.instanceId); MYDMSVN_WEB6_CANDIDATE_ROOT = (Join-Path $StateRoot 'audit')

@@ -7,6 +7,7 @@ using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Identity;
 using MyDmsVn.Server.Infrastructure.Operations;
 using MyDmsVn.Server.Infrastructure.Persistence;
+using MyDmsVn.Server.HttpHost.Security.Caching;
 using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
@@ -409,8 +410,17 @@ VALUES(@actor,@users,1),(@actor,@roles,1);", db))
 
         var key = PermissionKeys.CatalogProductsRead;
         var store = new SqlIdentityStore(new SqlConnectionFactory(runtimeString));
-        Assert.False((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
-        Assert.False((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        using var cache = new PermissionSnapshotMemoryCache(new(true));
+        var cached = new CachedPermissionStore(store, new SqlPermissionGenerationReader(runtimeString), cache);
+        async Task CheckRole(int userId, bool expected)
+        {
+            Assert.Equal(expected, (await store.GetSnapshotAsync(userId, key, token)).HasRoleGrant);
+            var snapshot = await cached.GetSnapshotAsync(userId, key, token);
+            Assert.Equal(expected, snapshot.HasRoleGrant);
+            Assert.Same(snapshot, await cached.GetSnapshotAsync(userId, key, token));
+        }
+        await CheckRole(u1, false);
+        await CheckRole(u2, false);
         var roleJson = System.Text.Json.JsonSerializer.Serialize(new[] {
             new { PermissionKey = key, Granted = true },
             new { PermissionKey = PermissionKeys.CatalogWarehousesRead, Granted = true }
@@ -418,8 +428,8 @@ VALUES(@actor,@users,1),(@actor,@roles,1);", db))
         var imported = await Import("Role", role, second.Related!.Value, roleJson);
         Assert.Equal(2, imported.Added);
         Assert.True(imported.Changed);
-        Assert.True((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
-        Assert.True((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        await CheckRole(u1, true);
+        await CheckRole(u2, true);
         var repeated = await Import("Role", role, imported.Revision, roleJson);
         Assert.Equal(0, repeated.Added);
         Assert.False(repeated.Changed);
@@ -430,8 +440,8 @@ VALUES(@actor,@users,1),(@actor,@roles,1);", db))
         var revoked = await Admin("Role", "SetPermission", ("@TargetId", role),
             ("@ExpectedRevision", imported.Revision), ("@PermissionKey", key), ("@Decision", false));
         Assert.True(revoked.Changed);
-        Assert.False((await store.GetSnapshotAsync(u1, key, token)).HasRoleGrant);
-        Assert.False((await store.GetSnapshotAsync(u2, key, token)).HasRoleGrant);
+        await CheckRole(u1, false);
+        await CheckRole(u2, false);
         using (var revisions = new SqlCommand("SELECT COUNT(*) FROM dbo.Users WHERE (UserId=@u1 AND AssignmentRevision=@r1) OR (UserId=@u2 AND AssignmentRevision=@r2);", db))
         {
             revisions.Parameters.AddWithValue("@u1", u1);
@@ -449,6 +459,8 @@ VALUES(@actor,@users,1),(@actor,@roles,1);", db))
         Assert.True(userImport.Changed);
         Assert.Equal(false, (await store.GetSnapshotAsync(u1, key, token)).DirectDecision);
         Assert.Null((await store.GetSnapshotAsync(u2, key, token)).DirectDecision);
+        Assert.False((await cached.GetSnapshotAsync(u1, key, token)).DirectDecision);
+        Assert.Null((await cached.GetSnapshotAsync(u2, key, token)).DirectDecision);
 
         // Outer rollback must undo the existing procedure's nested commit,
         // audit and generation together; result-set contract remains stable.

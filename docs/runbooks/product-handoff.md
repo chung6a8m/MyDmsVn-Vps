@@ -30,3 +30,5 @@ The Owner then sends one concrete request:
 The project does not automatically start monitoring, provision customer infrastructure, create a standing deployment-acceptance backlog or dispatch protected workflows in response to C/D activity. A updates the affected product documentation as part of the change, so the next handoff carries the corrected instructions.
 
 Infrastructure limitations and CI failures whose cause is unresolved after investigation follow the scoped debt policy in OWN-VPS-06. Known product defects remain A work; customer reports are not automatically classified as infrastructure debt.
+
+For a schema19 native Host, see the [permission cache handoff and measurement guide](permission-cache-handoff.md). The packaged Windows launcher remains cache-off; any Linux opt-in is conditional on acceptance evidence for that exact package. Cache-off does not roll back schema19 or its triggers.
