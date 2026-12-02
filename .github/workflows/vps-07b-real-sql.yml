@@ -770,6 +770,7 @@ jobs:
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3SqlTests' --logger 'trx;LogFileName=cache02b3.trx' --results-directory "$GITHUB_WORKSPACE"
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3BenchmarkSqlTests' --logger 'trx;LogFileName=cache02b3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
       - name: Validate CACHE02B.3 raw SQL correctness receipts
         if: always()
         run: |
@@ -784,6 +785,9 @@ jobs:
           assert len({x.get("executionId") for x in rs})==11
           assert {(x.get("testId"),x.get("executionId")) for x in rs}=={(x.get("id"),x.find("{*}Execution").get("id")) for x in ds}=={(x.get("testId"),x.get("executionId")) for x in es}
           PY
+      - name: Validate CACHE02B.3 benchmark and raw SQL evidence
+        if: always()
+        run: python3 scripts/verify-cache02b3-benchmark.py
       - name: Preserve CACHE02B.3 raw SQL correctness receipts
         if: always()
         uses: actions/upload-artifact@v6
@@ -791,6 +795,8 @@ jobs:
           name: cache02b3-warehouse-runtime-candidate
           path: |
             cache02b3.trx
+            cache02b3-benchmark.trx
+            cache02b3-benchmark/**
           if-no-files-found: warn
       - name: Validate CACHE02B.2 raw writer qualification
         if: always()
