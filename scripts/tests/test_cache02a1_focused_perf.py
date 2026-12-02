@@ -1,8 +1,11 @@
+import contextlib
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 MODULE = Path(__file__).resolve().parents[1] / "evaluate-cache02a1-focused-perf.py"
 spec = importlib.util.spec_from_file_location("cache02perf", MODULE)
@@ -79,6 +82,97 @@ class FocusedPerfEvidenceTests(unittest.TestCase):
             waiter = dict(owner)
             waiter[field] = value
             self.assertFalse(perf.same_resource(owner, waiter))
+
+
+    @staticmethod
+    def paired_report(status="WITHIN_PINNED_TOLERANCE"):
+        # Stub only the already-qualified paired analysis; exercise real mixed
+        # evidence validation and the CLI's combined exit/report boundary.
+        return {"status": status, "sampleCount": 24000, "pairedXeEvents": 57600,
+                "comparisons": [{"metric": "meanMs", "withinTolerance": status != "REVIEW_REQUIRED"}],
+                "findings": [{"metric": "meanMs"}] if status == "REVIEW_REQUIRED" else []}
+
+    @staticmethod
+    def mixed_trx(root, passed):
+        counters = 'total="1" executed="1" passed="1" failed="0" notExecuted="0"' if passed else \
+            'total="1" executed="1" passed="0" failed="1" notExecuted="0"'
+        outcome = "Passed" if passed else "Failed"
+        (root / "mixed.trx").write_text(
+            f'<TestRun><ResultSummary><Counters {counters}/></ResultSummary>'
+            f'<Results><UnitTestResult testName="DirectWriterJournalWriterAndCommittedProbeContendOnSameMarker" '
+            f'outcome="{outcome}"/></Results></TestRun>', encoding="utf-8")
+
+    @staticmethod
+    def run_cli(root, protocol):
+        with patch.object(perf.sys, "argv", ["evaluate", "--root", str(root), "--protocol", str(protocol)]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = perf.main()
+        return status, json.loads((root / "qualification.json").read_text(encoding="utf-8")), \
+            json.loads((root / "paired-qualification.json").read_text(encoding="utf-8"))
+
+    def test_mixed_failure_preserves_paired_report_and_nonzero_gate(self):
+        for failure in ("missing-trx", "failed-trx", "missing-locks"):
+            for paired_status in ("WITHIN_PINNED_TOLERANCE", "REVIEW_REQUIRED"):
+                with self.subTest(failure=failure, paired_status=paired_status), tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    protocol = root / "protocol.json"
+                    protocol.write_text(json.dumps({"mixedCases": ["commit-commit", "commit-rollback",
+                                                                    "rollback-commit", "rollback-rollback"]}))
+                    if failure != "missing-trx":
+                        self.mixed_trx(root, passed=failure == "missing-locks")
+                    paired = self.paired_report(paired_status)
+                    with patch.object(perf, "evaluate_paired", return_value=paired):
+                        code, combined, standalone = self.run_cli(root, protocol)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(combined["status"], "EVIDENCE_INVALID")
+                    self.assertEqual(combined["pairedStatus"], paired_status)
+                    self.assertEqual(combined["mixedStatus"], "EVIDENCE_INVALID")
+                    self.assertIn("error", combined)
+                    self.assertNotIn("mixed", combined)
+                    self.assertEqual(combined["sampleCount"], 24000)
+                    self.assertEqual(combined["comparisons"], paired["comparisons"])
+                    self.assertEqual(combined["findings"], paired["findings"])
+                    self.assertEqual(standalone, paired)
+
+    def test_valid_mixed_does_not_waive_paired_tolerance(self):
+        cases = ["commit-commit", "commit-rollback", "rollback-commit", "rollback-rollback"]
+        for paired_status, expected_code in (("WITHIN_PINNED_TOLERANCE", 0), ("REVIEW_REQUIRED", 1)):
+            with self.subTest(paired_status=paired_status), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                protocol = root / "protocol.json"
+                protocol.write_text(json.dumps({"mixedCases": cases}))
+                self.mixed_trx(root, passed=True)
+                (root / "mixed-complete.json").write_text(json.dumps(
+                    {"cases": 4, "databaseId": 5, "fingerprint": perf.FINGERPRINTS["20"]}))
+                paired = self.paired_report(paired_status)
+                with patch.object(perf, "evaluate_paired", return_value=paired), \
+                        patch.object(perf, "check_mixed", side_effect=lambda _, case: {
+                            "case": case, "markerOwner": {"databaseId": 5}}) as check:
+                    code, combined, standalone = self.run_cli(root, protocol)
+                self.assertEqual(check.call_count, 4)
+                self.assertEqual(code, expected_code)
+                self.assertEqual(combined["status"], paired_status)
+                self.assertEqual(combined["pairedStatus"], paired_status)
+                self.assertEqual(combined["mixedStatus"], "VERIFIED")
+                self.assertEqual([x["case"] for x in combined["mixed"]], cases)
+                self.assertEqual(standalone, paired)
+
+    def test_invalid_paired_replaces_stale_report_and_never_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            protocol = root / "protocol.json"
+            (root / "paired-qualification.json").write_text(json.dumps(self.paired_report()))
+            with patch.object(perf, "evaluate_paired", side_effect=ValueError("missing paired samples")), \
+                    patch.object(perf, "evaluate_mixed") as mixed:
+                code, combined, standalone = self.run_cli(root, protocol)
+            mixed.assert_not_called()
+            self.assertEqual(code, 1)
+            self.assertEqual(combined["status"], "EVIDENCE_INVALID")
+            self.assertEqual(combined["pairedStatus"], "EVIDENCE_INVALID")
+            self.assertEqual(combined["mixedStatus"], "NOT_VERIFIED")
+            self.assertEqual(standalone["status"], "EVIDENCE_INVALID")
+            self.assertNotIn("comparisons", standalone)
+            self.assertIn("missing paired samples", standalone["error"])
 
 
 if __name__ == "__main__":

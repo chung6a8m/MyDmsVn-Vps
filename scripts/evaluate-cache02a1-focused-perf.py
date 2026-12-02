@@ -202,7 +202,7 @@ def check_mixed(root, case):
     return {"case": case, "markerOwner": owner, "outcome": outcome, "sqlWork": work, "xeEvents": event_count}
 
 
-def evaluate(root, protocol_path):
+def evaluate_paired(root, protocol_path):
     protocol = load(protocol_path)
     require(protocol["version"] == 1 and protocol["pairs"] == 6
             and protocol["fixtureRows"] == 250
@@ -216,7 +216,6 @@ def evaluate(root, protocol_path):
     for key in ("reviewHead", "checkoutSha", "checkoutTree"):
         require(len(bytes.fromhex(manifest[key])) == 20, "Invalid provenance " + key)
     validate_trx(root / "paired.trx", "AlternateEquivalentSchemaPairsWithServerWorkEvidence")
-    validate_trx(root / "mixed.trx", "DirectWriterJournalWriterAndCommittedProbeContendOnSameMarker")
     fixture = load(root / "fixture.json")
     require(fixture["rows"] == len(fixture["logicalFixture"]) == 250 and fixture["fingerprints"] == FINGERPRINTS
             and fixture["pooling"] is True and fixture["cache"] == "disabled", "Fixture metadata mismatch")
@@ -282,18 +281,51 @@ def evaluate(root, protocol_path):
             if not qualified:
                 findings.append({"operation": op, "metric": metric, "pooledDelta": overall["delta"],
                                  "allowedIncrease": overall["allowedIncrease"], "medianPairedNormalizedDelta": median})
+    return {"status": "REVIEW_REQUIRED" if findings else "WITHIN_PINNED_TOLERANCE",
+            "provenance": manifest, "scope": "A1 paired cache-off raw native repository diagnostic only; mixed evidence not evaluated",
+            "sampleCount": sum(len(x) for x in raw.values()), "pairedXeEvents": total_events,
+            "pooled": pooled, "blocks": [{"pair": pair, "schema": schema, "operations": value}
+                                        for (pair, schema), value in blocks.items()],
+            "comparisons": comparisons, "findings": findings}
+
+
+def evaluate_mixed(root, protocol_path):
+    protocol = load(protocol_path)
+    validate_trx(root / "mixed.trx", "DirectWriterJournalWriterAndCommittedProbeContendOnSameMarker")
     mixed_cases = ["commit-commit", "commit-rollback", "rollback-commit", "rollback-rollback"]
     require(protocol["mixedCases"] == mixed_cases, "Mixed case protocol changed")
     mixed = [check_mixed(root, case) for case in mixed_cases]
     complete = load(root / "mixed-complete.json")
     require(complete["cases"] == 4 and complete["fingerprint"] == FINGERPRINTS["20"]
             and all(x["markerOwner"]["databaseId"] == complete["databaseId"] for x in mixed), "Incomplete mixed proof")
-    return {"status": "REVIEW_REQUIRED" if findings else "WITHIN_PINNED_TOLERANCE",
-            "provenance": manifest, "scope": "A1 isolated cache-off raw native repository diagnostic, not A3/production acceptance",
-            "sampleCount": sum(len(x) for x in raw.values()), "pairedXeEvents": total_events,
-            "pooled": pooled, "blocks": [{"pair": pair, "schema": schema, "operations": value}
-                                        for (pair, schema), value in blocks.items()],
-            "comparisons": comparisons, "findings": findings, "mixed": mixed}
+    return mixed
+
+
+def invalid(exc):
+    return {"status": "EVIDENCE_INVALID", "error": f"{type(exc).__name__}: {exc}"}
+
+
+def evaluate(root, protocol_path):
+    # F67-09: publish paired evidence before inspecting mixed TRX/locks.
+    # A partial report is diagnostic only and never satisfies the combined gate.
+    try:
+        paired = evaluate_paired(root, protocol_path)
+    except Exception as exc:
+        paired = invalid(exc)
+    (root / "paired-qualification.json").write_text(
+        json.dumps(paired, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    report = {**paired, "scope": "A1 isolated cache-off raw native repository diagnostic, not A3/production acceptance",
+              "pairedStatus": paired["status"], "mixedStatus": "NOT_VERIFIED"}
+    if paired["status"] == "EVIDENCE_INVALID":
+        return report
+    try:
+        mixed = evaluate_mixed(root, protocol_path)
+    except Exception as exc:
+        report.update(invalid(exc), mixedStatus="EVIDENCE_INVALID")
+        return report
+    report.update(mixed=mixed, mixedStatus="VERIFIED")
+    # Preserve REVIEW_REQUIRED when the paired tolerance fails even if mixed passes.
+    return report
 
 
 def main():
@@ -305,14 +337,13 @@ def main():
     try:
         report = evaluate(args.root, args.protocol)
     except Exception as exc:
-        report = {"status": "EVIDENCE_INVALID", "error": f"{type(exc).__name__}: {exc}"}
+        report = invalid(exc)
     (args.root / "qualification.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"CACHE02_FOCUSED: {report['status']}")
     if report["status"] == "EVIDENCE_INVALID":
         print(report["error"], file=sys.stderr)
-    elif report["findings"]:
-        for finding in report["findings"]:
-            print(json.dumps(finding, allow_nan=False))
+    for finding in report.get("findings", []):
+        print(json.dumps(finding, allow_nan=False))
     return 0 if report["status"] == "WITHIN_PINNED_TOLERANCE" else 1
 
 

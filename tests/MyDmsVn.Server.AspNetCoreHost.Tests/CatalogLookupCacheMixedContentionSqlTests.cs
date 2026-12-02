@@ -31,7 +31,8 @@ public sealed class CatalogLookupCacheMixedContentionSqlTests
         await oracle.OpenAsync(token);
         Assert.Equal(SqlSchemaDefinitionFingerprint.Schema20, await SqlSchemaDefinitionFingerprint.ReadAsync(oracle, token));
         var markerObject = await Fixture.Scalar<int>(oracle, "SELECT OBJECT_ID(N'dbo.CatalogLookupGeneration',N'U');", token);
-        var database = await Fixture.Scalar<int>(oracle, "SELECT DB_ID();", token);
+        // DB_ID() returns smallint on SQL Server; keep the strict Int32 oracle.
+        var database = await Fixture.Scalar<int>(oracle, "SELECT CONVERT(int, DB_ID());", token);
         var markerResources = await Fixture.Scalar<string>(oracle, @"SELECT (SELECT object_id,index_id,partition_number,hobt_id
 FROM sys.partitions WHERE object_id=OBJECT_ID(N'dbo.CatalogLookupGeneration') ORDER BY index_id,partition_number FOR JSON PATH);", token);
         var username = "cache02-focused-actor";
