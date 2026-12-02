@@ -28,6 +28,8 @@ jobs:
         run: python3 scripts/verify-vps-07a.py
       - name: Test CACHE01C evidence export and strict failure gates
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache01c_*.py' -v
+      - name: Test CACHE02A.1 focused evidence evaluator and strict failure gates
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02a1_*.py' -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -508,6 +510,19 @@ jobs:
             cache02-*.trx
             cache02-baseline.json
             cache02-writer-xe/**
+          if-no-files-found: warn
+
+      - name: CACHE02A.1 focused paired schema performance and mixed marker contention
+        shell: bash
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/qualify-cache02a1-focused-perf.sh
+      - name: Preserve CACHE02A.1 focused raw evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02a1-focused-perf
+          path: cache02-focused/**
           if-no-files-found: warn
 
       - name: Export and strictly validate CACHE01C evidence

@@ -1,0 +1,85 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE = Path(__file__).resolve().parents[1] / "evaluate-cache02a1-focused-perf.py"
+spec = importlib.util.spec_from_file_location("cache02perf", MODULE)
+perf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(perf)
+
+
+class FocusedPerfEvidenceTests(unittest.TestCase):
+    def test_metrics_keep_outliers_and_nearest_rank(self):
+        value = perf.metrics([1.0] * 99 + [100.0], 200, 300, 100)
+        self.assertEqual(value["count"], 100)
+        self.assertEqual(value["p99Ms"], 1)
+        self.assertEqual(value["maxMs"], 100)
+        self.assertAlmostEqual(value["meanMs"], 1.99)
+        self.assertEqual(value["cpuUsPerOperation"], 2)
+        self.assertEqual(value["logicalReadsPerOperation"], 3)
+
+    def test_no_empty_invalid_or_unobserved_metrics(self):
+        for values, count in (([], 0), ([0.0], 1), ([float("nan")], 1), ([1.0, 2.0], 1)):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                perf.metrics(values, 1, 1, count)
+
+    def test_tolerance_uses_larger_absolute_or_relative_margin(self):
+        rule = {"absolute": 1.0, "relative": .2}
+        self.assertTrue(perf.compare(1, 2, rule)["withinTolerance"])
+        self.assertFalse(perf.compare(1, 2.001, rule)["withinTolerance"])
+        self.assertEqual(perf.compare(10, 12, rule)["allowedIncrease"], 2)
+        self.assertTrue(perf.compare(10, 12, rule)["withinTolerance"])
+        self.assertFalse(perf.compare(10, 12.001, rule)["withinTolerance"])
+
+    def test_xe_rejects_drops_missing_app_and_nested_events(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            health = root / "t-xe-health.json"
+            event = root / "t-xe.xml"
+            health.write_text(json.dumps({"dropped_event_count": 1, "dropped_buffer_count": 0}))
+            with self.assertRaises(ValueError):
+                perf.read_xe(root, "t", {"lookup": "app"})
+            health.write_text(json.dumps({"dropped_event_count": 0, "dropped_buffer_count": 0}))
+            xml = """<xeRecords session="t"><record fileName="f" fileOffset="1">
+<event name="rpc_completed" timestamp="2026-01-01T00:00:00Z">
+<action name="event_sequence"><value>1</value></action>
+<action name="session_id"><value>55</value></action>
+<action name="client_app_name"><value>app</value></action>
+<data name="cpu_time"><value>12</value></data>
+<data name="logical_reads"><value>3</value></data>
+</event></record></xeRecords>"""
+            event.write_text(xml)
+            result, count = perf.read_xe(root, "t", {"lookup": "app"})
+            self.assertEqual(count, 1)
+            self.assertEqual(result["lookup"]["cpu"], 12)
+            self.assertEqual(result["lookup"]["reads"], 3)
+            # Multiple events legitimately share a file block offset.
+            second = xml[xml.index("<record"):xml.index("</record>") + len("</record>")]
+            event.write_text(xml.replace("</xeRecords>", second.replace(
+                '<action name="event_sequence"><value>1</value>', '<action name="event_sequence"><value>2</value>') + "</xeRecords>"))
+            result, count = perf.read_xe(root, "t", {"lookup": "app"})
+            self.assertEqual(count, 2)
+            self.assertEqual(result["lookup"]["reads"], 6)
+            event.write_text(xml.replace("</xeRecords>", second + "</xeRecords>"))
+            with self.assertRaises(ValueError):
+                perf.read_xe(root, "t", {"lookup": "app"})
+            event.write_text(xml)
+            with self.assertRaises(ValueError):
+                perf.read_xe(root, "t", {"lookup": "wrong"})
+            event.write_text(xml.replace("rpc_completed", "sp_statement_completed"))
+            with self.assertRaises(ValueError):
+                perf.read_xe(root, "t", {"lookup": "app"})
+
+    def test_resource_identity_requires_database_type_hobt_and_description(self):
+        owner = {"databaseId": 5, "resourceType": "KEY", "resourceId": 1234, "description": "(abcd)"}
+        self.assertTrue(perf.same_resource(owner, dict(owner)))
+        for field, value in (("databaseId", 6), ("resourceType", "PAGE"), ("resourceId", 999), ("description", "(efgh)")):
+            waiter = dict(owner)
+            waiter[field] = value
+            self.assertFalse(perf.same_resource(owner, waiter))
+
+
+if __name__ == "__main__":
+    unittest.main()
