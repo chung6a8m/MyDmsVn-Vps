@@ -178,7 +178,7 @@ public sealed class VpsCatalogLookupCacheTests
         // Real mediator handlers + real decorator/protocol; only SQL reads and
         // the existing session/permission fixtures are substituted.
         var options = new CatalogLookupCacheOptions(true);
-        services.AddSingleton(_ => new CatalogLookupMemoryCache(options));
+        services.AddSingleton(_ => new CatalogLookupMemoryCache(options, new NativeCatalogLookupCacheStorage(options)));
         services.AddSingleton(provider => new CatalogLookupQueryCache(new(options), reader,
             provider.GetRequiredService<CatalogLookupMemoryCache>()));
         services.AddScoped<IProductQueryService>(provider =>

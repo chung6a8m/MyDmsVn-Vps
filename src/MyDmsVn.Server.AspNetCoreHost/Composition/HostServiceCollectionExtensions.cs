@@ -104,7 +104,8 @@ internal static class HostServiceCollectionExtensions
             throw new InvalidOperationException("Catalog rowversion requires coordinated Master Write.");
         services.AddSqlPersistence(deployment.ConnectionString, catalogVersion);
         services.AddNativePermissionCache(deployment.PermissionCache, deployment.ConnectionString);
-        services.AddCatalogLookupMemoryCache(deployment.CatalogLookupCache, deployment.ConnectionString);
+        services.AddCatalogLookupMemoryCache(deployment.CatalogLookupCache, deployment.ConnectionString,
+            static settings => new NativeCatalogLookupCacheStorage(settings));
         services.AddSingleton<ISchemaCompatibilityChecker>(_ =>
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,

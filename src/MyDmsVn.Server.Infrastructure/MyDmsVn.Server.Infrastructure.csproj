@@ -11,6 +11,7 @@
     <Compile Remove="Catalog/Caching/**/*.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Vps04Server)' == 'true'">
+    <InternalsVisibleTo Include="MyDmsVn.Server.AspNetCoreHost" />
     <InternalsVisibleTo Include="MyDmsVn.Server.AspNetCoreHost.Tests" />
   </ItemGroup>
   <ItemGroup>

@@ -1,10 +1,16 @@
 using System;
 using System.Threading;
-using Microsoft.Extensions.Caching.Memory;
 
 namespace MyDmsVn.Server.Infrastructure.Catalog.Caching;
 
-// Dedicated Host-local cache. Never set a size limit on framework IMemoryCache.
+// Dedicated Host-local cache protocol; native Host supplies the framework storage.
+internal interface ICatalogLookupCacheStorage : IDisposable
+{
+    bool TryGet(CatalogLookupMemoryCache.Key key, out CatalogLookupSnapshot snapshot);
+    void Set(CatalogLookupMemoryCache.Key key, CatalogLookupSnapshot snapshot, long size, TimeSpan expiration);
+}
+
+// Never set a size limit on framework IMemoryCache.
 internal sealed class CatalogLookupMemoryCache : IDisposable
 {
     internal readonly record struct Key(Guid Scope, CatalogLookupFamily Family, long Generation,
@@ -12,13 +18,13 @@ internal sealed class CatalogLookupMemoryCache : IDisposable
     internal const int MaxEntryBytes = 64 * 1024;
     internal const int StripeCount = 64;
     private readonly Guid _scope = Guid.NewGuid();
-    private readonly MemoryCache _cache;
+    private readonly ICatalogLookupCacheStorage _cache;
     private readonly TimeSpan _expiration;
     private readonly SemaphoreSlim[] _stripes = new SemaphoreSlim[StripeCount];
 
-    public CatalogLookupMemoryCache(CatalogLookupCacheOptions options)
+    internal CatalogLookupMemoryCache(CatalogLookupCacheOptions options, ICatalogLookupCacheStorage storage)
     {
-        _cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = options.SizeBytes });
+        _cache = storage;
         _expiration = options.AbsoluteExpiration;
         for (var i = 0; i < _stripes.Length; i++) _stripes[i] = new SemaphoreSlim(1, 1);
     }
@@ -31,13 +37,7 @@ internal sealed class CatalogLookupMemoryCache : IDisposable
 
     internal bool TryGet(Key key, out CatalogLookupSnapshot snapshot)
     {
-        if (_cache.TryGetValue<CatalogLookupSnapshot>(key, out var found) && found != null)
-        {
-            snapshot = found;
-            return true;
-        }
-        snapshot = null!;
-        return false;
+        return _cache.TryGet(key, out snapshot);
     }
 
     internal static long AccountedSize(Key key, CatalogLookupSnapshot snapshot) =>
@@ -47,11 +47,7 @@ internal sealed class CatalogLookupMemoryCache : IDisposable
     {
         var size = AccountedSize(key, snapshot);
         if (size > MaxEntryBytes) return "oversize";
-        _cache.Set(key, snapshot, new MemoryCacheEntryOptions
-        {
-            Size = size,
-            AbsoluteExpirationRelativeToNow = _expiration
-        });
+        _cache.Set(key, snapshot, size, _expiration);
         return TryGet(key, out _) ? "published" : "capacity";
     }
 

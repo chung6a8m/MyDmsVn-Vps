@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using System.Transactions;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Infrastructure.Catalog.Caching;
+using MyDmsVn.Server.HttpHost;
 using Xunit;
 
 namespace MyDmsVn.Server.AspNetCoreHost.Tests;
@@ -46,7 +47,7 @@ public sealed class CatalogLookupCacheTests
         internal Fixture(bool enabled = true, int ttl = 120, int sizeMiB = 16, TimeSpan? budget = null)
         {
             var options = new CatalogLookupCacheOptions(enabled, ttl, sizeMiB);
-            Memory = new(options);
+            Memory = new(options, new NativeCatalogLookupCacheStorage(options));
             Cache = new(new(options), Reader, Memory, budget ?? CatalogLookupQueryCache.DefaultBudget);
         }
 
