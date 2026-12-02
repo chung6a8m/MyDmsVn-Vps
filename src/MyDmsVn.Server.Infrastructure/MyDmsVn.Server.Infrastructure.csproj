@@ -24,6 +24,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../MyDmsVn.Server.DbMigrator/Scripts/018_CatalogConflictTerminal.sql" LogicalName="MyDmsVn.SchemaProof.018_CatalogConflictTerminal.sql" />
+    <EmbeddedResource Include="../MyDmsVn.Server.DbMigrator/Scripts/021_CatalogLookupWarehouseGeneration.sql" LogicalName="MyDmsVn.SchemaProof.021_CatalogLookupWarehouseGeneration.sql" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MyDmsVn.Server.Application\MyDmsVn.Server.Application.csproj" />

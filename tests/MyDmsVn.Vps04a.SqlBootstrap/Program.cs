@@ -519,13 +519,13 @@ WHERE o.is_ms_shipped=0 AND o.parent_object_id=0 AND p.permission_name IN
         }
 
         var customer = await NewId("INSERT dbo.Customers(Code,Name) OUTPUT INSERTED.CustomerId VALUES (@code,N'CI Customer');", "CI-CUST");
-        var warehouse = await NewId("INSERT dbo.Warehouses(Code,Name) OUTPUT INSERTED.WarehouseId VALUES (@code,N'CI Warehouse');", "CI-WH");
+        var warehouse = await NewId(CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Warehouse'"), "CI-WH");
         // Two additional independently seeded stock keys, never existing SQL
         // rows: used only by the disposable multiwarehouse/fractional-cost oracle.
         var fractionalWarehouseA = await NewId(
-            "INSERT dbo.Warehouses(Code,Name) OUTPUT INSERTED.WarehouseId VALUES (@code,N'CI Fractional A');", "CI-WH-A");
+            CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Fractional A'"), "CI-WH-A");
         var fractionalWarehouseB = await NewId(
-            "INSERT dbo.Warehouses(Code,Name) OUTPUT INSERTED.WarehouseId VALUES (@code,N'CI Fractional B');", "CI-WH-B");
+            CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Fractional B'"), "CI-WH-B");
         var employee = await NewId("INSERT dbo.Employees(Code,Name) OUTPUT INSERTED.EmployeeId VALUES (@code,N'CI Employee');", "CI-EMP");
         var product = await NewId(CatalogBootstrapProductSql.InsertReturningId, "CI-PROD");
         transaction.Commit();
