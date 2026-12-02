@@ -849,6 +849,10 @@ WHERE session_id=@spid AND database_id=DB_ID() AND login_name=N'cache01_runtime'
         var engine = await f.Scalar<string>("SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'));");
         var partitions = await Rows(@"SELECT object_id,index_id,partition_number,partition_id,hobt_id
 FROM sys.partitions WHERE object_id=@marker ORDER BY index_id,partition_number;", f.Token, ("@marker", marker));
+        var markerHobts = partitions.Select(row => Convert.ToInt64(row["hobt_id"], CultureInfo.InvariantCulture)).ToHashSet();
+        Assert.NotEmpty(markerHobts);
+        var markerPredicate = "(object_id=" + marker.ToString(CultureInfo.InvariantCulture) + " OR " +
+            string.Join(" OR ", markerHobts.Select(hobt => "associated_object_id=" + hobt.ToString(CultureInfo.InvariantCulture))) + ")";
         var columns = await Rows(@"SELECT object_name,object_package_guid,name,column_type,type_name,type_package_guid,description
 FROM sys.dm_xe_object_columns WHERE object_name IN (N'lock_acquired',N'lock_released')
 AND object_package_guid IN (SELECT guid FROM sys.dm_xe_packages WHERE name=N'sqlserver')
@@ -976,20 +980,21 @@ ADD EVENT sqlserver.sql_statement_completed(
 ADD EVENT sqlserver.sp_statement_completed(
     ACTION(sqlserver.client_app_name)
     WHERE ([sqlserver].[client_app_name]=N'{rawApp}' OR [sqlserver].[client_app_name]=N'{probeApp}')),
-ADD EVENT sqlserver.lock_acquired(
-    ACTION(sqlserver.transaction_id)
-    WHERE (database_id={database} AND object_id={marker} AND [sqlserver].[client_app_name]=N'{writerApp}')),
-ADD EVENT sqlserver.lock_released(
-    ACTION(sqlserver.transaction_id)
-    WHERE (database_id={database} AND object_id={marker} AND [sqlserver].[client_app_name]=N'{writerApp}'))
+ADD EVENT sqlserver.lock_acquired(SET collect_resource_description=(1)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
+    WHERE (database_id={database} AND {markerPredicate} AND [sqlserver].[client_app_name]=N'{writerApp}')),
+ADD EVENT sqlserver.lock_released(SET collect_resource_description=(1)
+    ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
+    WHERE (database_id={database} AND {markerPredicate} AND [sqlserver].[client_app_name]=N'{writerApp}'))
 ADD TARGET package0.event_file(SET filename=N'{target}.xel', max_file_size=(8), max_rollover_files=(2))
 WITH (MAX_MEMORY=4096 KB, EVENT_RETENTION_MODE=NO_EVENT_LOSS, MAX_DISPATCH_LATENCY=1 SECONDS, STARTUP_STATE=OFF);";
                 await File.WriteAllTextAsync(evidenceStem + "-original.sql", originalDdl, f.Token);
                 await f.Execute(originalDdl);
                 try
                 {
-                    // Separate, narrowly owned diagnostic capture. The original
-                    // marker predicate and acceptance oracle remain unchanged.
+                    // Retain the writer-wide raw diagnostic capture as well as
+                    // the corrected marker capture. Only attributed marker X
+                    // pairs from the primary session satisfy the acceptance gate.
                     var diagnosticDdl = $@"CREATE EVENT SESSION [{diagnostic}] ON SERVER
 ADD EVENT sqlserver.lock_acquired(SET collect_resource_description=(1)
     ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
@@ -1095,34 +1100,38 @@ FROM sys.dm_tran_locks WHERE request_session_id=@writer OR request_session_id IN
                     var raw = Capture(rawApp, "FROM dbo.Users AS u", mode == "warm" ? 0 : count);
                     var probes = Capture(probeApp, "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)",
                         mode == "off" ? 0 : mode == "cold" ? count * 2 : count);
-                    var acquired = new Dictionary<string, Queue<DateTimeOffset>>();
-                    var tenure = new List<double>();
-                    foreach (var e in events.Where(e => Event(e) is "lock_acquired" or "lock_released").OrderBy(Time))
+                    var pairs = PermissionCacheXePairing.PairExclusiveMarkerLocks(events, database, marker,
+                        markerHobts, writerSessionId, writerApp);
+                    var tenure = pairs.Select(pair => (Time(pair.Released) - Time(pair.Acquired)).TotalMilliseconds).ToArray();
+                    // Independently tie an exclusive XE pair to the writer lock
+                    // observed while the real freshness probe was blocked.
+                    Assert.Contains(pairs, pair => blockingLocks.Any(row =>
+                        Convert.ToInt32(row["request_session_id"], CultureInfo.InvariantCulture) == writerSessionId &&
+                        (string?)row["request_mode"] == "X" && (string?)row["request_status"] == "GRANT" &&
+                        (string?)row["request_owner_type"] == "TRANSACTION" &&
+                        (string?)row["resource_type"] == Field(pair.Acquired, "data", "resource_type", "text") &&
+                        Convert.ToInt32(row["resource_database_id"], CultureInfo.InvariantCulture) == database &&
+                        Convert.ToInt64(row["resource_associated_entity_id"], CultureInfo.InvariantCulture) == Number(pair.Acquired, "associated_object_id") &&
+                        Convert.ToInt64(row["request_owner_id"], CultureInfo.InvariantCulture) == Number(pair.Acquired, "transaction_id") &&
+                        ((string?)row["resource_description"])?.Trim() == Data(pair.Acquired, "resource_description").Trim()));
+                    var markerExclusiveLocks = pairs.Select(pair => new
                     {
-                        // Match the actual exclusive marker lock by transaction,
-                        // lock mode, resource type and resource coordinates.
-                        var lockMode = Field(e, "data", "mode", "text");
-                        if (lockMode != "X" && lockMode != "Exclusive") continue;
-                        var key = string.Join("|", Data(e, "transaction_id"), Data(e, "database_id"), Data(e, "resource_type"),
-                            Data(e, "resource_0"), Data(e, "resource_1"), Data(e, "resource_2"), Data(e, "mode"));
-                        if (Event(e) == "lock_acquired")
-                        {
-                            if (!acquired.TryGetValue(key, out var times))
-                                acquired.Add(key, times = new Queue<DateTimeOffset>());
-                            times.Enqueue(Time(e));
-                        }
-                        else
-                        {
-                            Assert.True(acquired.TryGetValue(key, out var times) && times.Count > 0, "Unpaired marker lock release.");
-                            var duration = (Time(e) - times!.Dequeue()).TotalMilliseconds;
-                            Assert.True(duration >= 0);
-                            tenure.Add(duration);
-                        }
-                    }
-                    Assert.NotEmpty(tenure);
-                    Assert.All(acquired.Values, q => Assert.Empty(q));
+                        transactionId = Number(pair.Acquired, "transaction_id"), databaseId = database, writerSessionId,
+                        resourceType = Field(pair.Acquired, "data", "resource_type", "text"),
+                        objectId = Number(pair.Acquired, "object_id"), associatedObjectId = Number(pair.Acquired, "associated_object_id"),
+                        ownerType = Field(pair.Acquired, "data", "owner_type", "text"),
+                        lockspaceWorkspaceId = Data(pair.Acquired, "lockspace_workspace_id"),
+                        lockspaceSubId = Number(pair.Acquired, "lockspace_sub_id"), lockspaceNestId = Number(pair.Acquired, "lockspace_nest_id"),
+                        resourceDescription = Data(pair.Acquired, "resource_description"),
+                        resource0 = Number(pair.Acquired, "resource_0"), resource1 = Number(pair.Acquired, "resource_1"),
+                        resource2 = Number(pair.Acquired, "resource_2"), mode = Field(pair.Acquired, "data", "mode", "text"),
+                        acquiredEventSequence = long.Parse(Field(pair.Acquired, "action", "event_sequence"), CultureInfo.InvariantCulture),
+                        releasedEventSequence = long.Parse(Field(pair.Released, "action", "event_sequence"), CultureInfo.InvariantCulture),
+                        acquiredAt = Time(pair.Acquired), releasedAt = Time(pair.Released),
+                        durationMs = (Time(pair.Released) - Time(pair.Acquired)).TotalMilliseconds
+                    }).ToArray();
                     output.WriteLine("CACHE01C_SQL_XE_JSON: " + JsonSerializer.Serialize(new { round, mode, checks = count,
-                        raw, probes, markerExclusiveLockMs = tenure, observedWaitMs,
+                        raw, probes, markerExclusiveLockMs = tenure, markerExclusiveLocks, observedWaitMs,
                         scope = "SQL statement-completed counters and paired exclusive marker locks; separate diagnostic workload" }));
                 }
                 finally
