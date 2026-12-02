@@ -103,6 +103,28 @@ Hit có thời điểm quan sát tại probe generation. Check đã quan sát tr
 
 Nếu fill của generation cũ hoàn tất sau commit, nó chỉ có thể nằm dưới key cũ, không dùng được bởi probe mới. Rollback khôi phục cả business change lẫn generation. Lost ACK/CommitUnknown được xử lý bằng trạng thái SQL đã commit, không dựa vào nhận được callback Host. Kết quả journal/UNKNOWN không được cache bởi cơ chế này.
 
+### 5.2.1. Reader connection reuse (VPS-CACHE-01C remediation)
+
+Candidate runtime reuses a check-local primary SQL connection (Enlist=false, ReadWrite)
+for G0, raw snapshot, G1 and the fresh raw read on mismatch, not the result of any
+previous command. Each raw snapshot still owns its own SERIALIZABLE transaction;
+each marker probe is an autocommit READCOMMITTEDLOCK statement outside that
+transaction. The table hint overrides session isolation for that table; do not
+hold a marker lock across the snapshot. Dispose the data reader before starting
+the next command. Release the connection before waiting for a contested miss
+gate, then reopen for the required waiter probe. A check never shares its SQL
+connection with another check, request, user/session store or business UoW.
+Preserve the existing separate-connection path for ambient transactions and
+the cache-off path. No retry, TTL grace, weaker isolation or schema change.
+
+The original four mixed workload diagnostic blocks remain as controls; four
+matched reuse blocks add separate untraced and traced measurements. Raw XE
+must reconcile statement count, app, order and actual SQL SPID, including the
+same session for G0/raw/G1 and any mismatch read within each uncontended check.
+Original nine marker-lock XE rows remain as separate baseline diagnostics.
+The candidate must remain HOLD until exact-head CI, recovery and raw evidence
+are verified and repeated untraced latency supports a performance disposition.
+
 ### 5.3. SQL authorization và DI
 
 Đăng ký decorator `IPermissionStore` chỉ trong native Host composition. `IUserStore` và `IUserAccountValidator` vẫn resolve raw `SqlIdentityStore`; giữ legacy net48 registrations/oracles. Mediator tiếp tục scoped với thứ tự exception -> authorization -> validation.

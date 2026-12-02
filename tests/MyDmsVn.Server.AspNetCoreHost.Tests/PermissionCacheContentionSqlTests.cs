@@ -44,6 +44,7 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
         public DateTimeOffset StartedUtc { get; init; }
         public DateTimeOffset EndedUtc { get; set; }
         public int? SessionId { get; set; }
+        public string? Application { get; set; }
         public bool Completed { get; set; }
     }
 
@@ -104,6 +105,48 @@ internal sealed class PermissionCacheContentionTrace : IDisposable
     public IDbConnectionFactory WrapFactory(IDbConnectionFactory factory) => new TimedFactory(this, factory);
     public IPermissionStore WrapRaw(IPermissionStore raw) => new TimedRaw(this, raw);
     public IPermissionGenerationReader WrapProbe(IPermissionGenerationReader probe) => new TimedProbe(this, probe);
+
+    public IPermissionCheckSession WrapSession(IPermissionCheckSession session, string application)
+        => new TimedSession(this, session, application);
+
+    private sealed class TimedSession(PermissionCacheContentionTrace trace, IPermissionCheckSession inner, string application)
+        : IPermissionCheckSession
+    {
+        public int? SessionId => inner.SessionId;
+        public async Task<long> ReadCurrentAsync(CancellationToken token)
+        {
+            var call = trace.BeginCall("probe");
+            var start = Stopwatch.GetTimestamp();
+            try
+            {
+                var value = await inner.ReadCurrentAsync(token).ConfigureAwait(false);
+                trace._current.Value?.Generations.Add(value);
+                call.SessionId = inner.SessionId;
+                call.Application = application;
+                call.Completed = true;
+                return value;
+            }
+            finally { trace.Record("probe_call", start); trace.EndCall(call); }
+        }
+        public async Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+        {
+            var call = trace.BeginCall("raw");
+            var start = Stopwatch.GetTimestamp();
+            try
+            {
+                var value = await inner.GetSnapshotAsync(id, key, token).ConfigureAwait(false);
+                var spid = inner.SessionId ?? throw new InvalidOperationException("Missing reused SQL session.");
+                trace._current.Value?.RawSessionIds.Add(spid);
+                call.SessionId = spid;
+                call.Application = application;
+                call.Completed = true;
+                return value;
+            }
+            finally { trace.Record("raw_call", start); trace.EndCall(call); }
+        }
+        public ValueTask ReleaseConnectionAsync() => inner.ReleaseConnectionAsync();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
 
     private Call BeginCall(string kind)
     {

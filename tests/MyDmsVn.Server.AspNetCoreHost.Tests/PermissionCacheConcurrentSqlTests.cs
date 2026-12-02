@@ -40,9 +40,13 @@ public sealed class PermissionCacheConcurrentSqlTests(ITestOutputHelper output)
         await RunWorkload("p0", pooling: true, diagnose: false);
         await RunWorkload("u1", pooling: false, diagnose: true);
         await RunWorkload("p1", pooling: true, diagnose: true);
+        await RunWorkload("ru0", pooling: false, diagnose: false, reuse: true);
+        await RunWorkload("rp0", pooling: true, diagnose: false, reuse: true);
+        await RunWorkload("ru1", pooling: false, diagnose: true, reuse: true);
+        await RunWorkload("rp1", pooling: true, diagnose: true, reuse: true);
     }
 
-    private async Task RunWorkload(string label, bool pooling, bool diagnose)
+    private async Task RunWorkload(string label, bool pooling, bool diagnose, bool reuse = false)
     {
         var token = TestContext.Current.CancellationToken;
         var control = Connection("MYDMSVN_CACHE01_UPGRADE_SQL");
@@ -107,14 +111,22 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'{normalizedPrefix}
         IDbConnectionFactory factory = new SqlConnectionFactory(rawConnection);
         if (trace != null) factory = trace.WrapFactory(factory);
         IPermissionStore store = new SqlIdentityStore(factory);
-        IPermissionGenerationReader probe = new SqlPermissionGenerationReader(probeConnection);
+        var sqlReader = new SqlPermissionGenerationReader(probeConnection);
+        IPermissionGenerationReader probe = sqlReader;
+        var sessionRaw = new SqlIdentityStore(new SqlConnectionFactory(rawConnection));
         if (trace != null)
         {
             store = trace.WrapRaw(store);
             probe = trace.WrapProbe(probe);
         }
         using var memory = new PermissionSnapshotMemoryCache(new(true));
-        var cached = new CachedPermissionStore(store, probe, memory);
+        var cached = reuse
+            ? new CachedPermissionStore(() =>
+            {
+                var session = sqlReader.CreateCheckSession(sessionRaw);
+                return trace == null ? session : trace.WrapSession(session, probeApp);
+            }, memory)
+            : new CachedPermissionStore(store, probe, memory);
         // Prime both pools before the measured pooled workload. This is not
         // permission cache priming and does not weaken the per-round oracle.
         if (pooling)
@@ -272,7 +284,7 @@ SELECT RoleId,@read FROM dbo.Roles WHERE NormalizedRoleName=N'{normalizedPrefix}
         {
             var receipt = new
             {
-                sourceSha = Environment.GetEnvironmentVariable("GITHUB_SHA"), label, pooling, diagnose, completed,
+                sourceSha = Environment.GetEnvironmentVariable("GITHUB_SHA"), label, pooling, diagnose, reuse, completed,
                 rawApp, probeApp, rounds, generationDelta,
                 writers = "admin+import+independent-DML", permissionReadsPerRound = 9,
                 elapsedMs = latency, retries = 0, samples,

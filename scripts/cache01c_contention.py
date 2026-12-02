@@ -11,7 +11,8 @@ import statistics
 import xml.etree.ElementTree as ET
 
 
-BLOCKS = {"u0": (False, False), "p0": (True, False), "u1": (False, True), "p1": (True, True)}
+BLOCKS = {"u0": (False, False), "p0": (True, False), "u1": (False, True), "p1": (True, True),
+          "ru0": (False, False), "rp0": (True, False), "ru1": (False, True), "rp1": (True, True)}
 
 
 def require(condition, message):
@@ -42,7 +43,7 @@ def field(event, kind, name, child="value"):
     return event.findtext(f"{kind}[@name='{name}']/{child}")
 
 
-def validate_sample(row):
+def validate_sample(row, reuse=False):
     require(row["completed"] is True and nonnegative(row["elapsedMs"]), "Incomplete read")
     require(time(row["startedUtc"]) <= time(row["endedUtc"]), "Invalid read timestamps")
     stages = {}
@@ -53,14 +54,17 @@ def validate_sample(row):
     total = lambda name: sum(stages.get(name, []))
     outcomes = Counter(row["outcomes"])
     probes, raw = n("probe_call"), n("raw_call")
-    require(raw == n("raw_open") == len(row["rawSessionIds"]), "Raw calls/open/SPID mismatch")
+    reused = reuse and row["cacheEnabled"]
+    require(raw == len(row["rawSessionIds"]) and n("raw_open") == (0 if reused else raw),
+            "Raw calls/open/SPID mismatch")
     require(probes == len(row["generations"]), "Probe/generation count mismatch")
     require(all(type(g) is int and g >= 0 for g in row["generations"]), "Invalid generation")
     if not row["cacheEnabled"]:
         require(raw == 1 and probes == 0 and not outcomes and n("check") == 0, "Off path changed")
         path = "off"
     else:
-        require(probes == outcomes["probe"] == n("probe") == n("probe_open") == n("probe_sql"), "Probe phase counts mismatch")
+        require(probes == outcomes["probe"] == n("probe") == n("probe_sql") and
+                n("probe_open") == (1 if reused else probes), "Probe phase counts mismatch")
         require(raw == outcomes["raw_snapshot"] == n("raw_snapshot"), "Raw metric count mismatch")
         require(n("check") == 1 and outcomes["error"] == outcomes["cancelled"] == 0, "Cached check incomplete")
         # One serial reader; no other caller uses this cache during the race.
@@ -80,6 +84,7 @@ def validate_sample(row):
     require(total("probe_call") + total("raw_call") + total("gate_wait") <= row["elapsedMs"] + .05, "Overlapping stage timings")
     return {"round": row["round"], "index": row["index"], "cacheEnabled": row["cacheEnabled"],
             "path": path, "elapsedMs": row["elapsedMs"], "probeCalls": probes, "rawCalls": raw,
+            "connectionOpens": n("probe_open") + n("raw_open"),
             "probeMs": total("probe_call"), "probeOpenMs": total("probe_open"), "probeSqlMs": total("probe_sql"),
             "rawMs": total("raw_call"), "rawOpenMs": total("raw_open"), "gateMs": total("gate_wait"),
             "otherMs": max(0, row["elapsedMs"] - total("probe_call") - total("raw_call") - total("gate_wait"))}
@@ -105,7 +110,8 @@ def reconcile_calls(calls, events, apps):
         ("raw", apps[0], "FROM dbo.Users AS u"),
         ("probe", apps[1], "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)"),
     ):
-        matched = [e for e in events if field(e, "action", "client_app_name") == app and
+        expected_apps = {c.get("application") or app for c in by_kind[family]}
+        matched = [e for e in events if field(e, "action", "client_app_name") in expected_apps and
                    e.attrib["name"] in ("sql_statement_completed", "sp_statement_completed") and
                    statement.lower() in (field(e, "data", "statement") or "").lower()]
         adhoc = [e for e in matched if e.attrib["name"] == "sql_statement_completed"]
@@ -118,8 +124,11 @@ def reconcile_calls(calls, events, apps):
         for call, event in zip(by_kind[family], actual):
             spid = int(field(event, "action", "session_id"))
             require(spid > 0, "Invalid statement SPID")
-            if family == "raw":
-                require(spid == call["sessionId"], "Raw XE SPID does not match actual opened connection")
+            require(field(event, "action", "client_app_name") == (call.get("application") or app),
+                    "XE application mismatch")
+            if family == "raw" or call.get("application"):
+                require(spid == call["sessionId"], "XE SPID does not match actual SQL connection")
+            call["statementApplication"] = field(event, "action", "client_app_name")
             call["statementSessionId"] = spid
             call["statementSequence"] = seq(event)
             call["sqlDurationMs"] = int(field(event, "data", "duration")) / 1000
@@ -147,8 +156,8 @@ def reconcile_calls(calls, events, apps):
         duration = int(field(event, "data", "duration"))
         require(bool(name) and nonnegative(duration), "Invalid wait event")
         stamp = time(event.attrib["timestamp"])
-        candidates = [c for c in by_kind["raw" if app == apps[0] else "probe"]
-                      if c["statementSessionId"] == spid and
+        candidates = [c for c in calls
+                      if c["statementApplication"] == app and c["statementSessionId"] == spid and
                       time(c["startedUtc"]) - margin <= stamp <= time(c["endedUtc"]) + margin]
         wait_counts["captured"] += 1
         if len(candidates) != 1:
@@ -161,8 +170,12 @@ def reconcile_calls(calls, events, apps):
     return calls, dict(wait_counts)
 
 
-def sql_for_read(row, result, calls):
+def sql_for_read(row, result, calls, reuse=False):
     selected = [c for c in calls if (c["round"], c["readIndex"]) == (row["round"], row["index"])]
+    if reuse and row["cacheEnabled"]:
+        require(bool(selected) and len({c["statementSessionId"] for c in selected}) == 1 and
+                all(c.get("application") and c["application"] == c["statementApplication"] for c in selected),
+                "Reused check must use one observed SQL session")
     for family, expected in (("raw", result["rawCalls"]), ("probe", result["probeCalls"])):
         actual = [c for c in selected if c["kind"] == family]
         require(len(actual) == expected, "Per-read call ledger does not match measured metrics")
@@ -186,7 +199,9 @@ def read_json(path):
 
 def review_block(directory, label, pooling, diagnose):
     block = read_json(directory / f"{label}-block.json")
-    require(block["label"] == label and block["pooling"] is pooling and block["diagnose"] is diagnose, "Block identity mismatch")
+    reuse = label.startswith("r")
+    require(block["label"] == label and block["pooling"] is pooling and block["diagnose"] is diagnose and
+            block["reuse"] is reuse, "Block identity mismatch")
     require(block["completed"] is True and block["generationDelta"] == 32 and block["retries"] == 0, "Block correctness incomplete")
     require(block["rounds"] == 8 and block["permissionReadsPerRound"] == 9 and len(block["samples"]) == 8, "Incorrect workload size")
     require(len(block["elapsedMs"]) == 8, "Missing whole round timings")
@@ -203,7 +218,7 @@ def review_block(directory, label, pooling, diagnose):
                     values.append(sample["writerMs"][j])
         modes["on" if enabled else "off"] = {"reader": distribution(readers), "wholeRound": distribution(whole),
                                                 "writers": [distribution(v) for v in writers]}
-    result = {"label": label, "pooling": pooling, "diagnostic": diagnose, "sourceSha": block["sourceSha"], "modes": modes}
+    result = {"label": label, "pooling": pooling, "diagnostic": diagnose, "reuse": reuse, "sourceSha": block["sourceSha"], "modes": modes}
     if diagnose:
         rows = read_json(directory / f"{label}-readers.json")
         require(len(rows) == 72, "Missing per-read traces")
@@ -223,7 +238,7 @@ def review_block(directory, label, pooling, diagnose):
             if previous_end is not None:
                 require(previous_end <= time(row["startedUtc"]), "Overlapping sequential read windows")
             previous_end = time(row["endedUtc"])
-            per_read.append(sql_for_read(row, validate_sample(row), calls))
+            per_read.append(sql_for_read(row, validate_sample(row, reuse), calls, reuse))
         (directory / f"{label}-attributed.json").write_text(json.dumps(per_read, indent=2) + "\n", encoding="utf-8")
         result["xeEvents"] = len(events)
         result["statementCalls"] = len(calls)
@@ -233,7 +248,7 @@ def review_block(directory, label, pooling, diagnose):
             values = [r for r in per_read if r["path"] == path]
             result["paths"][path] = {"n": len(values), "timing": distribution([v["elapsedMs"] for v in values]),
                 "meanMsByStage": {k: statistics.mean(v[k] for v in values) for k in
-                  ("probeMs", "probeOpenMs", "probeSqlMs", "rawMs", "rawOpenMs", "gateMs", "otherMs", "rawSqlDurationMs",
+                  ("connectionOpens", "probeMs", "probeOpenMs", "probeSqlMs", "rawMs", "rawOpenMs", "gateMs", "otherMs", "rawSqlDurationMs",
                    "probeSqlDurationMs", "rawLockWaitMs", "probeLockWaitMs")}}
         result["slowestOn"] = sorted((r for r in per_read if r["cacheEnabled"]), key=lambda r: r["elapsedMs"], reverse=True)[:5]
     return result

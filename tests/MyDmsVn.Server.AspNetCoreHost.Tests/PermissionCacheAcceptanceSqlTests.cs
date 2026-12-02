@@ -122,7 +122,7 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
         var second = await f.User("-2");
         var role = await f.Role();
         using var memory = new PermissionSnapshotMemoryCache(new(true));
-        var cache = new CachedPermissionStore(f.Raw, f.Reader, memory);
+        var cache = Reused(f, memory);
         async Task Both(bool a, bool b)
         {
             await Check(f, cache, first, f.Name + "-1", a);
@@ -161,10 +161,11 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
     private sealed class CountingReader(IPermissionGenerationReader inner) : IPermissionGenerationReader
     {
         internal int Calls;
-        public Task<long> ReadCurrentAsync(CancellationToken token)
+        public Task<long> ReadCurrentAsync(CancellationToken token) => Count(() => inner.ReadCurrentAsync(token));
+        internal Task<long> Count(Func<Task<long>> read)
         {
             Interlocked.Increment(ref Calls);
-            return inner.ReadCurrentAsync(token);
+            return read();
         }
     }
 
@@ -172,15 +173,31 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
     {
         internal int Calls;
         internal Func<PermissionSnapshot, CancellationToken, Task>? FirstReadCompleted;
-        public async Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+        public Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+            => Count(() => inner.GetSnapshotAsync(id, key, token), token);
+        internal async Task<PermissionSnapshot> Count(Func<Task<PermissionSnapshot>> read, CancellationToken token)
         {
             var count = Interlocked.Increment(ref Calls);
-            var result = await inner.GetSnapshotAsync(id, key, token);
+            var result = await read();
             if (count == 1 && FirstReadCompleted != null)
                 await FirstReadCompleted(result, token);
             return result;
         }
     }
+
+    private sealed class CountedSession(IPermissionCheckSession inner, CountingStore raw, CountingReader reader)
+        : IPermissionCheckSession
+    {
+        public int? SessionId => inner.SessionId;
+        public Task<long> ReadCurrentAsync(CancellationToken token) => reader.Count(() => inner.ReadCurrentAsync(token));
+        public Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+            => raw.Count(() => inner.GetSnapshotAsync(id, key, token), token);
+        public ValueTask ReleaseConnectionAsync() => inner.ReleaseConnectionAsync();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    private static CachedPermissionStore Reused(Fixture f, PermissionSnapshotMemoryCache memory)
+        => new(() => f.Reader.CreateCheckSession(f.Raw), memory);
 
     [Fact]
     public async Task OldPermissionFillAcrossCommittedRevoke()
@@ -202,7 +219,7 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
             loaded.SetResult();
             await release.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
         };
-        var cache = new CachedPermissionStore(raw, reader, memory);
+        var cache = new CachedPermissionStore(() => new CountedSession(f.Reader.CreateCheckSession(f.Raw), raw, reader), memory);
         var before = await f.Generation();
         var oldFill = cache.GetSnapshotAsync(id, Key, f.Token);
         try
@@ -228,7 +245,7 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
         var id = await f.User("-ACK");
         await f.Grant(id, true);
         using var memory = new PermissionSnapshotMemoryCache(new(true));
-        var cache = new CachedPermissionStore(f.Raw, f.Reader, memory);
+        var cache = Reused(f, memory);
         var initial = await cache.GetSnapshotAsync(id, Key, f.Token);
         Assert.True(initial.DirectDecision);
         var before = await f.Generation();
@@ -262,7 +279,8 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
         await f.Grant(id, true);
         using var memory = new PermissionSnapshotMemoryCache(new(true));
         var raw = new CountingStore(f.Raw);
-        var cache = new CachedPermissionStore(raw, f.Reader, memory);
+        var reader = new CountingReader(f.Reader);
+        var cache = new CachedPermissionStore(() => new CountedSession(f.Reader.CreateCheckSession(f.Raw), raw, reader), memory);
         Assert.True((await cache.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
         try
         {
@@ -285,7 +303,7 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
         var original = await f.Generation();
         using (var first = new PermissionSnapshotMemoryCache(new(true)))
         {
-            var old = new CachedPermissionStore(f.Raw, f.Reader, first);
+            var old = Reused(f, first);
             Assert.True((await old.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
             Assert.True(first.TryGet(first.CreateKey(original, id, Key), out _));
         } // drain/dispose old scope before history change
@@ -299,7 +317,7 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
             Assert.Equal(original, await f.Reader.ReadCurrentAsync(f.Token));
             using var restarted = new PermissionSnapshotMemoryCache(new(true));
             Assert.False(restarted.TryGet(restarted.CreateKey(original, id, Key), out _));
-            await Check(f, new CachedPermissionStore(f.Raw, f.Reader, restarted), id, f.Name + "-HISTORY", false);
+            await Check(f, Reused(f, restarted), id, f.Name + "-HISTORY", false);
         }
         finally { await f.Execute("UPDATE dbo.SecurityAuthorizationGeneration SET Generation=@now WHERE Id=1;", ("@now", current)); }
     }
@@ -329,7 +347,7 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
                 var raw = new CountingStore(sql);
                 var reader = new CountingReader(probe);
                 using var warm = new PermissionSnapshotMemoryCache(new(true));
-                var warmStore = new CachedPermissionStore(raw, reader, warm);
+                var warmStore = new CachedPermissionStore(() => new CountedSession(probe.CreateCheckSession(sql), raw, reader), warm);
                 for (var i = 0; i < 10; i++)
                 {
                     Assert.True((await raw.GetSnapshotAsync(id, Key, f.Token)).DirectDecision);
@@ -350,7 +368,7 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
                     IPermissionStore store = mode switch
                     {
                         "off" => raw,
-                        "cold" => new CachedPermissionStore(raw, reader, cold!),
+                        "cold" => new CachedPermissionStore(() => new CountedSession(probe.CreateCheckSession(sql), raw, reader), cold!),
                         _ => warmStore
                     };
                     var start = Stopwatch.GetTimestamp();
@@ -399,13 +417,21 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
         }
     }
 
-    private sealed class ObservedReader(IPermissionGenerationReader inner, HttpCounts counts) : IPermissionGenerationReader
+    private sealed class ObservedSession(IPermissionCheckSession inner, HttpCounts counts) : IPermissionCheckSession
     {
+        public int? SessionId => inner.SessionId;
         public Task<long> ReadCurrentAsync(CancellationToken token)
         {
             Interlocked.Increment(ref counts.Probes);
             return inner.ReadCurrentAsync(token);
         }
+        public Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
+        {
+            Interlocked.Increment(ref counts.Raw);
+            return inner.GetSnapshotAsync(id, key, token);
+        }
+        public ValueTask ReleaseConnectionAsync() => inner.ReleaseConnectionAsync();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     private sealed class ObservedSessions(IWebAuthSessionStore inner, HttpCounts counts) : IWebAuthSessionStore
@@ -423,16 +449,14 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
     private static Action<IServiceCollection> ObserveHttp(string connection, bool enabled, HttpCounts counts) => services =>
     {
         services.AddNativePermissionCache(new(enabled), connection);
-        if (enabled)
-            services.Replace(ServiceDescriptor.Singleton<IPermissionGenerationReader>(
-                new ObservedReader(new SqlPermissionGenerationReader(connection), counts)));
         services.Replace(ServiceDescriptor.Scoped<IPermissionStore>(provider =>
         {
-            var raw = new ObservedRaw(provider.GetRequiredService<SqlIdentityStore>(), counts);
+            var raw = provider.GetRequiredService<SqlIdentityStore>();
             return enabled
-                ? new CachedPermissionStore(raw, provider.GetRequiredService<IPermissionGenerationReader>(),
+                ? new CachedPermissionStore(
+                    () => new ObservedSession(new SqlPermissionGenerationReader(connection).CreateCheckSession(raw), counts),
                     provider.GetRequiredService<PermissionSnapshotMemoryCache>())
-                : raw;
+                : new ObservedRaw(raw, counts);
         }));
         services.Replace(ServiceDescriptor.Scoped<IWebAuthSessionStore>(provider =>
             new ObservedSessions(ActivatorUtilities.CreateInstance<SqlWebAuthSessionStore>(provider), counts)));

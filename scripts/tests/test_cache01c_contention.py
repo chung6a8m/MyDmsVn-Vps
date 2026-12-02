@@ -46,6 +46,16 @@ class ContentionTraceTests(unittest.TestCase):
                 self.assertEqual(mode, actual["path"])
                 self.assertAlmostEqual(20., sum(actual[k] for k in ("probeMs", "rawMs", "gateMs", "otherMs")))
 
+    def test_reused_paths_require_one_open(self):
+        for mode in ("hit", "fill", "generation-changed"):
+            sample = row(mode)
+            sample["stages"] = [s for s in sample["stages"] if s["name"] not in ("probe_open", "raw_open")]
+            sample["stages"].append(dict(name="probe_open", ms=.8))
+            self.assertEqual(1, validate_sample(sample, reuse=True)["connectionOpens"])
+            sample["stages"].append(dict(name="probe_open", ms=.8))
+            with self.assertRaises(ValueError):
+                validate_sample(sample, reuse=True)
+
     def test_missing_probe_phase_rejected(self):
         sample = row("hit")
         sample["stages"] = [s for s in sample["stages"] if s["name"] != "probe_open"]
