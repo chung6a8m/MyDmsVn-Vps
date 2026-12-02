@@ -21,10 +21,20 @@ internal static class CatalogLookupCacheRegistration
             provider.GetRequiredService<CatalogLookupCacheEligibility>(),
             provider.GetRequiredService<ICatalogLookupGenerationReader>(),
             provider.GetRequiredService<CatalogLookupMemoryCache>()));
-        services.AddScoped<SqlProductQueryService>();
-        services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(provider =>
-            new CachedProductQueryService(provider.GetRequiredService<SqlProductQueryService>(),
-                provider.GetRequiredService<CatalogLookupQueryCache>())));
+        if (options.Includes(CatalogLookupFamily.Products))
+        {
+            services.AddScoped<SqlProductQueryService>();
+            services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(provider =>
+                new CachedProductQueryService(provider.GetRequiredService<SqlProductQueryService>(),
+                    provider.GetRequiredService<CatalogLookupQueryCache>())));
+        }
+        if (options.Includes(CatalogLookupFamily.Warehouses))
+        {
+            services.AddScoped<SqlWarehouseQueryService>();
+            services.Replace(ServiceDescriptor.Scoped<IWarehouseQueryService>(provider =>
+                new CachedWarehouseQueryService(provider.GetRequiredService<SqlWarehouseQueryService>(),
+                    provider.GetRequiredService<CatalogLookupQueryCache>())));
+        }
         return services;
     }
 }
