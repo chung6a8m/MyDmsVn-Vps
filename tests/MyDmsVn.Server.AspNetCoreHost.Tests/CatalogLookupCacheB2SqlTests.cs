@@ -335,6 +335,153 @@ public sealed class CatalogLookupCacheB2SqlTests
     }
 
     [Fact]
+    public async Task OppositeOrderFamilyWritersDeadlockVictimRollsBackAndExplicitRetryCommits()
+    {
+        await using var oracle = new SqlConnection(Admin(Upgrade));
+        await oracle.OpenAsync(Token);
+        Assert.Equal(1, await Exec(oracle, "INSERT dbo.Products(Code,Name,Unit) VALUES(N'B2-P002',N'Product 2',N'EA');"));
+        await using var a = new SqlConnection(Runtime(Upgrade));
+        await using var b = new SqlConnection(Runtime(Upgrade));
+        await a.OpenAsync(Token);
+        await b.OpenAsync(Token);
+        await Exec(a, "SET DEADLOCK_PRIORITY NORMAL;");
+        await Exec(b, "SET DEADLOCK_PRIORITY LOW;");
+        var aSpid = await Admission.Scalar<int>(a, "SELECT CONVERT(int,@@SPID);", Token);
+        var bSpid = await Admission.Scalar<int>(b, "SELECT CONVERT(int,@@SPID);", Token);
+        var p = await Generation(oracle, "products");
+        var w = await Generation(oracle, "warehouses");
+        using var ta = a.BeginTransaction();
+        using var tb = b.BeginTransaction();
+        Task<int>? waiting = null;
+        string? waitType = null;
+        try
+        {
+            Assert.Equal(1, await Exec(a, "UPDATE dbo.Products SET Name=N'Winner product' WHERE Code=N'B2-P001';", ta));
+            Assert.Equal(1, await Exec(b, "UPDATE dbo.Warehouses SET Name=N'Victim warehouse' WHERE Code=N'B2-W001';", tb));
+            waiting = Exec(a, "UPDATE dbo.Warehouses SET Name=N'Winner warehouse' WHERE Code=N'B2-W002';", ta);
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token))
+            {
+                deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                while (!waiting.IsCompleted)
+                {
+                    using var cmd = new SqlCommand("SELECT wait_type FROM sys.dm_exec_requests WHERE session_id=@a AND blocking_session_id=@b;", oracle);
+                    cmd.Parameters.AddWithValue("@a", aSpid);
+                    cmd.Parameters.AddWithValue("@b", bSpid);
+                    waitType = await cmd.ExecuteScalarAsync(deadline.Token) as string;
+                    if (waitType?.StartsWith("LCK_M_", StringComparison.Ordinal) == true) break;
+                    await Task.Delay(20, deadline.Token);
+                }
+            }
+            Assert.NotNull(waitType);
+            Assert.StartsWith("LCK_M_", waitType, StringComparison.Ordinal);
+            Assert.False(waiting.IsCompleted);
+            var error = await Assert.ThrowsAsync<SqlException>(() =>
+                Exec(b, "UPDATE dbo.Products SET Name=N'Victim product' WHERE Code=N'B2-P002';", tb));
+            Assert.Equal(1205, error.Number);
+            Assert.Equal(1, await waiting);
+            ta.Commit();
+        }
+        finally
+        {
+            if (tb.Connection != null)
+            {
+                try { tb.Rollback(); } catch (InvalidOperationException) { /* SQL already rolled back deadlock victim */ }
+            }
+            if (waiting != null && !waiting.IsCompleted)
+            {
+                try { await waiting; } catch (SqlException) { /* original assertion remains failure */ }
+            }
+            if (ta.Connection != null) ta.Rollback();
+        }
+        Assert.Equal(p+1, await Generation(oracle, "products"));
+        Assert.Equal(w+1, await Generation(oracle, "warehouses"));
+        Assert.Equal("Warehouse 1", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Warehouses WHERE Code=N'B2-W001';",Token));
+        Assert.Equal("Product 2", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Products WHERE Code=N'B2-P002';",Token));
+        Assert.Equal("Winner product", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Products WHERE Code=N'B2-P001';",Token));
+        Assert.Equal("Winner warehouse", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Warehouses WHERE Code=N'B2-W002';",Token));
+        // Explicit fresh transaction after confirmed rollback; never auto-retry
+        // a possibly committed operation. Same synthetic intent, one commit.
+        using (var retry = b.BeginTransaction())
+        {
+            Assert.Equal(1,await Exec(b,"UPDATE dbo.Warehouses SET Name=N'Victim warehouse' WHERE Code=N'B2-W001';",retry));
+            Assert.Equal(1,await Exec(b,"UPDATE dbo.Products SET Name=N'Victim product' WHERE Code=N'B2-P002';",retry));
+            retry.Commit();
+        }
+        Assert.Equal(p+2, await Generation(oracle,"products"));
+        Assert.Equal(w+2, await Generation(oracle,"warehouses"));
+        Assert.Equal("Victim product", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Products WHERE Code=N'B2-P002';",Token));
+        Assert.Equal("Victim warehouse", await Admission.Scalar<string>(oracle,"SELECT Name FROM dbo.Warehouses WHERE Code=N'B2-W001';",Token));
+        Save("cross-family-deadlock.json",new {aSpid,bSpid,waitType,victimError=1205,productBefore=p,warehouseBefore=w,
+            productAfterWinner=p+1,warehouseAfterWinner=w+1,productAfterRetry=p+2,warehouseAfterRetry=w+2,
+            victimRollbackVerified=true,retryCommitted=true});
+        // Other correctness cases share this isolated database and its original
+        // fixture names; restore them without resetting marker history.
+        await Exec(oracle,"UPDATE dbo.Products SET Name=N'Product 1' WHERE Code=N'B2-P001'; DELETE dbo.Products WHERE Code=N'B2-P002'; UPDATE dbo.Warehouses SET Name=CASE Code WHEN N'B2-W001' THEN N'Warehouse 1' ELSE N'Warehouse 2' END WHERE Code IN(N'B2-W001',N'B2-W002');");
+        await Exec(b,"SET DEADLOCK_PRIORITY NORMAL;");
+    }
+
+    [Fact]
+    public async Task AttributeNativeWarehouseWriterWorkOnBothSchemas()
+    {
+        // Diagnostic, not the direct committed-DML F70 timing gate. Trace
+        // actual repository create/update/set-active in a rolled-back transaction.
+        const int n = 12;
+        foreach (var schema in new[] {20,21})
+        {
+            var database = schema==20 ? Baseline : Perf21;
+            await using var oracle = new SqlConnection(Admin(database));
+            await oracle.OpenAsync(Token);
+            var p = await Generation(oracle,"products");
+            var w = schema==21 ? await Generation(oracle,"warehouses") : -1;
+            var samples = new List<double>(n);
+            var directory = "cache02b2/native-xe-schema"+schema;
+            await using var trace = await CatalogLookupProductWriterTrace.StartAsync(oracle,Token,"Warehouses",directory);
+            var tagged = new SqlConnectionStringBuilder(Runtime(database)){ApplicationName=trace.ApplicationName}.ConnectionString;
+            var services = new ServiceCollection();
+            services.AddSqlPersistence(tagged,catalogRowVersion:true);
+            using var provider=services.BuildServiceProvider();
+            try
+            {
+                for (var i=0;i<n;i++)
+                {
+                    var begin=Stopwatch.GetTimestamp();
+                    using var scope=provider.CreateScope();
+                    var factory=scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+                    using var uow=factory.Create();
+                    uow.BeginTransaction();
+                    var repo=uow.Repository<ICatalogWriteRepository>();
+                    var warehouse=new Warehouse{Code="B2-DIAG",Name="Original"};
+                    warehouse.Id=await repo.InsertWarehouseAsync(warehouse,Token);
+                    Assert.True(warehouse.Id>0);
+                    var original=Assert.IsType<byte[]>(warehouse.RowVersion);
+                    warehouse.Name="Updated";
+                    warehouse.UpdatedAtUtc=DateTime.UtcNow;
+                    var updated=Assert.IsType<Warehouse>(await repo.UpdateWarehouseAsync(warehouse,Token));
+                    var version=Assert.IsType<byte[]>(updated.RowVersion);
+                    Assert.NotEqual(Convert.ToHexString(original),Convert.ToHexString(version));
+                    Assert.True(await ((ICatalogVersionedActiveRepository)repo).SetWarehouseActiveAsync(warehouse.Id,false,DateTime.UtcNow,null,version,Token));
+                    uow.Rollback();
+                    samples.Add(Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
+                }
+            }
+            finally
+            {
+                var pAfter=await Generation(oracle,"products");
+                var wAfter=schema==21?await Generation(oracle,"warehouses"):-1;
+                Save($"native-schema{schema}.json",new {schema,transactions=n,samples,application=trace.ApplicationName,
+                    productBefore=p,productAfter=pAfter,warehouseBefore=w,warehouseAfter=wAfter});
+            }
+            Assert.Equal(n,samples.Count);
+            Assert.Equal(p,await Generation(oracle,"products"));
+            if(schema==21)Assert.Equal(w,await Generation(oracle,"warehouses"));
+            Assert.Equal(0,await Admission.Scalar<int>(oracle,"SELECT COUNT(*) FROM dbo.Warehouses WHERE Code=N'B2-DIAG';",Token));
+            await trace.AssertWriterCommandsAsync(Token);
+            using var pool=new SqlConnection(tagged);
+            SqlConnection.ClearPool(pool);
+        }
+    }
+
+    [Fact]
     public async Task PairedWarehouseWriterPerformanceWithCommittedUpdates()
     {
         const int warmup=50, count=400;
