@@ -21,7 +21,7 @@ public sealed class VpsCatalogLookupCacheTests
 {
     private const string Lookup = "/api/v1/catalog/products/lookup?limit=25";
 
-    private static Dictionary<string, string?> Settings(bool coordinated = false) =>
+    internal static Dictionary<string, string?> Settings(bool coordinated = false) =>
         new()
         {
             ["MYDMSVN_WEB_ORIGIN"] = "https://app.example.test",

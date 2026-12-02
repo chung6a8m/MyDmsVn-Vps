@@ -307,7 +307,7 @@ jobs:
           assert counts == {'total':28,'executed':28,'passed':28,'failed':0,'notExecuted':0}, counts
           print(f'PASS VPS-CACHE-01B native permission cache: {counts}')
           PY
-      - name: Require VPS-CACHE-02A.2 protocol and native boundary (50 cases)
+      - name: Require VPS-CACHE-02A.2 and 02B.2 protocol and native boundary (55 cases)
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
@@ -322,7 +322,7 @@ jobs:
           counters = ET.parse(path).getroot().find('.//{*}Counters')
           assert counters is not None, 'Missing CACHE-02A.2 TRX counters'
           counts = {k: int(v) for k, v in counters.attrib.items() if k in ('total','executed','passed','failed','notExecuted')}
-          assert counts == {'total':50,'executed':50,'passed':50,'failed':0,'notExecuted':0}, counts
+          assert counts == {'total':55,'executed':55,'passed':55,'failed':0,'notExecuted':0}, counts
           print(f'PASS VPS-CACHE-02A.2 native Product lookup cache: {counts}')
           PY
       - name: Require VPS-10.2 native lookup, actual route ownership, OpenAPI and feature gate (34 cases)

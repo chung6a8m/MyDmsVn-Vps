@@ -8,12 +8,14 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Catalog;
 using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Domain.Catalog;
 using MyDmsVn.Server.Infrastructure;
+using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure.Operations;
 using Xunit;
 using Admission = MyDmsVn.Server.AspNetCoreHost.Tests.CatalogLookupCacheGenerationSqlTests;
@@ -89,6 +91,18 @@ public sealed class CatalogLookupCacheB2SqlTests
                 "INSERT dbo.CatalogLookupGeneration(Family,Generation) VALUES('warehouses'," + generation.ToString(CultureInfo.InvariantCulture) + ");");
             await Refuse("INSERT dbo.CatalogLookupGeneration(Family,Generation) VALUES('employees',0);",
                 "DELETE dbo.CatalogLookupGeneration WHERE Family='employees';");
+            const string full = "MyDmsVn.Server.DbMigrator.Scripts.021_CatalogLookupWarehouseGeneration.sql";
+            await Exec(db, "UPDATE dbo.SchemaVersions SET ScriptName=N'021_CatalogLookupWarehouseGeneration.sql' WHERE ScriptName=N'"+full+"';");
+            try
+            {
+                Assert.Equal(SchemaCompatibilityStatus.UnknownHistory,
+                    (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db,Token,requireWarehouseGeneration:true)).Status);
+            }
+            finally
+            {
+                await Admission.Execute(db,"UPDATE dbo.SchemaVersions SET ScriptName=N'"+full+"' WHERE ScriptName=N'021_CatalogLookupWarehouseGeneration.sql';",CancellationToken.None);
+            }
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db,Token,requireWarehouseGeneration:true)).IsCompatible);
         }
         var runtime = Runtime(Upgrade);
         Assert.True((await new SqlWeb5SchemaCompatibilityChecker(runtime, requireWarehouseGeneration:true).CheckAsync(Token)).IsCompatible);
@@ -99,7 +113,35 @@ public sealed class CatalogLookupCacheB2SqlTests
         Assert.True((await new SqlWeb5SchemaCompatibilityChecker(Runtime(Baseline), requireCatalogLookupGeneration:true).CheckAsync(Token)).IsCompatible);
         await new SqlWebRuntimePrincipalValidator(requireResolution:true,requireDesktopApi:true,requireCatalogLookupGeneration:true)
             .ValidateAsync(runtime,Token);
-        Save("fingerprint.json", new { schema = 21, fingerprint, exactAdmission = "COMPATIBLE", wrongMode = "REFUSED", sourceSchema = 20 });
+        // The real composition maps the explicit selector to the exact
+        // schema gate. Check both SQL identities and both cache states; no
+        // customer data, superuser bootstrap or pre-listen bypass is implied.
+        foreach (var (database, mode, expected) in new[]
+        {
+            (Upgrade, "schema21", SchemaCompatibilityStatus.Compatible),
+            (Upgrade, "enabled", SchemaCompatibilityStatus.TooNew),
+            (Baseline, "schema21", SchemaCompatibilityStatus.TooOld),
+            (Baseline, "enabled", SchemaCompatibilityStatus.Compatible)
+        })
+        {
+            foreach(var enabled in new[]{false,true})
+            {
+                var settings=VpsCatalogLookupCacheTests.Settings(coordinated:true);
+                settings["MYDMSVN_WEB_SQL_CONNECTION_STRING"]=Runtime(database);
+                settings["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"]=mode;
+                settings["MYDMSVN_CATALOG_LOOKUP_CACHE"]=enabled?"enabled":"disabled";
+                settings["MYDMSVN_PERMISSION_CACHE"]=enabled?"enabled":"disabled";
+                var services=new ServiceCollection();
+                services.AddVps10HostServices(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+                using var provider=services.BuildServiceProvider();
+                var proof=await provider.GetRequiredService<ISchemaCompatibilityChecker>().CheckAsync(Token);
+                Assert.Equal(expected,proof.Status);
+                if(proof.IsCompatible)
+                    await provider.GetRequiredService<IRuntimeSqlPrincipalValidator>().ValidateAsync(Runtime(database),Token);
+            }
+        }
+        Save("fingerprint.json", new { schema = 21, fingerprint, exactAdmission = "COMPATIBLE", wrongMode = "REFUSED", sourceSchema = 20,
+            compositionCases=8 });
     }
 
     [Fact]
