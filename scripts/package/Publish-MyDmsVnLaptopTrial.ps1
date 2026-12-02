@@ -53,7 +53,7 @@ function Copy-PublishedComponent([string] $Source, [string] $Destination) {
 function Copy-PackageGuide([string] $Name) {
     $source = Join-Path $repo ('docs/runbooks/' + $Name)
     $text = [IO.File]::ReadAllText($source)
-    $shipped = @('laptop-product-trial.md', 'prepare-trial-database.md', 'product-handoff.md', 'vps-07b-sql-migration.md', 'master-write-recovery.md', 'permission-cache-handoff.md')
+    $shipped = @('laptop-product-trial.md', 'prepare-trial-database.md', 'product-handoff.md', 'vps-07b-sql-migration.md', 'master-write-recovery.md', 'permission-cache-handoff.md', 'catalog-lookup-cache-handoff.md')
     $rewritten = [regex]::Replace($text, '(?<!!)\[(?<label>[^\]]+)\]\((?<target>[^)]+)\)', [Text.RegularExpressions.MatchEvaluator] {
         param($match)
         $target = $match.Groups['target'].Value
@@ -97,7 +97,7 @@ try {
     foreach ($directory in @('config', 'sql', 'docs')) { [IO.Directory]::CreateDirectory((Join-Path $output $directory)) | Out-Null }
     Copy-Item -LiteralPath (Join-Path $repo 'scripts/laptop-trial/trial.example.json') -Destination (Join-Path $output 'config/trial.example.json')
     foreach ($name in @('Provision-MyDmsVnWebPrincipals.sql', 'Provision-MyDmsVnDesktopApiGrants.sql')) { Copy-Item -LiteralPath (Join-Path $repo ('deployment/sql/' + $name)) -Destination (Join-Path $output ('sql/' + $name)) }
-    foreach ($name in @('laptop-product-trial.md', 'prepare-trial-database.md', 'product-handoff.md', 'vps-07b-sql-migration.md', 'master-write-recovery.md', 'permission-cache-handoff.md')) { Copy-PackageGuide $name }
+    foreach ($name in @('laptop-product-trial.md', 'prepare-trial-database.md', 'product-handoff.md', 'vps-07b-sql-migration.md', 'master-write-recovery.md', 'permission-cache-handoff.md', 'catalog-lookup-cache-handoff.md')) { Copy-PackageGuide $name }
 
     $files = @(Get-ChildItem -LiteralPath $output -Recurse -File -Force | ForEach-Object {
         [ordered]@{ path = $_.FullName.Substring($output.Length + 1).Replace('\', '/'); length = $_.Length.ToString([Globalization.CultureInfo]::InvariantCulture); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }

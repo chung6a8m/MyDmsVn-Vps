@@ -713,6 +713,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
                 MYDMSVN_WEB_ORIGIN = $state.configuration.origin; MYDMSVN_WEB_JWT_ISSUER = $state.configuration.origin
                 MYDMSVN_WEB_JWT_AUDIENCE = ('mydmsvn-trial-' + $state.instanceId); MYDMSVN_WEB_JWT_ACTIVE_KID = 'trial-v1'; MYDMSVN_WEB_JWT_KEYS = ('trial-v1:' + $state.jwtKey)
                 MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'; MYDMSVN_CATALOG_ROWVERSION = 'enabled'; MYDMSVN_PERMISSION_GENERATION_SCHEMA = 'enabled'; MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA = 'enabled'; MYDMSVN_PERMISSION_CACHE = 'disabled'
+                MYDMSVN_CATALOG_LOOKUP_CACHE = 'disabled'; MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES = 'products'; MYDMSVN_CATALOG_LOOKUP_CACHE_SEARCH = 'disabled'; MYDMSVN_CATALOG_LOOKUP_CACHE_TTL_SECONDS = '120'; MYDMSVN_CATALOG_LOOKUP_CACHE_SIZE_MIB = '16'
                 MYDMSVN_WEB_OPERATION_MODE = 'web5'; MYDMSVN_WEB_DESKTOP_API = 'enabled'; MYDMSVN_WEB_SUPERUSER_USERNAME = $state.configuration.superuserUsername
                 MYDMSVN_WEB_SQL_CONNECTION_STRING = $state.configuration.sqlConnectionString; MYDMSVN_WEB6_RESEND_ELIGIBILITY = 'receipt-v1'
                 MYDMSVN_WEB6_CANDIDATE_ID = ('trial-' + $state.instanceId); MYDMSVN_WEB6_CANDIDATE_ROOT = (Join-Path $StateRoot 'audit')

@@ -434,7 +434,17 @@ jobs:
                 --logger "trx;LogFileName=cache02-baseline-$1.trx" --results-directory "$GITHUB_WORKSPACE"
             )
           }
+          benchmark_a3() {
+            (
+              cd src/MyDmsVn.Server.AspNetCoreHost
+              MYDMSVN_CACHE02_A3_SCHEMA="$1" dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+                -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheBenchmarkSqlTests' \
+                --logger "trx;LogFileName=cache02a3-benchmark-$1.trx" --results-directory "$GITHUB_WORKSPACE"
+            )
+          }
           baseline 19
+          bench19_status=0
+          benchmark_a3 19 || bench19_status=$?
           # Real dedicated operator identity, not the disposable sa exception.
           sql "GRANT VIEW SERVER STATE TO cache02_migration; GRANT VIEW ANY DEFINITION TO cache02_migration; GRANT VIEW SERVER PERFORMANCE STATE TO cache02_migration; USE [$existing]; ALTER ROLE db_owner ADD MEMBER cache02_migration;"
           export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02_migration;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
@@ -463,6 +473,8 @@ jobs:
           # Preserve generation diagnostics even if the baseline reveals a writer failure.
           baseline20_status=0
           (set -e; baseline 20) || baseline20_status=$?
+          bench20_status=0
+          benchmark_a3 20 || bench20_status=$?
           generation_status=0
           (
             cd src/MyDmsVn.Server.AspNetCoreHost
@@ -470,6 +482,13 @@ jobs:
               -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheGenerationSqlTests' \
               --logger "trx;LogFileName=cache02-generation.trx" --results-directory "$GITHUB_WORKSPACE"
           ) || generation_status=$?
+          races_status=0
+          (
+            cd src/MyDmsVn.Server.AspNetCoreHost
+            dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+              -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheSqlTests' \
+              --logger "trx;LogFileName=cache02a3-races.trx" --results-directory "$GITHUB_WORKSPACE"
+          ) || races_status=$?
           # Export available raw baseline even if another test fails.
           export CACHE02_BASELINE20_STATUS="$baseline20_status"
           export CACHE02_GENERATION_STATUS="$generation_status"
@@ -500,6 +519,24 @@ jobs:
           assert len(X.parse(xe / "writer-events.xml").findall(".//event")) > 0
           assert (xe / "contention.json").is_file()
           PY
+          test "$bench19_status" = 0
+          test "$bench20_status" = 0
+          test "$races_status" = 0
+      - name: Validate CACHE02A.3 raw benchmark and SQL races
+        if: always()
+        shell: bash
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02a3.py
+      - name: Preserve CACHE02A.3 raw qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02a3-product-qualification
+          path: |
+            cache02a3/**
+            cache02a3-*.trx
+          if-no-files-found: warn
       - name: Preserve CACHE02A.1 candidate SQL evidence
         if: always()
         uses: actions/upload-artifact@v6
