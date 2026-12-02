@@ -715,14 +715,16 @@ jobs:
           fresh=MyDmsVnVps07bCiCache02B2Fresh
           existing=MyDmsVnVps07bCiCache02B2Upgrade
           baseline=MyDmsVnVps07bCiCache02B2Baseline
+          perf21=MyDmsVnVps07bCiCache02B2Perf21
           sql() {
             docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
           }
-          for db in "$fresh" "$existing" "$baseline"; do sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"; done
+          for db in "$fresh" "$existing" "$baseline" "$perf21"; do sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"; done
           export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
           export MYDMSVN_CACHE02B2_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
           export MYDMSVN_CACHE02B2_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
           export MYDMSVN_CACHE02B2_BASELINE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$baseline}"
+          export MYDMSVN_CACHE02B2_PERF21_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$perf21}"
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_FRESH_SQL"
           if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-refusal.txt 2>&1; then exit 1; fi
           grep -Fq 'Migration.CatalogLookupWarehouseCandidateCiOnly:' cache02b2-refusal.txt
@@ -730,7 +732,8 @@ jobs:
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_UPGRADE_SQL"
           dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-before.txt
           VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_BASELINE_SQL" dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-baseline.txt
-          for db in "$existing" "$baseline"; do
+          VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_PERF21_SQL" dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-perf21.txt
+          for db in "$existing" "$baseline" "$perf21"; do
             sql "USE [$db]; WITH n AS (SELECT TOP (40) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Warehouses(Code,Name) SELECT CONCAT(N'B2-W',RIGHT(CONCAT('000',i),3)),CONCAT(N'Warehouse ',i) FROM n; INSERT dbo.Products(Code,Name,Unit) VALUES(N'B2-P001',N'Product 1',N'EA');"
           done
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
@@ -750,7 +753,7 @@ jobs:
           password="CiCache02B2@9$(openssl rand -hex 24)"
           echo "::add-mask::$password"
           sql "CREATE LOGIN cache02b2_runtime WITH PASSWORD='$password';"
-          for db in "$existing" "$baseline"; do
+          for db in "$existing" "$baseline" "$perf21"; do
             sql "USE [$db]; CREATE USER cache02b2_runtime FOR LOGIN cache02b2_runtime; CREATE USER cache02b2_migration WITHOUT LOGIN;"
             for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
               docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$db" -v WebRuntimeUser=cache02b2_runtime MigrationUser=cache02b2_migration < "deployment/sql/$grants"
@@ -758,6 +761,7 @@ jobs:
           done
           export MYDMSVN_CACHE02B2_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
           export MYDMSVN_CACHE02B2_BASELINE_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$baseline;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+          export MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$perf21;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
       - name: Validate CACHE02B.2 raw writer qualification

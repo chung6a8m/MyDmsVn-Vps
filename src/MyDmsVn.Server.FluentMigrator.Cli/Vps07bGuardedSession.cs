@@ -192,7 +192,7 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
     {
         var connection = new SqlConnectionStringBuilder(RunnerConnectionString);
         return IsEphemeralCiSql() && connection.InitialCatalog is
-            "MyDmsVnVps07bCiCache02B2Fresh" or "MyDmsVnVps07bCiCache02B2Upgrade";
+            "MyDmsVnVps07bCiCache02B2Fresh" or "MyDmsVnVps07bCiCache02B2Upgrade" or "MyDmsVnVps07bCiCache02B2Perf21";
     }
 
     private void VerifySchema9ValuationReadiness()

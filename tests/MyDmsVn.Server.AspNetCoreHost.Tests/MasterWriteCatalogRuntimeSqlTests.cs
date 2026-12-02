@@ -33,19 +33,33 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         await RunCatalogMutationMatrix(family, table, key, permissionFamily, productGeneration: false);
 
     internal static async Task RunCatalogMutationMatrix(
-        string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false)
+        string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false,
+        bool warehouseCandidate = false)
     {
         var token = TestContext.Current.CancellationToken;
-        var source = Environment.GetEnvironmentVariable(productGeneration ? "MYDMSVN_CACHE02_UPGRADE_SQL" : "MYDMSVN_RV02_UPGRADE_SQL");
+        if (warehouseCandidate)
+        {
+            Assert.False(productGeneration);
+            Assert.False(productCache);
+            Assert.Equal(("warehouses", "Warehouses", "WarehouseId", "Warehouses"), (family, table, key, permissionFamily));
+        }
+        var adminVariable = warehouseCandidate ? "MYDMSVN_CACHE02B2_UPGRADE_SQL" :
+            productGeneration ? "MYDMSVN_CACHE02_UPGRADE_SQL" : "MYDMSVN_RV02_UPGRADE_SQL";
+        var database = warehouseCandidate ? "MyDmsVnVps07bCiCache02B2Upgrade" :
+            productGeneration ? "MyDmsVnVps07bCiCatalogLookupUpgrade" : "MyDmsVnVps07bCiCatalogRvExisting";
+        var source = Environment.GetEnvironmentVariable(adminVariable);
         Assert.False(string.IsNullOrEmpty(source));
         var cs = new SqlConnectionStringBuilder(source) { Pooling = false };
-        Assert.Equal(productGeneration ? "MyDmsVnVps07bCiCatalogLookupUpgrade" : "MyDmsVnVps07bCiCatalogRvExisting", cs.InitialCatalog);
-        if (productGeneration)
-            _ = CatalogLookupCacheGenerationSqlTests.Connection("MYDMSVN_CACHE02_UPGRADE_SQL", cs.InitialCatalog, "sa");
+        Assert.Equal(database, cs.InitialCatalog);
+        if (productGeneration || warehouseCandidate)
+            _ = CatalogLookupCacheGenerationSqlTests.Connection(adminVariable, database, "sa");
         await using var oracle = new SqlConnection(cs.ConnectionString);
         await oracle.OpenAsync(token);
-        Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(oracle, token,
-            requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration)).IsCompatible);
+        if (warehouseCandidate)
+            Assert.NotNull(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(oracle, token));
+        else
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(oracle, token,
+                requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration)).IsCompatible);
         async Task<object?> Sql(string query, params (string Key, object Value)[] args)
         {
             await using var cmd = new SqlCommand(query, oracle);
@@ -68,20 +82,24 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             ("@actor", actor), ("@read", "Catalog." + permissionFamily + ".Read"),
             ("@write", "Catalog." + permissionFamily + ".Write"), ("@session", session));
         var epoch = (Guid)(await Sql("SELECT DeploymentEpoch FROM dbo.WebDeploymentState WHERE Id=1;"))!;
-        var runtimeSource = Environment.GetEnvironmentVariable(productGeneration ? "MYDMSVN_CACHE02_RUNTIME_SQL" : "MYDMSVN_RV02_RUNTIME_SQL");
+        var runtimeVariable = warehouseCandidate ? "MYDMSVN_CACHE02B2_RUNTIME_SQL" :
+            productGeneration ? "MYDMSVN_CACHE02_RUNTIME_SQL" : "MYDMSVN_RV02_RUNTIME_SQL";
+        var runtimeSource = Environment.GetEnvironmentVariable(runtimeVariable);
         Assert.False(string.IsNullOrEmpty(runtimeSource));
         var runtime = new SqlConnectionStringBuilder(runtimeSource) { Pooling = false };
         Assert.Equal(cs.InitialCatalog, runtime.InitialCatalog);
-        var runtimeLogin = productGeneration ? "cache02_runtime" : "rv18_runtime";
+        var runtimeLogin = warehouseCandidate ? "cache02b2_runtime" : productGeneration ? "cache02_runtime" : "rv18_runtime";
         Assert.Equal(runtimeLogin, runtime.UserID);
-        if (productGeneration)
-            _ = CatalogLookupCacheGenerationSqlTests.Connection("MYDMSVN_CACHE02_RUNTIME_SQL", cs.InitialCatalog, runtimeLogin);
-        await new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true, requireDesktopApi: true, requireCatalogLookupGeneration: productGeneration)
-            .ValidateAsync(runtime.ConnectionString, token);
-        // Verify native schema admission through the actual runtime login,
-        // not just the elevated SQL oracle.
-        Assert.True((await new SqlWeb5SchemaCompatibilityChecker(runtime.ConnectionString,
-            requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration).CheckAsync(token)).IsCompatible);
+        if (productGeneration || warehouseCandidate)
+            _ = CatalogLookupCacheGenerationSqlTests.Connection(runtimeVariable, database, runtimeLogin);
+        await new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true, requireDesktopApi: true,
+            requireCatalogLookupGeneration: productGeneration || warehouseCandidate).ValidateAsync(runtime.ConnectionString, token);
+        // A CI candidate may exercise the real HTTP pipeline through the test
+        // fixture, but the production admission gate MUST still refuse schema21.
+        var admitted = await new SqlWeb5SchemaCompatibilityChecker(runtime.ConnectionString,
+            requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration || warehouseCandidate).CheckAsync(token);
+        if (warehouseCandidate) Assert.Equal(SchemaCompatibilityStatus.TooNew, admitted.Status);
+        else Assert.True(admitted.IsCompatible);
         var live = (runtime.ConnectionString, CurrentUser.Authenticated(actor, user, user, true), session);
         var prefix = "/api/v1/catalog/" + family;
         var kind = "Catalog." + family;
@@ -155,14 +173,17 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             var data = (await Json(context, HttpStatusCode.OK)).GetProperty("data");
             Assert.Equal(CatalogRowVersion.Capability, data.GetProperty("catalogConcurrency").GetString());
         }
-        var markerBefore = productGeneration
-            ? (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!
-            : 0L;
+        var markerSql = warehouseCandidate ? "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='warehouses';" :
+            "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';";
+        var markerBefore = productGeneration || warehouseCandidate ? (long)(await Sql(markerSql))! : 0L;
+        var productBeforeCandidate = warehouseCandidate
+            ? (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))! : 0L;
         async Task Marker(int expected)
         {
-            if (productGeneration)
-                Assert.Equal(markerBefore + expected,
-                    (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
+            if (productGeneration || warehouseCandidate)
+                Assert.Equal(markerBefore + expected, (long)(await Sql(markerSql))!);
+            if (warehouseCandidate)
+                Assert.Equal(productBeforeCandidate, (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
         await AssertLookup(first, false);
         await AssertLookup(second, false);
@@ -176,7 +197,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         await Marker(1);
         await AssertLookup(first, true, "initial");
         await AssertLookup(second, true, "initial");
-        if (productGeneration)
+        if (productGeneration || warehouseCandidate)
         {
             // F67-07: Master Write does not replay a successful mutation response.
             // Snapshot the committed rows independently of the HTTP response.
@@ -186,7 +207,10 @@ SELECT (SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTarg
                PublicProof,ResultId,ExpiresAtUtc
         FROM dbo.MasterWriteJournal WHERE ActorUserId=@actor
         ORDER BY OperationId FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@actor", actor)));
-            async Task<string> ProductSnapshot() => Assert.IsType<string>(await Sql(@"
+            async Task<string> ProductSnapshot() => Assert.IsType<string>(await Sql(warehouseCandidate ? @"
+SELECT (SELECT WarehouseId,Code,Name,Address,IsActive,CreatedAtUtc,CreatedByUserId,
+               UpdatedAtUtc,UpdatedByUserId,RowVersion
+        FROM dbo.Warehouses WHERE WarehouseId=@id FOR JSON PATH, INCLUDE_NULL_VALUES);" : @"
 SELECT (SELECT ProductId,Code,Name,Unit,IsActive,CreatedAtUtc,CreatedByUserId,
                UpdatedAtUtc,UpdatedByUserId,RowVersion
         FROM dbo.Products WHERE ProductId=@id FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@id", id)));
@@ -197,7 +221,7 @@ WHERE OperationId=@operation AND DeploymentEpoch=@epoch AND ActorUserId=@actor
 AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND ResultId=@result;",
                 ("@operation", createId), ("@epoch", epoch), ("@actor", actor),
                 ("@kind", kind + ".Create"), ("@proof", Convert.FromHexString(createProof)), ("@result", id)));
-            Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.Products WHERE Code=@code;", ("@code", code)));
+            Assert.Equal(1, await Sql($"SELECT COUNT(*) FROM dbo.{table} WHERE Code=@code;", ("@code", code)));
             var journalBefore = await JournalSnapshot();
             var productBefore = await ProductSnapshot();
             async Task AssertCreateUnchanged()
@@ -206,10 +230,10 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
                 Assert.Equal(journalBefore, await JournalSnapshot());
                 Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@operation;", ("@operation", createId)));
                 Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;", ("@operation", createId)));
-                Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.Products WHERE Code=@code;", ("@code", code)));
+                Assert.Equal(1, await Sql($"SELECT COUNT(*) FROM dbo.{table} WHERE Code=@code;", ("@code", code)));
                 Assert.Equal(productBefore, await ProductSnapshot());
                 Assert.Equal(v1, CatalogRowVersion.Encode(Assert.IsType<byte[]>(await Sql(
-                    "SELECT RowVersion FROM dbo.Products WHERE ProductId=@id;", ("@id", id)))));
+                    $"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))));
             }
             await AssertCreateUnchanged();
             using (var sameCreate = await Send(second, "Create", null, createId, createBody, null))

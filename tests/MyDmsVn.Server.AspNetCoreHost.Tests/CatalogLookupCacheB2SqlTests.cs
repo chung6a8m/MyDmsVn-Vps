@@ -26,10 +26,13 @@ public sealed class CatalogLookupCacheB2SqlTests
     private const string Fresh = "MyDmsVnVps07bCiCache02B2Fresh";
     private const string Upgrade = "MyDmsVnVps07bCiCache02B2Upgrade";
     private const string Baseline = "MyDmsVnVps07bCiCache02B2Baseline";
+    private const string Perf21 = "MyDmsVnVps07bCiCache02B2Perf21";
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static string Admin(string db) => Admission.Connection(
-        db == Fresh ? "MYDMSVN_CACHE02B2_FRESH_SQL" : db == Upgrade ? "MYDMSVN_CACHE02B2_UPGRADE_SQL" : "MYDMSVN_CACHE02B2_BASELINE_SQL", db, "sa");
-    private static string Runtime(string db) => Admission.Connection(db == Upgrade ? "MYDMSVN_CACHE02B2_RUNTIME_SQL" : "MYDMSVN_CACHE02B2_BASELINE_RUNTIME_SQL",
+        db == Fresh ? "MYDMSVN_CACHE02B2_FRESH_SQL" : db == Upgrade ? "MYDMSVN_CACHE02B2_UPGRADE_SQL" :
+        db == Perf21 ? "MYDMSVN_CACHE02B2_PERF21_SQL" : "MYDMSVN_CACHE02B2_BASELINE_SQL", db, "sa");
+    private static string Runtime(string db) => Admission.Connection(db == Upgrade ? "MYDMSVN_CACHE02B2_RUNTIME_SQL" :
+        db == Perf21 ? "MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL" : "MYDMSVN_CACHE02B2_BASELINE_RUNTIME_SQL",
         db, "cache02b2_runtime", pooling: true);
     private static Task<long> Generation(SqlConnection db, string family, SqlTransaction? tx = null) =>
         Admission.Scalar<long>(db, family == "products" ?
@@ -257,20 +260,87 @@ public sealed class CatalogLookupCacheB2SqlTests
     }
 
     [Fact]
+    public async Task ActualWarehouseJournalConflictReplayAndRollbackPreserveBothMarkers() =>
+        await MasterWriteCatalogRuntimeSqlTests.RunCatalogMutationMatrix(
+            "warehouses", "Warehouses", "WarehouseId", "Warehouses", productGeneration: false, warehouseCandidate: true);
+
+    [Fact]
+    public async Task WarehouseMarkerContentionRollbackAndReverseFamilyIsolation()
+    {
+        await using var oracle = new SqlConnection(Admin(Upgrade));
+        await using var first = new SqlConnection(Runtime(Upgrade));
+        await using var second = new SqlConnection(Runtime(Upgrade));
+        await oracle.OpenAsync(Token);
+        await first.OpenAsync(Token);
+        await second.OpenAsync(Token);
+        var firstSpid = await Admission.Scalar<int>(first, "SELECT CONVERT(int,@@SPID);", Token);
+        var secondSpid = await Admission.Scalar<int>(second, "SELECT CONVERT(int,@@SPID);", Token);
+        var p = await Generation(oracle, "products");
+        var w = await Generation(oracle, "warehouses");
+        using (var reverse = first.BeginTransaction())
+        {
+            Assert.Equal(1, await Exec(first, "UPDATE dbo.Products SET Name=Name WHERE Code=N'B2-P001';", reverse));
+            Assert.Equal(1, await Exec(second, "UPDATE dbo.Warehouses SET Name=Name WHERE Code=N'B2-W001';"));
+            reverse.Rollback();
+        }
+        Assert.Equal(p, await Generation(oracle, "products"));
+        Assert.Equal(w+1, await Generation(oracle, "warehouses"));
+        w++;
+        using var tx = first.BeginTransaction();
+        Assert.Equal(1, await Exec(first, "UPDATE dbo.Warehouses SET Name=N'Uncommitted' WHERE Code=N'B2-W001';", tx));
+        var start = Stopwatch.GetTimestamp();
+        var pending = Exec(second, "UPDATE dbo.Warehouses SET Name=Name WHERE Code=N'B2-W002';");
+        string? wait = null;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!pending.IsCompleted)
+            {
+                using var cmd = new SqlCommand("SELECT wait_type FROM sys.dm_exec_requests WHERE session_id=@waiter AND blocking_session_id=@owner;", oracle);
+                cmd.Parameters.AddWithValue("@waiter", secondSpid);
+                cmd.Parameters.AddWithValue("@owner", firstSpid);
+                wait = await cmd.ExecuteScalarAsync(deadline.Token) as string;
+                if (wait?.StartsWith("LCK_M_", StringComparison.Ordinal) == true) break;
+                await Task.Delay(20, deadline.Token);
+            }
+            Assert.NotNull(wait);
+            Assert.StartsWith("LCK_M_", wait, StringComparison.Ordinal);
+            Assert.False(pending.IsCompleted);
+        }
+        finally { if (tx.Connection != null) tx.Rollback(); }
+        Assert.Equal(1, await pending);
+        Assert.Equal(w+1, await Generation(oracle, "warehouses"));
+        Assert.Equal(p, await Generation(oracle, "products"));
+        Assert.Equal("Warehouse 1", await Admission.Scalar<string>(oracle, "SELECT Name FROM dbo.Warehouses WHERE Code=N'B2-W001';", Token));
+        Save("warehouse-contention.json", new {firstSpid, secondSpid, wait, generationBefore=w, generationAfter=w+1,
+            productGeneration=p, firstRolledBack=true, secondCommitted=true, elapsedMs=Stopwatch.GetElapsedTime(start).TotalMilliseconds});
+    }
+
+    [Fact]
     public async Task PairedWarehouseWriterPerformanceWithCommittedUpdates()
     {
         const int warmup=50, count=400;
         await using var baseline=new SqlConnection(Admin(Baseline));
-        await using var candidate=new SqlConnection(Admin(Upgrade));
+        await using var candidate=new SqlConnection(Admin(Perf21));
         await baseline.OpenAsync(Token);
         await candidate.OpenAsync(Token);
-        var rounds=new List<object>();
+        const string fixtureSql = "SELECT (SELECT WarehouseId,Code,Name,Address,IsActive FROM dbo.Warehouses ORDER BY WarehouseId FOR JSON PATH, INCLUDE_NULL_VALUES);";
+        var baselineFixture = await Admission.Scalar<string>(baseline, fixtureSql, Token);
+        var candidateFixture = await Admission.Scalar<string>(candidate, fixtureSql, Token);
+        Assert.Equal(baselineFixture, candidateFixture);
+        Assert.Equal(40, await Admission.Scalar<int>(baseline, "SELECT COUNT(*) FROM dbo.Warehouses;", Token));
+        Assert.Equal(SqlSchemaDefinitionFingerprint.Schema20, await SqlSchemaDefinitionFingerprint.ReadAsync(baseline, Token));
+        var fingerprint = await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(candidate, Token);
+        Assert.NotNull(fingerprint);
+        Save("writer-fixtures.json", new {baseline = JsonDocument.Parse(baselineFixture).RootElement,
+            candidate = JsonDocument.Parse(candidateFixture).RootElement, schema20 = SqlSchemaDefinitionFingerprint.Schema20, schema21 = fingerprint});
         for(var round=1;round<=3;round++)
         {
             foreach(var schema in round%2==1?new[]{20,21}:new[]{21,20})
             {
                 var oracle=schema==20?baseline:candidate;
-                await using var db=new SqlConnection(Runtime(schema==20?Baseline:Upgrade));
+                await using var db=new SqlConnection(Runtime(schema==20?Baseline:Perf21));
                 await db.OpenAsync(Token);
                 var p=await Generation(oracle,"products");
                 var w=schema==21?await Generation(oracle,"warehouses"):-1;

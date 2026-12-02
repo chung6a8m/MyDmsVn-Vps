@@ -511,21 +511,22 @@ WHERE o.is_ms_shipped=0 AND o.parent_object_id=0 AND p.permission_name IN
             await binding.ExecuteNonQueryAsync();
         }
 
-        async Task<int> NewId(string sql, string code)
+        async Task<int> NewId(string sql, string code, string? name = null)
         {
             using var command = new SqlCommand(sql, connection, transaction);
             command.Parameters.Add("@code", SqlDbType.NVarChar, 32).Value = code;
+            if (name != null) command.Parameters.Add("@name", SqlDbType.NVarChar, 256).Value = name;
             return Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
         }
 
         var customer = await NewId("INSERT dbo.Customers(Code,Name) OUTPUT INSERTED.CustomerId VALUES (@code,N'CI Customer');", "CI-CUST");
-        var warehouse = await NewId(CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Warehouse'"), "CI-WH");
+        var warehouse = await NewId(CatalogBootstrapWarehouseSql.InsertReturningId, "CI-WH", "CI Warehouse");
         // Two additional independently seeded stock keys, never existing SQL
         // rows: used only by the disposable multiwarehouse/fractional-cost oracle.
         var fractionalWarehouseA = await NewId(
-            CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Fractional A'"), "CI-WH-A");
+            CatalogBootstrapWarehouseSql.InsertReturningId, "CI-WH-A", "CI Fractional A");
         var fractionalWarehouseB = await NewId(
-            CatalogBootstrapWarehouseSql.InsertReturningId.Replace("@name", "N'CI Fractional B'"), "CI-WH-B");
+            CatalogBootstrapWarehouseSql.InsertReturningId, "CI-WH-B", "CI Fractional B");
         var employee = await NewId("INSERT dbo.Employees(Code,Name) OUTPUT INSERTED.EmployeeId VALUES (@code,N'CI Employee');", "CI-EMP");
         var product = await NewId(CatalogBootstrapProductSql.InsertReturningId, "CI-PROD");
         transaction.Commit();
