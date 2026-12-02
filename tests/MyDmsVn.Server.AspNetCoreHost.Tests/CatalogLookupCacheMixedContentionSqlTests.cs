@@ -23,6 +23,39 @@ public sealed class CatalogLookupCacheMixedContentionSqlTests
     private const string DirectCode = "CACHE02-B001";
     private const string JournalCode = "CACHE02-B002";
 
+    // A DMV may have no matching session/request during asynchronous startup.
+    // Normalize only that SQL NULL result; malformed/non-array JSON still fails.
+    private const string RequestSnapshotSql = @"SELECT COALESCE((SELECT r.session_id AS sessionId,r.blocking_session_id AS blockingSessionId,
+r.wait_type AS waitType,r.wait_time AS waitMs,r.wait_resource AS waitResource,r.transaction_id AS transactionId,s.program_name AS application
+FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
+WHERE s.program_name IN(@direct,@probe,@journal) ORDER BY r.session_id FOR JSON PATH, INCLUDE_NULL_VALUES), N'[]');";
+
+    private const string LockSnapshotSql = @"SELECT COALESCE((SELECT l.request_session_id AS sessionId,s.program_name AS application,
+l.resource_type AS resourceType,l.resource_subtype AS resourceSubtype,l.resource_database_id AS databaseId,
+l.resource_associated_entity_id AS resourceId,l.resource_description AS description,l.request_mode AS mode,
+l.request_status AS status,l.request_owner_type AS ownerType,l.request_owner_id AS ownerId,
+CAST(CASE WHEN l.resource_database_id=DB_ID() AND
+((l.resource_type='OBJECT' AND l.resource_associated_entity_id=OBJECT_ID(N'dbo.CatalogLookupGeneration'))
+OR (l.resource_type IN('KEY','PAGE','RID','HOBT') AND l.resource_associated_entity_id IN
+(SELECT hobt_id FROM sys.partitions WHERE object_id=OBJECT_ID(N'dbo.CatalogLookupGeneration'))))
+THEN 1 ELSE 0 END AS bit) AS isMarker
+FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id=l.request_session_id
+WHERE s.program_name IN(@direct,@probe,@journal) ORDER BY l.request_session_id,l.resource_associated_entity_id,l.request_mode
+FOR JSON PATH, INCLUDE_NULL_VALUES), N'[]');";
+
+    private static async Task<JsonElement> Snapshot(
+        SqlConnection oracle, string statement, string directApp, string probeApp, string journalApp, CancellationToken ct)
+    {
+        using var cmd = new SqlCommand(statement, oracle) { CommandTimeout = 10 };
+        cmd.Parameters.AddWithValue("@direct", directApp);
+        cmd.Parameters.AddWithValue("@probe", probeApp);
+        cmd.Parameters.AddWithValue("@journal", journalApp);
+        var json = Assert.IsType<string>(await cmd.ExecuteScalarAsync(ct));
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(JsonValueKind.Array, document.RootElement.ValueKind);
+        return document.RootElement.Clone();
+    }
+
     [Fact]
     public async Task DirectWriterJournalWriterAndCommittedProbeContendOnSameMarker()
     {
@@ -35,6 +68,18 @@ public sealed class CatalogLookupCacheMixedContentionSqlTests
         var database = await Fixture.Scalar<int>(oracle, "SELECT CONVERT(int, DB_ID());", token);
         var markerResources = await Fixture.Scalar<string>(oracle, @"SELECT (SELECT object_id,index_id,partition_number,hobt_id
 FROM sys.partitions WHERE object_id=OBJECT_ID(N'dbo.CatalogLookupGeneration') ORDER BY index_id,partition_number FOR JSON PATH);", token);
+        // Real-SQL regression: use the exact polling queries and fresh application
+        // tags that have never opened a connection. Both empty observations must
+        // be valid JSON arrays, not lock proof. Keep this within the existing Fact.
+        var emptyApp = "cache02empty_" + Guid.NewGuid().ToString("N");
+        var emptyRequests = await Snapshot(oracle, RequestSnapshotSql,
+            emptyApp + "_direct", emptyApp + "_probe", emptyApp + "_journal", token);
+        var emptyLocks = await Snapshot(oracle, LockSnapshotSql,
+            emptyApp + "_direct", emptyApp + "_probe", emptyApp + "_journal", token);
+        await Perf.WriteJson("empty-dmv-snapshot.json", new { applicationPrefix = emptyApp, requests = emptyRequests, locks = emptyLocks }, token);
+        Assert.Empty(emptyRequests.EnumerateArray());
+        Assert.Empty(emptyLocks.EnumerateArray());
+
         var username = "cache02-focused-actor";
         var session = Guid.NewGuid();
         async Task<object?> Sql(string query, params (string Name, object Value)[] values)
@@ -98,16 +143,6 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 JsonElement matched = default;
                 bool waitProved = false;
                 long probeStart = 0, journalStart = 0;
-                async Task<JsonElement> Snapshot(string statement, CancellationToken ct)
-                {
-                    using var cmd = new SqlCommand(statement, oracle) { CommandTimeout = 10 };
-                    cmd.Parameters.AddWithValue("@direct", directApp);
-                    cmd.Parameters.AddWithValue("@probe", probeApp);
-                    cmd.Parameters.AddWithValue("@journal", journalApp);
-                    var json = Assert.IsType<string>(await cmd.ExecuteScalarAsync(ct));
-                    using var document = JsonDocument.Parse(json);
-                    return document.RootElement.Clone();
-                }
                 async Task<long> Probe()
                 {
                     await using var connection = new SqlConnection(probeConnection);
@@ -151,22 +186,8 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                     deadline.CancelAfter(TimeSpan.FromSeconds(8));
                     while (true)
                     {
-                        requests = await Snapshot(@"SELECT (SELECT r.session_id AS sessionId,r.blocking_session_id AS blockingSessionId,
-r.wait_type AS waitType,r.wait_time AS waitMs,r.wait_resource AS waitResource,r.transaction_id AS transactionId,s.program_name AS application
-FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id=r.session_id
-WHERE s.program_name IN(@direct,@probe,@journal) ORDER BY r.session_id FOR JSON PATH, INCLUDE_NULL_VALUES);", deadline.Token);
-                        locks = await Snapshot(@"SELECT (SELECT l.request_session_id AS sessionId,s.program_name AS application,
-l.resource_type AS resourceType,l.resource_subtype AS resourceSubtype,l.resource_database_id AS databaseId,
-l.resource_associated_entity_id AS resourceId,l.resource_description AS description,l.request_mode AS mode,
-l.request_status AS status,l.request_owner_type AS ownerType,l.request_owner_id AS ownerId,
-CAST(CASE WHEN l.resource_database_id=DB_ID() AND
-((l.resource_type='OBJECT' AND l.resource_associated_entity_id=OBJECT_ID(N'dbo.CatalogLookupGeneration'))
-OR (l.resource_type IN('KEY','PAGE','RID','HOBT') AND l.resource_associated_entity_id IN
-(SELECT hobt_id FROM sys.partitions WHERE object_id=OBJECT_ID(N'dbo.CatalogLookupGeneration'))))
-THEN 1 ELSE 0 END AS bit) AS isMarker
-FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id=l.request_session_id
-WHERE s.program_name IN(@direct,@probe,@journal) ORDER BY l.request_session_id,l.resource_associated_entity_id,l.request_mode
-FOR JSON PATH, INCLUDE_NULL_VALUES);", deadline.Token);
+                        requests = await Snapshot(oracle, RequestSnapshotSql, directApp, probeApp, journalApp, deadline.Token);
+                        locks = await Snapshot(oracle, LockSnapshotSql, directApp, probeApp, journalApp, deadline.Token);
                         foreach (var owner in locks.EnumerateArray().Where(row =>
                             row.GetProperty("sessionId").GetInt32() == directId &&
                             row.GetProperty("databaseId").GetInt32() == database &&
