@@ -131,7 +131,7 @@ and DMV blocking gates; cold/warm exercise the optimized reader and expect
 its shared application identity. The separate-connection mixed blocks are
 same-HEAD protocol/performance controls.
 The candidate must remain HOLD until exact-head CI, recovery and raw evidence
-are verified and repeated untraced latency supports a performance disposition.
+are verified and repeated untraced latency supports an explicit performance disposition. [OWN-VPS-09](../decisions/OWN-VPS-09.md) records the scoped Owner acceptance of the measured F66-PERF trade-off; it does not establish exact-HEAD CI or package acceptance.
 
 ### 5.3. SQL authorization và DI
 
@@ -167,7 +167,7 @@ SQL tests phải dùng restricted runtime principal và một writer độc lậ
 
 Đo off/cold/warm trên cùng dữ liệu và cùng HEAD: p50/p95/p99 HTTP, snapshot/probe SQL count, logical reads/CPU, thời gian khóa và Security write contention, hit/miss/bypass, RAM/GC. Tách chi phí session khỏi phần snapshot. Với một cặp user/key đã warm, không có mutation/eviction/error, N checks phải có N freshness probes và 0 lần chạy raw snapshot query. Các session/transaction authorization khác vẫn chạy như thiết kế.
 
-Nếu số đo chưa chứng minh lợi ích, giữ opt-in mặc định tắt và ghi rõ kết quả; không bỏ freshness để làm benchmark đẹp. Bất kỳ sai quyết định quyền, race hoặc SQL regression thực tế phải được sửa trước khi merge increment tương ứng, không chuyển thành technical debt được chấp nhận.
+Nếu số đo chưa chứng minh lợi ích, giữ opt-in mặc định tắt và ghi rõ kết quả; không bỏ freshness để làm benchmark đẹp. Bất kỳ sai quyết định quyền, race hoặc SQL regression về tính đúng đắn thực tế phải được sửa trước khi merge increment tương ứng, không chuyển thành technical debt được chấp nhận. Chỉ riêng đánh đổi hiệu năng F66-PERF đã đo và ghi tại [OWN-VPS-09](../decisions/OWN-VPS-09.md) được Owner chấp thuận có phạm vi; không suy rộng sang regression khác hoặc bật mặc định.
 
 ## 8. Tham chiếu
 
