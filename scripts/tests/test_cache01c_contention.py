@@ -101,6 +101,18 @@ class ContentionTraceTests(unittest.TestCase):
             reconcile_calls(calls, events[:-1], ("raw", "probe"))
         with self.assertRaises(ValueError):
             reconcile_calls(calls, events + [events[0]], ("raw", "probe"))
+        with self.assertRaises(ValueError):
+            reconcile_calls(calls, events + [event(8, "probe", "SELECT * FROM dbo.Users AS u", 59)], ("raw", "probe"))
+        for call in calls:
+            call["application"] = "probe"
+            call["sessionId"] = 59
+        reused = [event(5, "probe", probe, 59), event(6, "probe", "SELECT * FROM dbo.Users AS u", 59),
+                  event(7, "probe", probe, 59)]
+        result, _ = reconcile_calls(calls, reused, ("raw", "probe"))
+        self.assertEqual([59, 59, 59], [c["statementSessionId"] for c in result])
+        calls[1]["sessionId"] = 60
+        with self.assertRaises(ValueError):
+            reconcile_calls(calls, reused, ("raw", "probe"))
 
     def test_nearest_rank_is_explicit(self):
         self.assertEqual(19, distribution(list(range(1, 21)))["p95Ms"])

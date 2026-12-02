@@ -192,12 +192,21 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
         public Task<long> ReadCurrentAsync(CancellationToken token) => reader.Count(() => inner.ReadCurrentAsync(token));
         public Task<PermissionSnapshot> GetSnapshotAsync(int id, string key, CancellationToken token)
             => raw.Count(() => inner.GetSnapshotAsync(id, key, token), token);
-        public ValueTask ReleaseConnectionAsync() => inner.ReleaseConnectionAsync();
+        internal Action? Released;
+        public async ValueTask ReleaseConnectionAsync()
+        {
+            await inner.ReleaseConnectionAsync();
+            Released?.Invoke();
+        }
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     private static CachedPermissionStore Reused(Fixture f, PermissionSnapshotMemoryCache memory)
-        => new(() => f.Reader.CreateCheckSession(f.Raw), memory);
+    {
+        var raw = f.Raw;
+        var reader = f.Reader;
+        return new(() => reader.CreateCheckSession(raw), memory);
+    }
 
     [Fact]
     public async Task OldPermissionFillAcrossCommittedRevoke()
@@ -235,6 +244,81 @@ SELECT CONVERT(int,SCOPE_IDENTITY());", ("@name", Name));
         Assert.False(memory.TryGet(memory.CreateKey(await f.Generation(), id, Key), out _));
         await Check(f, cache, id, f.Name + "-RACE", false);
         Assert.Equal(3, raw.Calls);
+
+        // A deterministic, real-SQL waiter crossing a grant must relinquish
+        // its only pool slot before waiting, reopen for the required probe,
+        // bypass exactly once, and dispose on completion.
+        await VerifyWaiterReleasesSqlLease(f, id);
+    }
+
+    private static async Task VerifyWaiterReleasesSqlLease(Fixture f, int id)
+    {
+        var connection = new SqlConnectionStringBuilder(f.Runtime)
+        {
+            Pooling = true, MaxPoolSize = 1, Enlist = false,
+            ApplicationIntent = ApplicationIntent.ReadWrite,
+            ApplicationName = "cache01-waiter-" + Guid.NewGuid().ToString("N")
+        }.ConnectionString;
+        var sql = new SqlIdentityStore(new SqlConnectionFactory(connection));
+        var probe = new SqlPermissionGenerationReader(connection);
+        var raw = new CountingStore(sql);
+        var reader = new CountingReader(probe);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CountedSession? observed = null;
+        using var memory = new PermissionSnapshotMemoryCache(new(true));
+        var store = new CachedPermissionStore(() =>
+        {
+            observed = new CountedSession(probe.CreateCheckSession(sql), raw, reader)
+            {
+                Released = () => released.TrySetResult()
+            };
+            return observed;
+        }, memory);
+        var old = await f.Generation();
+        var gate = memory.Gate(memory.CreateKey(old, id, Key));
+        await gate.WaitAsync(f.Token);
+        Task<PermissionSnapshot>? waiter = null;
+        try
+        {
+            waiter = store.GetSnapshotAsync(id, Key, f.Token);
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(10), f.Token);
+            Assert.False(waiter.IsCompleted);
+            Assert.NotNull(observed);
+            Assert.Null(observed!.SessionId);
+            Assert.Equal(1, reader.Calls);
+            Assert.Equal(0, raw.Calls);
+            // This uses the same one-slot pool as the waiting check. A leaked
+            // lease would make this open hit its bounded cancellation timeout.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(f.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            await using (var spare = new SqlConnection(connection))
+            {
+                await spare.OpenAsync(deadline.Token);
+                Assert.Equal(ConnectionState.Open, spare.State);
+            }
+            Assert.Equal(1, await f.SetGrant(id, true));
+            Assert.True(await f.Generation() > old);
+        }
+        finally { gate.Release(); }
+        Assert.True((await waiter!.WaitAsync(TimeSpan.FromSeconds(15), f.Token)).DirectDecision);
+        Assert.Equal(2, reader.Calls);
+        Assert.Equal(1, raw.Calls);
+        Assert.Null(observed!.SessionId);
+        Assert.False(memory.TryGet(memory.CreateKey(await f.Generation(), id, Key), out _));
+
+        // Ambient callers retain the historical separate connection path.
+        // The committed probe itself must not enlist.
+        using (var ambient = new System.Transactions.TransactionScope(
+            System.Transactions.TransactionScopeOption.RequiresNew,
+            System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var session = probe.CreateCheckSession(sql);
+            Assert.IsType<SeparatePermissionCheckSession>(session);
+            Assert.Equal(await f.Generation(), await session.ReadCurrentAsync(f.Token));
+            ambient.Complete();
+        }
+        using var poolKey = new SqlConnection(connection);
+        SqlConnection.ClearPool(poolKey);
     }
 
     [Fact]
@@ -452,11 +536,11 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
         services.Replace(ServiceDescriptor.Scoped<IPermissionStore>(provider =>
         {
             var raw = provider.GetRequiredService<SqlIdentityStore>();
-            return enabled
-                ? new CachedPermissionStore(
-                    () => new ObservedSession(new SqlPermissionGenerationReader(connection).CreateCheckSession(raw), counts),
-                    provider.GetRequiredService<PermissionSnapshotMemoryCache>())
-                : new ObservedRaw(raw, counts);
+            if (!enabled) return new ObservedRaw(raw, counts);
+            var reader = (SqlPermissionGenerationReader)provider.GetRequiredService<IPermissionGenerationReader>();
+            return new CachedPermissionStore(
+                () => new ObservedSession(reader.CreateCheckSession(raw), counts),
+                provider.GetRequiredService<PermissionSnapshotMemoryCache>());
         }));
         services.Replace(ServiceDescriptor.Scoped<IWebAuthSessionStore>(provider =>
             new ObservedSessions(ActivatorUtilities.CreateInstance<SqlWebAuthSessionStore>(provider), counts)));

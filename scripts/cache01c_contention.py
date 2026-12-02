@@ -12,7 +12,8 @@ import xml.etree.ElementTree as ET
 
 
 BLOCKS = {"u0": (False, False), "p0": (True, False), "u1": (False, True), "p1": (True, True),
-          "ru0": (False, False), "rp0": (True, False), "ru1": (False, True), "rp1": (True, True)}
+          "ru0": (False, False), "rp0": (True, False), "ru1": (False, True), "rp1": (True, True),
+          "rp2": (True, False), "p2": (True, False), "ru2": (False, False), "u2": (False, False)}
 
 
 def require(condition, message):
@@ -110,8 +111,11 @@ def reconcile_calls(calls, events, apps):
         ("raw", apps[0], "FROM dbo.Users AS u"),
         ("probe", apps[1], "FROM dbo.SecurityAuthorizationGeneration WITH (READCOMMITTEDLOCK)"),
     ):
-        expected_apps = {c.get("application") or app for c in by_kind[family]}
-        matched = [e for e in events if field(e, "action", "client_app_name") in expected_apps and
+        # Both known reader apps are in the capture. Do not silently drop
+        # matching statements that arrive under the wrong app identity.
+        require(all((c.get("application") or app) in apps for c in by_kind[family]),
+                "Unknown ledger application")
+        matched = [e for e in events if field(e, "action", "client_app_name") in apps and
                    e.attrib["name"] in ("sql_statement_completed", "sp_statement_completed") and
                    statement.lower() in (field(e, "data", "statement") or "").lower()]
         adhoc = [e for e in matched if e.attrib["name"] == "sql_statement_completed"]
@@ -278,8 +282,18 @@ def main():
     shas = {r["sourceSha"] for r in reports}
     if len(shas) != 1 or None in shas or (os.environ.get("GITHUB_SHA") and shas != {os.environ["GITHUB_SHA"]}):
         errors.append("All blocks must identify one actual CI checkout")
-    summary = {"validationPassed": not errors, "blocks": reports, "errors": errors,
-               "limits": "Untraced timings are the comparison; traced timings include instrumentation. XE waits are observed non-preemptive completed worker waits, assigned only to unambiguous call windows; not additive wall time. Zero observed waits is not proof of no waits. 36 reader samples per mode per block; not a production SLO."}
+    # Report both repetitions separately, without treating timing as an
+    # invented absolute SLO or hiding a regression by averaging repetitions.
+    by_label = {block["label"]: block for block in reports}
+    comparisons = []
+    for baseline, candidate in (("u0", "ru0"), ("p0", "rp0"), ("u2", "ru2"), ("p2", "rp2")):
+        if baseline not in by_label or candidate not in by_label:
+            continue
+        old, new = by_label[baseline], by_label[candidate]
+        comparisons.append({"baseline": baseline, "candidate": candidate, "pooling": new["pooling"],
+                            "baselineModes": old["modes"], "candidateModes": new["modes"]})
+    summary = {"validationPassed": not errors, "blocks": reports, "comparisons": comparisons, "errors": errors,
+               "limits": "Untraced timings are the comparison; traced timings include instrumentation. XE waits are observed non-preemptive completed worker waits, assigned only to unambiguous call windows; not additive wall time. Zero observed waits is not proof of no waits. 36 reader samples per mode per block; two untraced repetitions per pooling mode in opposite baseline/candidate order; not a production SLO."}
     (args.directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     for block in reports:
         print("CACHE01C_CONTENTION_BLOCK: " + json.dumps(block, separators=(",", ":")))

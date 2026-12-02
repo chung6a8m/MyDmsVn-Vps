@@ -44,6 +44,12 @@ public sealed class PermissionCacheConcurrentSqlTests(ITestOutputHelper output)
         await RunWorkload("rp0", pooling: true, diagnose: false, reuse: true);
         await RunWorkload("ru1", pooling: false, diagnose: true, reuse: true);
         await RunWorkload("rp1", pooling: true, diagnose: true, reuse: true);
+        // Repeat untraced comparisons with the optimized block first. This
+        // partially counterbalances the original fixed baseline-first order.
+        await RunWorkload("rp2", pooling: true, diagnose: false, reuse: true);
+        await RunWorkload("p2", pooling: true, diagnose: false);
+        await RunWorkload("ru2", pooling: false, diagnose: false, reuse: true);
+        await RunWorkload("u2", pooling: false, diagnose: false);
     }
 
     private async Task RunWorkload(string label, bool pooling, bool diagnose, bool reuse = false)

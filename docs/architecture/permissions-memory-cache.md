@@ -118,7 +118,12 @@ Preserve the existing separate-connection path for ambient transactions and
 the cache-off path. No retry, TTL grace, weaker isolation or schema change.
 
 The original four mixed workload diagnostic blocks remain as controls; four
-matched reuse blocks add separate untraced and traced measurements. Raw XE
+matched reuse blocks add separate untraced and traced measurements. Four
+additional untraced blocks repeat both pooling comparisons in candidate-first
+order. A real SQL one-slot-pool waiter test checks that the pool remains
+available during gate wait, the committed grant is observed and no stale
+snapshot is published; an ambient-scope check preserves the old read path.
+Raw XE
 must reconcile statement count, app, order and actual SQL SPID, including the
 same session for G0/raw/G1 and any mismatch read within each uncontended check.
 Original nine marker-lock XE rows remain as separate baseline diagnostics.

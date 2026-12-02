@@ -68,7 +68,8 @@ internal sealed class SqlPermissionGenerationReader : IPermissionGenerationReade
         var opened = Stopwatch.GetTimestamp();
         try
         {
-            await connection.OpenAsync(token).ConfigureAwait(false);
+            try { await connection.OpenAsync(token).ConfigureAwait(false); }
+            finally { CachedPermissionStore.Observe("probe_open", opened); }
             return connection;
         }
         catch
@@ -76,7 +77,6 @@ internal sealed class SqlPermissionGenerationReader : IPermissionGenerationReade
             await connection.DisposeAsync().ConfigureAwait(false);
             throw;
         }
-        finally { CachedPermissionStore.Observe("probe_open", opened); }
     }
 
     private static async Task<long> ReadOnConnectionAsync(SqlConnection connection, CancellationToken cancellationToken)
