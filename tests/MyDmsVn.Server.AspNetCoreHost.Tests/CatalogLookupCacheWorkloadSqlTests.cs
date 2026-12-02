@@ -11,6 +11,7 @@ using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using MyDmsVn.Contracts;
 using MyDmsVn.Server.Application.Identity;
+using MyDmsVn.Server.HttpHost;
 using MyDmsVn.Server.Infrastructure.Catalog.Caching;
 using Xunit;
 using Admission = MyDmsVn.Server.AspNetCoreHost.Tests.CatalogLookupCacheGenerationSqlTests;
@@ -229,15 +230,21 @@ SELECT @actor;", oracle);
             var options = new CatalogLookupCacheOptions(true);
             using (var memory = new CatalogLookupMemoryCache(options, new NativeCatalogLookupCacheStorage(options)))
             {
+                long generationBytes = 0;
                 foreach (var limit in Limits)
                 {
                     var rows = await Oracle(oracle, limit, null);
                     Assert.Equal(limit, rows.Length);
                     Assert.DoesNotContain(rows, row => row.Code == "CACHE02-B250");
-                    Assert.True(CatalogLookupMemoryCache.AccountedSize(
-                        memory.CreateKey(CatalogLookupFamily.Products, 0, null, limit), new CatalogLookupSnapshot(rows)) <= CatalogLookupMemoryCache.MaxEntryBytes);
+                    var size = CatalogLookupMemoryCache.AccountedSize(
+                        memory.CreateKey(CatalogLookupFamily.Products, 0, null, limit), new CatalogLookupSnapshot(rows));
+                    Assert.True(size <= CatalogLookupMemoryCache.MaxEntryBytes);
+                    generationBytes += size;
                     expected.Add(limit, rows);
                 }
+                // Pin the maximum retained generations to the real default budget;
+                // a capacity-overflow workload is not this write-rate experiment.
+                Assert.True(generationBytes * (1 + WorkloadN * Rates.Max() / 1000) <= options.SizeBytes);
             }
             var order = 0;
             // Rotate rates, alternate pair ordering; the independent XE sweep
