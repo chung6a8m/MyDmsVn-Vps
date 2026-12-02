@@ -307,6 +307,24 @@ jobs:
           assert counts == {'total':28,'executed':28,'passed':28,'failed':0,'notExecuted':0}, counts
           print(f'PASS VPS-CACHE-01B native permission cache: {counts}')
           PY
+      - name: Require VPS-CACHE-02A.2 protocol and native boundary (46 cases)
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        run: |
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -c Release -f net10.0 --no-build --no-restore -v minimal \
+            --filter 'FullyQualifiedName~CatalogLookupCacheTests|FullyQualifiedName~VpsCatalogLookupCacheTests' \
+            --logger "trx;LogFileName=cache02a2-native.trx" --results-directory "$GITHUB_WORKSPACE/vps04a-trx"
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          path = Path(os.environ['GITHUB_WORKSPACE'])/'vps04a-trx/cache02a2-native.trx'
+          counters = ET.parse(path).getroot().find('.//{*}Counters')
+          assert counters is not None, 'Missing CACHE-02A.2 TRX counters'
+          counts = {k: int(v) for k, v in counters.attrib.items() if k in ('total','executed','passed','failed','notExecuted')}
+          assert counts == {'total':46,'executed':46,'passed':46,'failed':0,'notExecuted':0}, counts
+          print(f'PASS VPS-CACHE-02A.2 native Product lookup cache: {counts}')
+          PY
       - name: Require VPS-10.2 native lookup, actual route ownership, OpenAPI and feature gate (34 cases)
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
