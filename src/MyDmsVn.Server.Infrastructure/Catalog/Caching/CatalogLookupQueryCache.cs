@@ -42,7 +42,7 @@ internal sealed class CatalogLookupQueryCache
         if (Transaction.Current != null || !_eligibility.IsEligible(family, search, request.Limit))
         {
             Count(family, "ineligible");
-            return await Raw(family, load, cancellationToken).ConfigureAwait(false);
+            return await Raw(family, load, cancellationToken, enforceBudget: false).ConfigureAwait(false);
         }
 
         var start = Stopwatch.GetTimestamp();
@@ -129,15 +129,15 @@ internal sealed class CatalogLookupQueryCache
     }
 
     private static async Task<IReadOnlyList<CatalogLookupDto>> Raw(CatalogLookupFamily family,
-        Func<CancellationToken, Task<IReadOnlyList<CatalogLookupDto>>> load, CancellationToken token)
+        Func<CancellationToken, Task<IReadOnlyList<CatalogLookupDto>>> load, CancellationToken token, bool enforceBudget = true)
     {
-        token.ThrowIfCancellationRequested();
+        if (enforceBudget) token.ThrowIfCancellationRequested();
         Count(family, "raw_lookup");
         var started = Stopwatch.GetTimestamp();
         try
         {
             var rows = await load(token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
+            if (enforceBudget) token.ThrowIfCancellationRequested();
             return rows;
         }
         finally { Observe(family, "raw_lookup", started); }

@@ -102,6 +102,18 @@ public sealed class VpsCatalogLookupCacheTests
     }
 
     [Fact]
+    public void CacheRejectsReadOnlyReplicaRoutingBeforeRegistration()
+    {
+        var settings = Settings(coordinated: true);
+        settings["MYDMSVN_CATALOG_LOOKUP_CACHE"] = "enabled";
+        settings["MYDMSVN_WEB_SQL_CONNECTION_STRING"] += ";ApplicationIntent=ReadOnly";
+        var services = new ServiceCollection();
+        Assert.Throws<InvalidOperationException>(() => services.AddVps10HostServices(
+            new ConfigurationBuilder().AddInMemoryCollection(settings).Build()));
+        Assert.Empty(services);
+    }
+
+    [Fact]
     public void SnapshotReadsFiveExactKeysAndKeepsDefaults()
     {
         var settings = Settings();
@@ -129,11 +141,13 @@ public sealed class VpsCatalogLookupCacheTests
     private sealed class FakeReader : ICatalogLookupGenerationReader
     {
         internal int Calls;
+        internal bool Fail;
         public Task<long> ReadCurrentAsync(CatalogLookupFamily family, CancellationToken token)
         {
             Assert.Equal(CatalogLookupFamily.Products, family);
             token.ThrowIfCancellationRequested();
             Interlocked.Increment(ref Calls);
+            if (Fail) throw new InvalidOperationException("synthetic marker probe failure");
             return Task.FromResult(1L);
         }
     }
@@ -183,6 +197,8 @@ public sealed class VpsCatalogLookupCacheTests
         Assert.Equal(1, raw.Lookups);
         using var unauth = await fixture.SendAsync("GET", Lookup, null, authenticated: false);
         Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+        using var expired = await fixture.SendAsync("GET", Lookup, null, bearerOverride: fixture.ExpiredTestToken());
+        Assert.Equal(HttpStatusCode.Unauthorized, expired.StatusCode);
         fixture.DenyTestPermissions();
         using var denied = await fixture.SendAsync("GET", Lookup, null);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -235,6 +251,40 @@ public sealed class VpsCatalogLookupCacheTests
     }
 
     [Fact]
+    public async Task FailedWarmProbePreservesHttpErrorMapping()
+    {
+        var reader = new FakeReader();
+        var raw = new Raw();
+        await using var fixture = await LiveFixture.StartAsync(configureCatalogCache: Configure(reader, raw));
+        using var first = await fixture.SendAsync("GET", Lookup, null);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        reader.Fail = true;
+        using var failed = await fixture.SendAsync("GET", Lookup, null);
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        var body = await failed.Content.ReadAsStringAsync();
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("InternalError", json.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.DoesNotContain("synthetic marker probe failure", body, StringComparison.Ordinal);
+        Assert.Equal(3, reader.Calls);
+        Assert.Equal(1, raw.Lookups);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CacheOffProductLookupPreservesBothDesktopModes(bool desktopApiEnabled)
+    {
+        var raw = new Raw();
+        await using var fixture = await LiveFixture.StartAsync(desktopApiEnabled: desktopApiEnabled,
+            configureCatalogCache: services => services.AddScoped<IProductQueryService>(_ => raw));
+        using var first = await fixture.SendAsync("GET", Lookup, null);
+        using var second = await fixture.SendAsync("GET", Lookup, null);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(2, raw.Lookups);
+    }
+
+    [Fact]
     public async Task ListDetailAndRecoveryNeverUseLookupCache()
     {
         var reader = new FakeReader();
@@ -245,6 +295,8 @@ public sealed class VpsCatalogLookupCacheTests
         using var list = await fixture.SendAsync("GET", "/api/v1/catalog/products?pageNumber=1&pageSize=25", null);
         using var detail = await fixture.SendAsync("GET", "/api/v1/catalog/products/1", null);
         using var status = await fixture.SendOperationAsync("/api/v1/operations/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", true, true);
+        using var resolution = await fixture.SendOperationAsync("/api/v2/operations/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resolution", true, true);
+        Assert.Equal(HttpStatusCode.OK, resolution.StatusCode);
         Assert.Equal(HttpStatusCode.OK, list.StatusCode);
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);

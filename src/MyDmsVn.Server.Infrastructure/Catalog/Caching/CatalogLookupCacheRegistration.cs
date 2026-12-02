@@ -13,10 +13,13 @@ public static class CatalogLookupCacheRegistration
     {
         if (!options.Enabled) return services;
         services.AddSingleton(options);
-        services.AddSingleton<CatalogLookupCacheEligibility>();
+        services.AddSingleton(_ => new CatalogLookupCacheEligibility(options));
         services.AddSingleton<CatalogLookupMemoryCache>();
         services.AddSingleton<ICatalogLookupGenerationReader>(_ => new SqlCatalogLookupGenerationReader(connectionString));
-        services.AddSingleton<CatalogLookupQueryCache>();
+        services.AddSingleton(provider => new CatalogLookupQueryCache(
+            provider.GetRequiredService<CatalogLookupCacheEligibility>(),
+            provider.GetRequiredService<ICatalogLookupGenerationReader>(),
+            provider.GetRequiredService<CatalogLookupMemoryCache>()));
         services.AddScoped<SqlProductQueryService>();
         services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(provider =>
             new CachedProductQueryService(provider.GetRequiredService<SqlProductQueryService>(),

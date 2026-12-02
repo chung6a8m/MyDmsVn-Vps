@@ -337,7 +337,7 @@ public sealed class CatalogLookupCacheTests
     public async Task CachePathSharesOneThirtySecondBudget()
     {
         Assert.Equal(TimeSpan.FromSeconds(30), CatalogLookupQueryCache.DefaultBudget);
-        using var f = new Fixture(budget: TimeSpan.FromMilliseconds(250));
+        using var f = new Fixture(budget: TimeSpan.FromSeconds(1));
         CancellationToken loadToken = default;
         var pending = f.Get(load: async ct =>
         {

@@ -928,6 +928,19 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             return new DesktopLiveFixture(app, new HttpClient { BaseAddress = new Uri(address) }, token, errors, state);
         }
 
+        internal string ExpiredTestToken()
+        {
+            var clock = new OffsetClock(_app.Services.GetRequiredService<IUtcClock>(), TimeSpan.FromHours(-1));
+            var user = CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true);
+            return new AccessTokenIssuer(_app.Services.GetRequiredService<WebHostOptions>(), clock)
+                .Issue(new WebAuthSessionToken(SessionId, user, "test-only-not-a-refresh-token", clock.UtcNow.AddHours(1), clock.UtcNow.AddHours(2))).Value;
+        }
+
+        private sealed class OffsetClock(IUtcClock inner, TimeSpan offset) : IUtcClock
+        {
+            public DateTime UtcNow => inner.UtcNow.Add(offset);
+        }
+
         internal string TokenFor(CurrentUser user, Guid session)
         {
             var clock = _app.Services.GetRequiredService<IUtcClock>();

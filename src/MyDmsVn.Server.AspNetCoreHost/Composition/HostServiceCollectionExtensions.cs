@@ -1,4 +1,5 @@
 using System;
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,8 +34,22 @@ internal static class HostServiceCollectionExtensions
         var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled";
         if (requireCatalogLookupGeneration && !requirePermissionGeneration)
             throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
-        if (deployment.CatalogLookupCache.Enabled && !requireCatalogLookupGeneration)
-            throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 generation capability.");
+        if (deployment.CatalogLookupCache.Enabled)
+        {
+            if (!requireCatalogLookupGeneration)
+                throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 generation capability.");
+            // The probe and raw query must target the same primary. Do not
+            // permit read-only routing to a potentially lagging replica.
+            try
+            {
+                if (new SqlConnectionStringBuilder(deployment.ConnectionString).ApplicationIntent != ApplicationIntent.ReadWrite)
+                    throw new InvalidOperationException("Catalog lookup cache requires a read-write SQL connection.");
+            }
+            catch (ArgumentException)
+            {
+                throw new InvalidOperationException("Invalid Catalog lookup cache SQL configuration.");
+            }
+        }
         if (deployment.PermissionCache.Enabled && !requirePermissionGeneration)
             throw new InvalidOperationException("Permission cache requires the exact permission generation schema capability.");
         if (requirePermissionGeneration && (!options.Web5Enabled || !options.DesktopApiEnabled ||
