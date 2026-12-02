@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -252,5 +253,40 @@ public sealed class VpsWarehouseLookupCacheTests
         Assert.Equal(1, raw.Details);
         Assert.Equal(1, raw.Lookups);
         Assert.Equal(2, reader.Calls);
+    }
+
+    [Fact]
+    public void BothFamiliesCompeteForOneBoundedNativeStorageBudget()
+    {
+        var options = new CatalogLookupCacheOptions(true, sizeMiB: 1, families: "products,warehouses");
+        using var memory = new CatalogLookupMemoryCache(options, new NativeCatalogLookupCacheStorage(options));
+        var rows = Enumerable.Range(1, 80).Select(i =>
+            new CatalogLookupDto(i, new string('C', 32), new string('N', 256), true)).ToArray();
+        var snapshot = new CatalogLookupSnapshot(rows);
+        var product = memory.CreateKey(CatalogLookupFamily.Products, 1, null, 80);
+        var warehouse = memory.CreateKey(CatalogLookupFamily.Warehouses, 1, null, 80);
+        Assert.NotEqual(product, warehouse);
+        Assert.Equal("published", memory.Publish(product, snapshot));
+        Assert.Equal("published", memory.Publish(warehouse, snapshot));
+        Assert.True(memory.TryGet(product, out _));
+        Assert.True(memory.TryGet(warehouse, out _));
+        var keys = new List<CatalogLookupMemoryCache.Key> { product, warehouse };
+        var capacityRefused = false;
+        for (var i = 2; i <= 100; i++)
+        {
+            var family = i % 2 == 0 ? CatalogLookupFamily.Products : CatalogLookupFamily.Warehouses;
+            var key = memory.CreateKey(family, i, null, 80);
+            keys.Add(key);
+            Assert.InRange(CatalogLookupMemoryCache.AccountedSize(key, snapshot), 1, CatalogLookupMemoryCache.MaxEntryBytes);
+            var outcome = memory.Publish(key, snapshot);
+            if (outcome == "capacity") { capacityRefused = true; break; }
+            Assert.Equal("published", outcome);
+        }
+        Assert.True(capacityRefused);
+        long residentBytes = 0;
+        foreach (var key in keys)
+            if (memory.TryGet(key, out var resident))
+                residentBytes += CatalogLookupMemoryCache.AccountedSize(key, resident);
+        Assert.InRange(residentBytes, 0, options.SizeBytes);
     }
 }

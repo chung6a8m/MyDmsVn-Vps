@@ -37,7 +37,6 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
     private sealed class Counts
     {
         internal int Probe, Raw;
-        internal Action? ProbeStarted, RawStarted;
         internal void Reset() => Probe = Raw = 0;
     }
     private sealed class Reader(string connection, Counts counts) : ICatalogLookupGenerationReader
@@ -46,7 +45,6 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
         public Task<long> ReadCurrentAsync(CatalogLookupFamily family, CancellationToken token)
         {
             Interlocked.Increment(ref counts.Probe);
-            Volatile.Read(ref counts.ProbeStarted)?.Invoke();
             return inner.ReadCurrentAsync(family, token);
         }
     }
@@ -57,7 +55,6 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
         public Task<IReadOnlyList<CatalogLookupDto>> LookupAsync(CatalogLookupRequest request, CancellationToken token)
         {
             Interlocked.Increment(ref counts.Raw);
-            Volatile.Read(ref counts.RawStarted)?.Invoke();
             return inner.LookupAsync(request, token);
         }
     }
@@ -68,7 +65,6 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
         public Task<IReadOnlyList<CatalogLookupDto>> LookupAsync(CatalogLookupRequest request, CancellationToken token)
         {
             Interlocked.Increment(ref counts.Raw);
-            Volatile.Read(ref counts.RawStarted)?.Invoke();
             return inner.LookupAsync(request, token);
         }
     }

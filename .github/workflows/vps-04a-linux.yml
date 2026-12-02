@@ -325,7 +325,7 @@ jobs:
           assert counts == {'total':55,'executed':55,'passed':55,'failed':0,'notExecuted':0}, counts
           print(f'PASS VPS-CACHE-02A.2 native Product lookup cache: {counts}')
           PY
-      - name: Require VPS-CACHE-02B.3 native Warehouse boundary (22 cases)
+      - name: Require VPS-CACHE-02B.3 native Warehouse boundary (23 cases)
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
@@ -339,7 +339,7 @@ jobs:
           counters = ET.parse(Path(os.environ['GITHUB_WORKSPACE'])/'vps04a-trx/cache02b3-native.trx').getroot().find('.//{*}Counters')
           assert counters is not None
           counts = {k: int(counters.attrib[k]) for k in ('total','executed','passed','failed','notExecuted')}
-          assert counts == {'total':22,'executed':22,'passed':22,'failed':0,'notExecuted':0}, counts
+          assert counts == {'total':23,'executed':23,'passed':23,'failed':0,'notExecuted':0}, counts
           print(f'PASS VPS-CACHE-02B.3 native Warehouse lookup cache: {counts}')
           PY
       - name: Require VPS-10.2 native lookup, actual route ownership, OpenAPI and feature gate (34 cases)

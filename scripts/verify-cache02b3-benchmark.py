@@ -50,7 +50,8 @@ for round_no in range(1, 4):
                     raw += 1
             assert probes == x["probes"] and raw == x["raw"], (stem, probes, raw)
         sorted_samples = sorted(samples)
-        rows[(round_no, mode)] = {"meanMs": statistics.mean(samples), "p95Ms": sorted_samples[math.ceil(n * .95) - 1], "p99Ms": sorted_samples[math.ceil(n * .99) - 1], "allocatedBytes": x["allocations"], "writerMeanMs": statistics.mean(x["writers"]) if mixed else None}
+        writer_samples = sorted(x["writers"])
+        rows[(round_no, mode)] = {"meanMs": statistics.mean(samples), "p95Ms": sorted_samples[math.ceil(n * .95) - 1], "p99Ms": sorted_samples[math.ceil(n * .99) - 1], "allocatedBytes": x["allocations"], "writerMeanMs": statistics.mean(writer_samples) if mixed else None, "writerP95Ms": writer_samples[math.ceil(len(writer_samples) * .95)-1] if mixed else None, "writerP99Ms": writer_samples[-1] if mixed else None}
 assert len(list(root.glob("round*-*.xml"))) == 6
 assert len([p for p in root.glob("round*-*.json") if not p.name.endswith("-sql.json")]) == 24
 pairs = []
