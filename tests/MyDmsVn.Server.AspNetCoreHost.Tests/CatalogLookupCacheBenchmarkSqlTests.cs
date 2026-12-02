@@ -172,7 +172,7 @@ WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
         }
     }
 
-    private static object SqlStats(XElement capture, string app, int probes, int raw)
+    private static object SqlStats(XElement capture, string app, int probes, int raw, int writes)
     {
         Assert.Equal("0", (string?)capture.Attribute("droppedEvents"));
         Assert.Equal("0", (string?)capture.Attribute("droppedBuffers"));
@@ -186,7 +186,8 @@ WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
         var samples = events.Select(e =>
         {
             var sql = (Value(e, "data", "statement") ?? Value(e, "data", "batch_text") ?? "").Replace("[", "").Replace("]", "");
-            var kind = sql.Contains("CatalogLookupGeneration", StringComparison.OrdinalIgnoreCase) ? "probe"
+            var kind = Regex.IsMatch(sql, @"\bUPDATE\s+(?:dbo\.)?Products\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? "writer"
+                : sql.Contains("CatalogLookupGeneration", StringComparison.OrdinalIgnoreCase) ? "probe"
                 : Regex.IsMatch(sql, @"\bFROM\s+(?:dbo\.)?Products\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? "product"
                 : sql.Contains("WebAuthSessions", StringComparison.OrdinalIgnoreCase) ? "session"
                 : Regex.IsMatch(sql, @"\b(?:Users|UserPermissions|RolePermissions|UserRoles|Roles|SystemSecuritySettings)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? "security"
@@ -196,6 +197,7 @@ WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
         }).ToArray();
         Assert.Equal(probes, samples.Count(x => x.kind == "probe"));
         Assert.Equal(raw, samples.Count(x => x.kind == "product"));
+        Assert.Equal(writes, samples.Count(x => x.kind == "writer"));
         return samples.GroupBy(x => x.kind).Select(g => new { kind = g.Key, count = g.Count(), cpuUs = g.Sum(x => x.cpuUs), logicalReads = g.Sum(x => x.logicalReads) }).ToArray();
     }
 
@@ -241,7 +243,7 @@ SELECT @actor;", oracle);
                 expected[(25, search)] = await Oracle(oracle, 25, search);
             }
             var modes = schema == "19" ? new[] { "off25", "off200" } :
-                new[] { "off25", "off200", "cold25", "cold200", "warm25", "warm200", "mixed", "searched" };
+                new[] { "off25", "off200", "cold25", "cold200", "warm25", "warm200", "mixed", "searched", "oversize200-off", "oversize200-on", "mixed-write-off", "mixed-write-on" };
             for (var round = 1; round <= 3; round++)
             {
                 var rotation = (round - 1) * (modes.Length / 3 + 1) % modes.Length;
@@ -249,18 +251,38 @@ SELECT @actor;", oracle);
                 if (round == 2) Array.Reverse(ordered);
                 foreach (var kind in ordered)
                 {
-                    var mode = kind.StartsWith("off", StringComparison.Ordinal) ? "off" : kind.StartsWith("cold", StringComparison.Ordinal) ? "cold" : "warm";
-                    var limit = kind.EndsWith("200", StringComparison.Ordinal) ? 200 : 25;
+                    var mode = kind.StartsWith("off", StringComparison.Ordinal) || kind.EndsWith("-off", StringComparison.Ordinal) ? "off" : kind.StartsWith("cold", StringComparison.Ordinal) ? "cold" : "warm";
+                    var limit = kind.Contains("200", StringComparison.Ordinal) ? 200 : 25;
+                    var oversized = kind.StartsWith("oversize", StringComparison.Ordinal);
+                    var withWrites = kind.StartsWith("mixed-write", StringComparison.Ordinal);
+                    var mixed = kind == "mixed" || withWrites;
+                    if (oversized)
+                        await Admission.Execute(oracle, @"SELECT ProductId,Name INTO #a3_bench_names FROM dbo.Products WHERE Code LIKE N'CACHE02-B%';
+UPDATE dbo.Products SET Name=REPLICATE(N'X',256) WHERE Code LIKE N'CACHE02-B%';", Token);
+                    try
+                    {
+                    var oversizedRows = oversized ? await Oracle(oracle, 200, null) : null;
+                    if (oversized)
+                    {
+                        using var memory = new CatalogLookupMemoryCache(options, new NativeCatalogLookupCacheStorage(options));
+                        Assert.True(CatalogLookupMemoryCache.AccountedSize(memory.CreateKey(CatalogLookupFamily.Products, 0, null, 200), new CatalogLookupSnapshot(oversizedRows!)) > CatalogLookupMemoryCache.MaxEntryBytes);
+                    }
+                    if (withWrites)
+                        Assert.DoesNotContain(expected[(200, null)], row => row.Code == "CACHE02-B250");
                     var app = "cache02a3_" + Guid.NewGuid().ToString("N");
                     var connection = new SqlConnectionStringBuilder(runtime) { ApplicationName = app }.ConnectionString;
                     var counts = new Counts();
                     await using var host = await LiveFixture.StartAsync(realSql: (connection, user, session), web45Enabled: true,
                         catalogRowVersion: true, configureRealSql: Configure(connection, mode, counts));
                     // All relevant warm keys are primed outside the measurement.
-                    foreach (var key in kind == "mixed" ? new[] { 25, 50, 100, 200 } : new[] { limit })
-                        for (var i = 0; i < 3; i++) await Read(host, key, null, expected[(key, null)]);
+                    foreach (var key in mixed ? new[] { 25, 50, 100, 200 } : new[] { limit })
+                        for (var i = 0; i < 3; i++) await Read(host, key, null, oversizedRows ?? expected[(key, null)]);
                     counts.Reset();
                     var samples = new List<double>();
+                    var writerSamples = new List<double>();
+                    var generationBefore = withWrites ? await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", Token) : 0;
+                    await using var writer = new SqlConnection(connection);
+                    if (withWrites) await writer.OpenAsync(Token);
                     var file = "schema" + schema + "-round" + round + "-" + kind;
                     var gc = new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) };
                     var bytes = GC.GetTotalAllocatedBytes();
@@ -272,28 +294,67 @@ SELECT @actor;", oracle);
                     {
                         for (var i = 0; i < N; i++)
                         {
-                            var selected = kind == "mixed" ? new[] { 25, 50, 100, 200 }[i % 4] : limit;
+                            var selected = mixed ? new[] { 25, 50, 100, 200 }[i % 4] : limit;
                             var search = kind == "searched" ? "CACHE02-B" + (i + 1).ToString("D3", CultureInfo.InvariantCulture) : null;
-                            samples.Add(await Read(host, selected, search, expected[(selected, search)]));
+                            var rows = oversizedRows ?? expected[(selected, search)];
+                            if (!withWrites || i % 10 != 0)
+                            {
+                                samples.Add(await Read(host, selected, search, rows));
+                                continue;
+                            }
+                            // Product 250 is outside every returned page. Hold an
+                            // actual writer transaction across lookup initiation.
+                            var begin = Stopwatch.GetTimestamp();
+                            using var tx = writer.BeginTransaction();
+                            using var cmd = new SqlCommand("UPDATE dbo.Products SET Name=@name WHERE Code=N'CACHE02-B250';", writer, tx) { CommandTimeout = 15 };
+                            cmd.Parameters.AddWithValue("@name", "Concurrent " + i.ToString(CultureInfo.InvariantCulture));
+                            Assert.Equal(1, await cmd.ExecuteNonQueryAsync(Token));
+                            var prior = mode == "off" ? Volatile.Read(ref counts.Raw) : Volatile.Read(ref counts.Probe);
+                            var pending = Read(host, selected, search, rows);
+                            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+                            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                            while ((mode == "off" ? Volatile.Read(ref counts.Raw) : Volatile.Read(ref counts.Probe)) == prior)
+                            {
+                                if (pending.IsCompleted) throw new InvalidOperationException("Lookup did not reach the overlap barrier.");
+                                await Task.Delay(5, deadline.Token);
+                            }
+                            tx.Commit();
+                            writerSamples.Add(Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
+                            samples.Add(await pending);
                         }
                     }
                     finally
                     {
                         capture = await trace.Stop();
-                        Save(file + ".json", new { schema, round, kind, count = samples.Count, expectedCount = N,
+                        var generationAfter = withWrites ? await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", CancellationToken.None) : 0;
+                        Save(file + ".json", new { schema, round, kind, count = samples.Count, expectedCount = N, writerSamples, generationBefore, generationAfter,
                             probes = counts.Probe, raw = counts.Raw, samples, app, pooling = true, traceEnabled = true,
                             allocations = GC.GetTotalAllocatedBytes() - bytes, heapDelta = GC.GetTotalMemory(false) - heap,
                             gc = Enumerable.Range(0, 3).Select(i => GC.CollectionCount(i) - gc[i]).ToArray() });
                     }
-                    var expectedProbes = kind == "searched" || mode == "off" ? 0 : mode == "cold" ? 2 * N : N;
-                    var expectedRaw = mode == "off" || mode == "cold" || kind == "searched" ? N : 0;
+                    var expectedProbes = kind == "searched" || mode == "off" ? 0 : mode == "cold" || oversized ? 2 * N : withWrites ? N + counts.Raw : N;
+                    var expectedRaw = mode == "off" || mode == "cold" || oversized || kind == "searched" ? N : withWrites ? counts.Raw : 0;
+                    if (withWrites)
+                    {
+                        Assert.Equal(20, writerSamples.Count);
+                        Assert.Equal(generationBefore + 20, await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", Token));
+                        if (mode != "off") Assert.InRange(counts.Raw, 20, N);
+                    }
                     Assert.Equal(N, samples.Count);
                     Assert.Equal(expectedProbes, counts.Probe);
                     Assert.Equal(expectedRaw, counts.Raw);
-                    var stats = SqlStats(capture, app, expectedProbes, expectedRaw);
+                    var stats = SqlStats(capture, app, expectedProbes, expectedRaw, withWrites ? 20 : 0);
                     Save(file + "-sql.json", stats);
                     using var poolKey = new SqlConnection(connection);
                     SqlConnection.ClearPool(poolKey);
+                    }
+                    finally
+                    {
+                        if (oversized)
+                            await Admission.Execute(oracle, @"UPDATE p SET Name=n.Name FROM dbo.Products p JOIN #a3_bench_names n ON n.ProductId=p.ProductId; DROP TABLE #a3_bench_names;", CancellationToken.None);
+                        if (withWrites)
+                            await Admission.Execute(oracle, "UPDATE dbo.Products SET Name=N'Product 250' WHERE Code=N'CACHE02-B250';", CancellationToken.None);
+                    }
                 }
             }
         }

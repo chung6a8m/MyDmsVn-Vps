@@ -87,7 +87,7 @@ function Test-LaptopTrialPackage {
             'migrator/MyDmsVn.Server.FluentMigrator.Cli.dll', 'migrator/MyDmsVn.Server.FluentMigrator.Cli.deps.json',
             'migrator/MyDmsVn.Server.FluentMigrator.Cli.runtimeconfig.json', 'security-admin/MyDmsVn.Server.DbMigrator.exe',
             'sql/Provision-MyDmsVnWebPrincipals.sql', 'sql/Provision-MyDmsVnDesktopApiGrants.sql',
-            'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md', 'docs/permission-cache-handoff.md'
+            'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md', 'docs/permission-cache-handoff.md', 'docs/catalog-lookup-cache-handoff.md'
         )) { if (-not $listed.Contains($required)) { Refuse-LaptopTrial 'PackageComponentMissing' } }
         return [pscustomobject]@{ Root = $root; ManifestHash = $manifestHash; SourceSha = $manifest.sourceSha; FileCount = $entries.Count }
     } catch {

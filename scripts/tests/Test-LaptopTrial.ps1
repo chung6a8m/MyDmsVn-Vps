@@ -156,7 +156,7 @@ try {
         'migrator/MyDmsVn.Server.FluentMigrator.Cli.runtimeconfig.json',
         'security-admin/MyDmsVn.Server.DbMigrator.exe',
         'sql/Provision-MyDmsVnWebPrincipals.sql', 'sql/Provision-MyDmsVnDesktopApiGrants.sql',
-        'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md', 'docs/permission-cache-handoff.md'
+        'docs/laptop-product-trial.md', 'docs/prepare-trial-database.md', 'docs/product-handoff.md', 'docs/vps-07b-sql-migration.md', 'docs/master-write-recovery.md', 'docs/permission-cache-handoff.md', 'docs/catalog-lookup-cache-handoff.md'
     )
     foreach ($relative in $required) {
         $file = Join-Path $package $relative

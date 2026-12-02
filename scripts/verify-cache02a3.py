@@ -23,6 +23,7 @@ def value(event, typ, name):
 
 def category(sql):
     sql = sql.replace("[", "").replace("]", "")
+    if re.search(r"\bUPDATE\s+(?:dbo\.)?Products\b", sql, re.I): return "writer"
     if "cataloglookupgeneration" in sql.lower(): return "probe"
     if re.search(r"\bFROM\s+(?:dbo\.)?Products\b", sql, re.I): return "product"
     if "webauthsessions" in sql.lower(): return "session"
@@ -36,8 +37,15 @@ def check_block(schema, trial, mode):
     assert row["pooling"] and row["traceEnabled"], stem
     samples = row["samples"]
     assert len(samples) == 200 and all(math.isfinite(x) and x > 0 for x in samples), stem
-    probes = 0 if mode.startswith("off") or mode == "searched" else 400 if mode.startswith("cold") else 200
-    raw = 200 if mode.startswith(("off", "cold")) or mode == "searched" else 0
+    off = mode.startswith("off") or mode.endswith("-off")
+    oversized = mode.startswith("oversize")
+    mixed_write = mode.startswith("mixed-write")
+    writes = row["writerSamples"]
+    assert len(writes) == (20 if mixed_write else 0) and all(math.isfinite(x) and x > 0 for x in writes), stem
+    assert row["generationAfter"] - row["generationBefore"] == len(writes), stem
+    if mixed_write and not off: assert 20 <= row["raw"] <= 200, stem
+    probes = 0 if off or mode == "searched" else 400 if mode.startswith("cold") or oversized else 200 + row["raw"] if mixed_write else 200
+    raw = 200 if off or mode.startswith("cold") or oversized or mode == "searched" else row["raw"] if mixed_write else 0
     assert (row["probes"], row["raw"]) == (probes, raw), stem
     xe = ET.parse(directory / (stem + ".xml")).getroot()
     assert xe.attrib["application"] == row["app"] and xe.attrib["droppedEvents"] == xe.attrib["droppedBuffers"] == "0", stem
@@ -55,21 +63,23 @@ def check_block(schema, trial, mode):
         x["logicalReads"] += int(value(e, "data", "logical_reads") or 0)
     assert stats.get("probe", {}).get("count", 0) == probes, stem
     assert stats.get("product", {}).get("count", 0) == raw, stem
+    assert stats.get("writer", {}).get("count", 0) == len(writes), stem
     assert stats == {x["kind"]: x for x in json.loads((directory / (stem + "-sql.json")).read_text())}, stem
     ordered = sorted(samples)
     return dict(schema=schema, round=trial, mode=mode, count=len(samples), meanMs=sum(samples)/len(samples),
                 **{f"p{p}Ms": ordered[math.ceil(len(samples)*p/100)-1] for p in (50,95,99)},
                 probes=probes, productReads=raw, sql=list(stats.values()), allocations=row["allocations"],
-                heapDelta=row["heapDelta"], gc=row["gc"])
+                heapDelta=row["heapDelta"], gc=row["gc"], writerSamples=writes,
+                writerPercentiles={f"p{p}Ms": sorted(writes)[math.ceil(len(writes)*p/100)-1] for p in (50,95,99)} if writes else {})
 
 trx("cache02a3-races.trx", 10)
 for schema in (19,20):
     trx(f"cache02a3-benchmark-{schema}.trx", 1)
 blocks = [check_block(schema, trial, mode) for schema in (19,20) for trial in (1,2,3)
-          for mode in (("off25","off200") if schema == 19 else ("off25","off200","cold25","cold200","warm25","warm200","mixed","searched"))]
-assert len(blocks) == 30
+          for mode in (("off25","off200") if schema == 19 else ("off25","off200","cold25","cold200","warm25","warm200","mixed","searched","oversize200-off","oversize200-on","mixed-write-off","mixed-write-on"))]
+assert len(blocks) == 42
 (directory / "summary.json").write_text(json.dumps(dict(status="MEASURED_NOT_PERFORMANCE_ACCEPTED",
     checkout=os.environ["GITHUB_SHA"], reviewHead=os.environ["CACHE02_REVIEW_HEAD"],
     run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
     blocks=blocks), indent=2))
-print("CACHE02A3_RAW_VERIFIED: 10 races; 2 benchmark cases; 30 blocks; 6000 measured requests.")
+print("CACHE02A3_RAW_VERIFIED: 10 races; 2 benchmark cases; 42 blocks; 8400 measured requests.")
