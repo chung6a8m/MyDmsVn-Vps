@@ -56,10 +56,13 @@ public sealed class CatalogLookupCacheB2SqlTests
         {
             await using var db = new SqlConnection(Admin(name));
             await db.OpenAsync(Token);
-            var actual = await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(db, Token);
+            var actual = await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseGenerationSchemaAsync(db, Token);
             Assert.NotNull(actual);
             fingerprint ??= actual;
+            Assert.Equal(SqlSchemaDefinitionFingerprint.Schema21, actual);
             Assert.Equal(fingerprint, actual);
+            Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, Token,
+                requireWarehouseGeneration: true)).IsCompatible);
             Assert.Equal(21, await Admission.Scalar<int>(db, "SELECT COUNT(*) FROM dbo.SchemaVersions;", Token));
             Assert.Equal(21, await Admission.Scalar<int>(db, "SELECT COUNT(*) FROM dbo.FluentMigratorVersionInfo;", Token));
             Assert.Equal(SchemaCompatibilityStatus.TooNew,
@@ -67,9 +70,14 @@ public sealed class CatalogLookupCacheB2SqlTests
             async Task Refuse(string change, string restore)
             {
                 await Exec(db, change);
-                try { Assert.Null(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(db, Token)); }
+                try
+                {
+                    Assert.Null(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseGenerationSchemaAsync(db, Token));
+                    Assert.Equal(SchemaCompatibilityStatus.Partial,
+                        (await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(db, Token, requireWarehouseGeneration: true)).Status);
+                }
                 finally { await Admission.Execute(db, restore, CancellationToken.None); }
-                Assert.Equal(actual, await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(db, Token));
+                Assert.Equal(actual, await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseGenerationSchemaAsync(db, Token));
             }
             await Refuse("DISABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;",
                 "ENABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;");
@@ -82,7 +90,16 @@ public sealed class CatalogLookupCacheB2SqlTests
             await Refuse("INSERT dbo.CatalogLookupGeneration(Family,Generation) VALUES('employees',0);",
                 "DELETE dbo.CatalogLookupGeneration WHERE Family='employees';");
         }
-        Save("fingerprint.json", new { schema = 21, fingerprint, productionAdmission = "REFUSED", sourceSchema = 20 });
+        var runtime = Runtime(Upgrade);
+        Assert.True((await new SqlWeb5SchemaCompatibilityChecker(runtime, requireWarehouseGeneration:true).CheckAsync(Token)).IsCompatible);
+        Assert.Equal(SchemaCompatibilityStatus.TooNew,
+            (await new SqlWeb5SchemaCompatibilityChecker(runtime, requireCatalogLookupGeneration:true).CheckAsync(Token)).Status);
+        Assert.Equal(SchemaCompatibilityStatus.TooOld,
+            (await new SqlWeb5SchemaCompatibilityChecker(Runtime(Baseline), requireWarehouseGeneration:true).CheckAsync(Token)).Status);
+        Assert.True((await new SqlWeb5SchemaCompatibilityChecker(Runtime(Baseline), requireCatalogLookupGeneration:true).CheckAsync(Token)).IsCompatible);
+        await new SqlWebRuntimePrincipalValidator(requireResolution:true,requireDesktopApi:true,requireCatalogLookupGeneration:true)
+            .ValidateAsync(runtime,Token);
+        Save("fingerprint.json", new { schema = 21, fingerprint, exactAdmission = "COMPATIBLE", wrongMode = "REFUSED", sourceSchema = 20 });
     }
 
     [Fact]
@@ -331,7 +348,7 @@ public sealed class CatalogLookupCacheB2SqlTests
         Assert.Equal(baselineFixture, candidateFixture);
         Assert.Equal(40, await Admission.Scalar<int>(baseline, "SELECT COUNT(*) FROM dbo.Warehouses;", Token));
         Assert.Equal(SqlSchemaDefinitionFingerprint.Schema20, await SqlSchemaDefinitionFingerprint.ReadAsync(baseline, Token));
-        var fingerprint = await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(candidate, Token);
+        var fingerprint = await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseGenerationSchemaAsync(candidate, Token);
         Assert.NotNull(fingerprint);
         Save("writer-fixtures.json", new {baseline = JsonDocument.Parse(baselineFixture).RootElement,
             candidate = JsonDocument.Parse(candidateFixture).RootElement, schema20 = SqlSchemaDefinitionFingerprint.Schema20, schema21 = fingerprint});

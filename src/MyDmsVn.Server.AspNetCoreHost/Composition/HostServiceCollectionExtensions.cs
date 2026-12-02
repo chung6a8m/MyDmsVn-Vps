@@ -29,15 +29,18 @@ internal static class HostServiceCollectionExtensions
             throw new InvalidOperationException("Invalid permission generation schema setting.");
         var requirePermissionGeneration = generationSetting == "enabled";
         var catalogGenerationSetting = configuration["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"];
-        if (catalogGenerationSetting is not (null or "enabled" or "disabled"))
+        if (catalogGenerationSetting is not (null or "enabled" or "disabled" or "schema21"))
             throw new InvalidOperationException("Invalid Catalog lookup generation schema setting.");
-        var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled";
+        // The existing enabled token still selects exact schema20. Explicit
+        // schema21 requires the two-marker lineage; neither token enables cache.
+        var requireWarehouseGeneration = catalogGenerationSetting == "schema21";
+        var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled" || requireWarehouseGeneration;
         if (requireCatalogLookupGeneration && !requirePermissionGeneration)
             throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
         if (deployment.CatalogLookupCache.Enabled)
         {
             if (!requireCatalogLookupGeneration)
-                throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 generation capability.");
+                throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 or schema21 generation capability.");
             // The probe and raw query must target the same primary. Do not
             // permit read-only routing to a potentially lagging replica.
             try
@@ -110,7 +113,8 @@ internal static class HostServiceCollectionExtensions
             options.Web5Enabled
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
                     requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion,
-                    requirePermissionGeneration: requirePermissionGeneration, requireCatalogLookupGeneration: requireCatalogLookupGeneration)
+                    requirePermissionGeneration: requirePermissionGeneration, requireCatalogLookupGeneration: requireCatalogLookupGeneration,
+                    requireWarehouseGeneration: requireWarehouseGeneration)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

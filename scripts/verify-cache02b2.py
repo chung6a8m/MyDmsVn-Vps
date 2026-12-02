@@ -6,11 +6,11 @@ c=trx.find(".//{*}Counters").attrib
 assert c["total"]==c["executed"]==c["passed"]=="10"
 assert c["failed"]==c["notExecuted"]=="0"
 f=json.loads((root/"fingerprint.json").read_text())
-assert f["schema"]==21 and f["sourceSchema"]==20 and f["productionAdmission"]=="REFUSED"
+assert f["schema"]==21 and f["sourceSchema"]==20 and f["exactAdmission"]=="COMPATIBLE" and f["wrongMode"]=="REFUSED"
 h=f["fingerprint"]
-assert len(h)==64 and all(x in "0123456789ABCDEF" for x in h)
+assert h=="306D35438763717A5DBD66FCC1304E184B736B72CC03505F4BB4D773D12C03A9"
 for name in ("fresh","upgrade","reentry","perf21"):
-    assert "CACHE02_SCHEMA21_CANDIDATE_SHA256: "+h in pathlib.Path("cache02b2-"+name+".txt").read_text()
+    assert "CACHE02_SCHEMA21_FULL_SHA256: "+h in pathlib.Path("cache02b2-"+name+".txt").read_text()
 fixture=json.loads((root/"writer-fixtures.json").read_text())
 assert fixture["baseline"]==fixture["candidate"] and len(fixture["baseline"])==40
 assert fixture["schema21"]==h and fixture["schema20"]=="C354F865C61A1DD1521AE94CD0DAC94D076BEF405904168ED70178ACB1FA1AC6"

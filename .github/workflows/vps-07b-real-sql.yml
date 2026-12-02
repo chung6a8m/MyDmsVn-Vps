@@ -708,7 +708,7 @@ jobs:
             cache02b1.trx
             cache02b1-migration.txt
           if-no-files-found: warn
-      - name: CACHE02B.2 guarded isolated schema21 and Warehouse writer candidate
+      - name: CACHE02B.2 guarded exact schema21 and Warehouse writer qualification
         shell: bash
         run: |
           set -euo pipefail
@@ -727,7 +727,7 @@ jobs:
           export MYDMSVN_CACHE02B2_PERF21_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$perf21}"
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_FRESH_SQL"
           if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-refusal.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.CatalogLookupWarehouseCandidateCiOnly:' cache02b2-refusal.txt
+          grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache02b2-refusal.txt
           dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-fresh.txt
           export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_UPGRADE_SQL"
           dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-before.txt
@@ -736,6 +736,10 @@ jobs:
           for db in "$existing" "$baseline" "$perf21"; do
             sql "USE [$db]; WITH n AS (SELECT TOP (40) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Warehouses(Code,Name) SELECT CONCAT(N'B2-W',RIGHT(CONCAT('000',i),3)),CONCAT(N'Warehouse ',i) FROM n; INSERT dbo.Products(Code,Name,Unit) VALUES(N'B2-P001',N'Product 1',N'EA');"
           done
+          migration_password="CiCache02B2Migration@9$(openssl rand -hex 24)"
+          echo "::add-mask::$migration_password"
+          sql "CREATE LOGIN cache02b2_control WITH PASSWORD='$migration_password'; GRANT VIEW SERVER STATE TO cache02b2_control; GRANT VIEW ANY DEFINITION TO cache02b2_control; GRANT VIEW SERVER PERFORMANCE STATE TO cache02b2_control; USE [$existing]; CREATE USER cache02b2_control FOR LOGIN cache02b2_control; ALTER ROLE db_owner ADD MEMBER cache02b2_control;"
+          export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02b2_control;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
           sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
           if VPS07B_CI_FAULT=21:2 dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-fault.txt 2>&1; then exit 1; fi
           grep -Fq 'sql=51750;' cache02b2-fault.txt
@@ -747,9 +751,10 @@ jobs:
           grep -Fq 'target=schema21; source=schema21; 2 journals reconciled.' cache02b2-reentry.txt
           sql "USE [$existing]; IF (SELECT COUNT(*) FROM dbo.Warehouses)<>40 OR (SELECT COUNT(*) FROM dbo.Products)<>1 THROW 51921,'CACHE02B2 fixture changed',1; DISABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;"
           if dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-drift.txt 2>&1; then exit 1; fi
-          grep -Fq 'Migration.CatalogLookupWarehouseCandidateFingerprintRefused:' cache02b2-drift.txt
+          grep -Fq 'Migration.CatalogLookupWarehouseFingerprintRefused:' cache02b2-drift.txt
           sql "USE [$existing]; ENABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;"
           sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          sql "USE [$existing]; ALTER ROLE db_owner DROP MEMBER cache02b2_control;"
           password="CiCache02B2@9$(openssl rand -hex 24)"
           echo "::add-mask::$password"
           sql "CREATE LOGIN cache02b2_runtime WITH PASSWORD='$password';"

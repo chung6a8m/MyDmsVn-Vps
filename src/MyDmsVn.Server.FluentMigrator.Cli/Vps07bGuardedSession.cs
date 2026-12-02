@@ -48,7 +48,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string? CatalogConflictFingerprint { get; private set; }
     public string? PermissionGenerationFingerprint { get; private set; }
     public string? CatalogLookupProductFingerprint { get; private set; }
-    public string? CatalogLookupWarehouseCandidateFingerprint { get; private set; }
+    public string? CatalogLookupWarehouseFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -56,8 +56,6 @@ internal sealed class Vps07bGuardedSession : IDisposable
         // the verified full fingerprint and versioned Catalog runtime ship together.
         if (_target == 17 && !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
-        if (_target == 21 && !IsWarehouseCandidateCiSql())
-            throw new Vps07bRefusal("Migration.CatalogLookupWarehouseCandidateCiOnly");
         _lock.Open();
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
@@ -126,10 +124,10 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
             VerifyNative(version);
         }
 
-        // This candidate is deliberately limited to fresh or exact schema20
-        // upgrade/re-entry; no production or earlier populated paths yet.
+        // Only the proven fresh/exact20/21 paths. Older populated databases
+        // must explicitly complete their supported schema20 path first.
         if (_target == 21 && version != 0 && version != 20 && version != 21)
-            throw new Vps07bRefusal("Migration.CatalogLookupWarehouseCandidateSourceRefused");
+            throw new Vps07bRefusal("Migration.CatalogLookupWarehouseSourceRefused");
         if (version > _target)
             throw new Vps07bRefusal("Migration.DowngradeForbidden");
 
@@ -186,13 +184,6 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
             !connection.IntegratedSecurity &&
             string.Equals(connection.UserID, "sa", StringComparison.OrdinalIgnoreCase) &&
             !connection.TrustServerCertificate && connection.Encrypt.ToString() == "True";
-    }
-
-    private bool IsWarehouseCandidateCiSql()
-    {
-        var connection = new SqlConnectionStringBuilder(RunnerConnectionString);
-        return IsEphemeralCiSql() && connection.InitialCatalog is
-            "MyDmsVnVps07bCiCache02B2Fresh" or "MyDmsVnVps07bCiCache02B2Upgrade" or "MyDmsVnVps07bCiCache02B2Perf21";
     }
 
     private void VerifySchema9ValuationReadiness()
@@ -282,12 +273,10 @@ ON dbo.FluentMigratorVersionInfo(Version);");
     {
         if (version == 21)
         {
-            if (!IsWarehouseCandidateCiSql())
-                throw new Vps07bRefusal("Migration.CatalogLookupWarehouseCandidateCiOnly");
-            CatalogLookupWarehouseCandidateFingerprint = SqlSchemaDefinitionFingerprint
-                .ReadCatalogLookupWarehouseCandidateAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
-            if (CatalogLookupWarehouseCandidateFingerprint == null)
-                throw new Vps07bRefusal("Migration.CatalogLookupWarehouseCandidateFingerprintRefused");
+            CatalogLookupWarehouseFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadCatalogLookupWarehouseGenerationSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            if (CatalogLookupWarehouseFingerprint == null)
+                throw new Vps07bRefusal("Migration.CatalogLookupWarehouseFingerprintRefused");
             return;
         }
         if (version == 20)

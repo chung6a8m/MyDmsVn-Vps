@@ -17,7 +17,7 @@ internal static class Program
         if (args.Length != 2 || args[0] != "migrate" ||
             (args[1] != "schema10" && args[1] != "schema12" && args[1] != "schema13" && args[1] != "schema14" && args[1] != "schema15" && args[1] != "schema16" && args[1] != "schema17" && args[1] != "schema18" && args[1] != "schema19" && args[1] != "schema20" && args[1] != "schema21"))
         {
-            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17|schema18|schema19|schema20|schema21 (schema17/schema21 candidates isolated CI only).");
+            Console.Error.WriteLine("Migration.InvalidArguments: usage: migrate schema10|schema12|schema13|schema14|schema15|schema16|schema17|schema18|schema19|schema20|schema21 (schema17 candidate isolated CI only).");
             return 2;
         }
         if (Environment.GetEnvironmentVariable("VPS07B_OPERATOR_APPROVAL") !=
@@ -89,7 +89,7 @@ internal static class Program
             if (target == 20)
                 Console.WriteLine("CACHE02_SCHEMA20_FULL_SHA256: " + session.CatalogLookupProductFingerprint);
             if (target == 21)
-                Console.WriteLine("CACHE02_SCHEMA21_CANDIDATE_SHA256: " + session.CatalogLookupWarehouseCandidateFingerprint);
+                Console.WriteLine("CACHE02_SCHEMA21_FULL_SHA256: " + session.CatalogLookupWarehouseFingerprint);
             Console.WriteLine("VPS07B_SQL_VERIFIED: target=schema" + target +
                 "; source=schema" + admitted.Version + "; 2 journals reconciled.");
             return 0;

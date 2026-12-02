@@ -56,7 +56,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         await using var oracle = new SqlConnection(cs.ConnectionString);
         await oracle.OpenAsync(token);
         if (warehouseCandidate)
-            Assert.NotNull(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseCandidateAsync(oracle, token));
+            Assert.NotNull(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupWarehouseGenerationSchemaAsync(oracle, token));
         else
             Assert.True((await SqlWeb5SchemaCompatibilityChecker.CheckConnectionAsync(oracle, token,
                 requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration)).IsCompatible);
@@ -94,12 +94,11 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             _ = CatalogLookupCacheGenerationSqlTests.Connection(runtimeVariable, database, runtimeLogin);
         await new SqlWebRuntimePrincipalValidator(requireJournal: true, requireResolution: true, requireDesktopApi: true,
             requireCatalogLookupGeneration: productGeneration || warehouseCandidate).ValidateAsync(runtime.ConnectionString, token);
-        // A CI candidate may exercise the real HTTP pipeline through the test
-        // fixture, but the production admission gate MUST still refuse schema21.
+        // Verify exact selected mode through the actual restricted runtime identity.
         var admitted = await new SqlWeb5SchemaCompatibilityChecker(runtime.ConnectionString,
-            requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration || warehouseCandidate).CheckAsync(token);
-        if (warehouseCandidate) Assert.Equal(SchemaCompatibilityStatus.TooNew, admitted.Status);
-        else Assert.True(admitted.IsCompatible);
+            requireCatalogConflict: true, requireCatalogLookupGeneration: productGeneration || warehouseCandidate,
+            requireWarehouseGeneration: warehouseCandidate).CheckAsync(token);
+        Assert.True(admitted.IsCompatible);
         var live = (runtime.ConnectionString, CurrentUser.Authenticated(actor, user, user, true), session);
         var prefix = "/api/v1/catalog/" + family;
         var kind = "Catalog." + family;

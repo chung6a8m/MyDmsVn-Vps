@@ -69,10 +69,11 @@ THEN 1 ELSE 0 END;";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 1 ? full : null;
     }
 
-    // Discovery only, never Host admission. Verify exact trigger text/metadata,
-    // marker rows/ownership, and the unchanged full schema20 projection before
-    // emitting the full schema21 fingerprint for later independent pinning.
-    public static async Task<string?> ReadCatalogLookupWarehouseCandidateAsync(
+    // Exact full schema21 independently observed on fresh, populated upgrade,
+    // re-entry and performance DB in run 46918352973, artifact 15628385891.
+    // Preserve exact prior projection, trigger definition and marker ownership.
+    public const string Schema21 = "306D35438763717A5DBD66FCC1304E184B736B72CC03505F4BB4D773D12C03A9";
+    public static async Task<string?> ReadCatalogLookupWarehouseGenerationSchemaAsync(
         SqlConnection connection, CancellationToken cancellationToken)
     {
         using var resource = typeof(SqlSchemaDefinitionFingerprint).Assembly.GetManifestResourceStream(
@@ -109,6 +110,7 @@ AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=o.object_id
             return null;
         command.CommandText = @"SELECT CASE WHEN
 (SELECT COUNT_BIG(*) FROM dbo.CatalogLookupGeneration)=2
+AND OBJECT_ID(N'dbo.FluentMigratorVersionInfo',N'U') IS NOT NULL
 AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='products' AND DATALENGTH(Family)=8 AND Generation>=0)
 AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='warehouses' AND DATALENGTH(Family)=10 AND Generation>=0)
 AND EXISTS(SELECT 1 FROM sys.schemas WHERE name=N'dbo' AND principal_id=DATABASE_PRINCIPAL_ID(N'dbo'))
@@ -119,7 +121,8 @@ AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id IN
 THEN 1 ELSE 0 END;";
         if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
             return null;
-        return await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        var full = await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        return string.Equals(full, Schema21, StringComparison.Ordinal) ? full : null;
     }
 
     // Full native fingerprint observed on SQL2022 fresh, upgrade and re-entry
