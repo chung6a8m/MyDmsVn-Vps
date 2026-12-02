@@ -29,7 +29,7 @@ namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 // Three rotated repetitions, raw timings and top-level tagged SQL XE receipts.
 // Cold recreates a test-only cache scope per request; no product reset endpoint.
 [Collection("MasterWriteSql")]
-public sealed class CatalogLookupCacheBenchmarkSqlTests
+public sealed partial class CatalogLookupCacheBenchmarkSqlTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private const int N = 200;
@@ -37,6 +37,7 @@ public sealed class CatalogLookupCacheBenchmarkSqlTests
     private sealed class Counts
     {
         internal int Probe, Raw;
+        internal Action? ProbeStarted, RawStarted;
         internal void Reset() => Probe = Raw = 0;
     }
     private sealed class Reader(string connection, Counts counts) : ICatalogLookupGenerationReader
@@ -45,6 +46,7 @@ public sealed class CatalogLookupCacheBenchmarkSqlTests
         public Task<long> ReadCurrentAsync(CatalogLookupFamily family, CancellationToken token)
         {
             Interlocked.Increment(ref counts.Probe);
+            Volatile.Read(ref counts.ProbeStarted)?.Invoke();
             return inner.ReadCurrentAsync(family, token);
         }
     }
@@ -55,6 +57,7 @@ public sealed class CatalogLookupCacheBenchmarkSqlTests
         public Task<IReadOnlyList<CatalogLookupDto>> LookupAsync(CatalogLookupRequest request, CancellationToken token)
         {
             Interlocked.Increment(ref counts.Raw);
+            Volatile.Read(ref counts.RawStarted)?.Invoke();
             return inner.LookupAsync(request, token);
         }
     }
@@ -115,7 +118,7 @@ ORDER BY Code,ProductId;", db) { CommandTimeout = 15 };
         File.WriteAllText(System.IO.Path.Combine(EvidenceDirectory, file), JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    private sealed class Trace(SqlConnection oracle, string app, string file) : IAsyncDisposable
+    private sealed class Trace(SqlConnection oracle, string app, string file, string? directory = null) : IAsyncDisposable
     {
         private readonly string name = "c02a3_" + Guid.NewGuid().ToString("N");
         private bool created, started;
@@ -161,8 +164,9 @@ WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
             }
             finally
             {
-                Directory.CreateDirectory(EvidenceDirectory);
-                root.Save(System.IO.Path.Combine(EvidenceDirectory, file + ".xml"));
+                var output = directory ?? EvidenceDirectory;
+                Directory.CreateDirectory(output);
+                root.Save(System.IO.Path.Combine(output, file + ".xml"));
             }
         }
         public async ValueTask DisposeAsync()
