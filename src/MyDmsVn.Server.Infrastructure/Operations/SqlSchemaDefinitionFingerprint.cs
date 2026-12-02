@@ -69,6 +69,62 @@ THEN 1 ELSE 0 END;";
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) == 1 ? full : null;
     }
 
+    // Exact full schema21 independently observed on fresh, populated upgrade,
+    // re-entry and performance DB in run 46918352973, artifact 15628385891.
+    // Preserve exact prior projection, trigger definition and marker ownership.
+    public const string Schema21 = "306D35438763717A5DBD66FCC1304E184B736B72CC03505F4BB4D773D12C03A9";
+    public static async Task<string?> ReadCatalogLookupWarehouseGenerationSchemaAsync(
+        SqlConnection connection, CancellationToken cancellationToken)
+    {
+        using var resource = typeof(SqlSchemaDefinitionFingerprint).Assembly.GetManifestResourceStream(
+            "MyDmsVn.SchemaProof.021_CatalogLookupWarehouseGeneration.sql")
+            ?? throw new InvalidOperationException("Schema.CatalogLookupWarehouseProofMissing");
+        using var reader = new System.IO.StreamReader(resource, System.Text.Encoding.UTF8, true);
+        var source = reader.ReadToEnd().Replace("\r\n", "\n");
+        var boundary = source.IndexOf("\nGO\n", StringComparison.Ordinal);
+        if (boundary <= 0) throw new InvalidOperationException("Schema.CatalogLookupWarehouseProofInvalid");
+        var expected = source.Substring(boundary + 4).Trim('\r', '\n');
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 30;
+        command.CommandText = @"
+SELECT m.definition FROM sys.objects o
+JOIN sys.sql_modules m ON m.object_id=o.object_id
+JOIN sys.triggers t ON t.object_id=o.object_id
+WHERE o.object_id=OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR')
+AND o.name COLLATE Latin1_General_100_BIN2=N'TR_Warehouses_CatalogLookupGeneration'
+AND o.schema_id=SCHEMA_ID(N'dbo') AND o.type=N'TR' AND o.is_ms_shipped=0
+AND o.parent_object_id=OBJECT_ID(N'dbo.Warehouses',N'U')
+AND t.parent_class=1 AND t.parent_id=o.parent_object_id AND t.is_disabled=0
+AND t.is_instead_of_trigger=0 AND t.is_not_for_replication=0
+AND m.uses_ansi_nulls=1 AND m.uses_quoted_identifier=1 AND m.is_schema_bound=0
+AND m.uses_database_collation=0 AND m.is_recompiled=0 AND m.null_on_null_input=0
+AND m.execute_as_principal_id IS NULL
+AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=o.object_id)=3
+AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=o.object_id
+    AND e.type_desc IN(N'INSERT',N'UPDATE',N'DELETE') AND e.is_first=0 AND e.is_last=0)=3;";
+        var actual = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        if (actual == null || !string.Equals(actual.Replace("\r\n", "\n"), expected, StringComparison.Ordinal) ||
+            !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, false, projectWarehouseTrigger: true).ConfigureAwait(false),
+                Schema20, StringComparison.Ordinal) ||
+            !await ReadSecurityGenerationStateAsync(connection, cancellationToken).ConfigureAwait(false))
+            return null;
+        command.CommandText = @"SELECT CASE WHEN
+(SELECT COUNT_BIG(*) FROM dbo.CatalogLookupGeneration)=2
+AND OBJECT_ID(N'dbo.FluentMigratorVersionInfo',N'U') IS NOT NULL
+AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='products' AND DATALENGTH(Family)=8 AND Generation>=0)
+AND EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family COLLATE Latin1_General_100_BIN2='warehouses' AND DATALENGTH(Family)=10 AND Generation>=0)
+AND EXISTS(SELECT 1 FROM sys.schemas WHERE name=N'dbo' AND principal_id=DATABASE_PRINCIPAL_ID(N'dbo'))
+AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id IN
+    (OBJECT_ID(N'dbo.Products'),OBJECT_ID(N'dbo.Warehouses'),OBJECT_ID(N'dbo.CatalogLookupGeneration'),
+     OBJECT_ID(N'dbo.TR_Products_CatalogLookupGeneration'),OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration'))
+    AND principal_id IS NOT NULL AND principal_id<>DATABASE_PRINCIPAL_ID(N'dbo'))
+THEN 1 ELSE 0 END;";
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+            return null;
+        var full = await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        return string.Equals(full, Schema21, StringComparison.Ordinal) ? full : null;
+    }
+
     // Full native fingerprint observed on SQL2022 fresh, upgrade and re-entry
     // in run 46564910125, job 142361375259 (HEAD 410d236).
     public const string Schema18 = "5F3D0B4A2CD9B904B8A48A1F6C3F2BBAEFC2918D4E0AF7D4B679E9716568451C";
@@ -139,7 +195,7 @@ AND m.execute_as_principal_id IS NULL;";
     }
 
     private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken,
-        bool projectCandidateColumns, bool projectCatalogConflict = false)
+        bool projectCandidateColumns, bool projectCatalogConflict = false, bool projectWarehouseTrigger = false)
     {
         if (commandTimeout <= 0 || commandTimeout > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeout));
         cancellationToken.ThrowIfCancellationRequested();
@@ -151,6 +207,7 @@ AND m.execute_as_principal_id IS NULL;";
 DECLARE @s nvarchar(max);
 WITH signatures AS (
 SELECT CONCAT(N'O|',SCHEMA_NAME(schema_id),N'|',name,N'|',type) AS signature FROM sys.objects WHERE is_ms_shipped=0
+AND (@projectWarehouseTrigger=0 OR object_id<>ISNULL(OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR'),-1))
 UNION ALL SELECT CONCAT(N'C|',OBJECT_SCHEMA_NAME(object_id),N'|',OBJECT_NAME(object_id),N'|',column_id,N'|',name,N'|',TYPE_NAME(user_type_id),N'|',max_length,N'|',precision,N'|',scale,N'|',is_nullable,N'|',is_identity,N'|',is_computed,N'|',is_ansi_padded,N'|',is_rowguidcol,N'|',is_filestream,N'|',is_replicated,N'|',is_sparse,N'|',is_column_set,N'|',generated_always_type,N'|',ISNULL(encryption_type,0),N'|',collation_name) FROM sys.columns WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
 AND (@projectCandidateColumns=0 OR NOT (OBJECT_SCHEMA_NAME(object_id)=N'dbo' AND OBJECT_NAME(object_id) IN (N'Products',N'Warehouses',N'Employees',N'Customers') AND name COLLATE Latin1_General_100_BIN2=N'RowVersion'))
 UNION ALL SELECT CONCAT(N'D|',OBJECT_SCHEMA_NAME(parent_object_id),N'|',OBJECT_NAME(parent_object_id),N'|',name,N'|',parent_column_id,N'|',definition) FROM sys.default_constraints WHERE is_ms_shipped=0
@@ -160,8 +217,10 @@ UNION ALL SELECT CONCAT(N'FC|',OBJECT_NAME(f.constraint_object_id),N'|',f.constr
 UNION ALL SELECT CONCAT(N'I|',OBJECT_SCHEMA_NAME(object_id),N'|',OBJECT_NAME(object_id),N'|',name,N'|',type,N'|',is_unique,N'|',is_primary_key,N'|',is_unique_constraint,N'|',is_disabled,N'|',is_hypothetical,N'|',has_filter,N'|',filter_definition,N'|',ignore_dup_key,N'|',allow_row_locks,N'|',allow_page_locks) FROM sys.indexes WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
 UNION ALL SELECT CONCAT(N'IC|',OBJECT_SCHEMA_NAME(c.object_id),N'|',OBJECT_NAME(c.object_id),N'|',i.name,N'|',c.index_column_id,N'|',COL_NAME(c.object_id,c.column_id),N'|',c.key_ordinal,N'|',c.is_descending_key,N'|',c.is_included_column) FROM sys.index_columns AS c JOIN sys.indexes AS i ON i.object_id=c.object_id AND i.index_id=c.index_id WHERE OBJECTPROPERTY(c.object_id,'IsMSShipped')=0
 UNION ALL SELECT CONCAT(N'M|',OBJECT_SCHEMA_NAME(object_id),N'|',OBJECT_NAME(object_id),N'|',uses_ansi_nulls,N'|',uses_quoted_identifier,N'|',is_schema_bound,N'|',uses_database_collation,N'|',is_recompiled,N'|',null_on_null_input,N'|',CASE WHEN execute_as_principal_id>0 THEN USER_NAME(execute_as_principal_id) ELSE CONVERT(nvarchar(20),execute_as_principal_id) END,N'|',REPLACE(definition,CHAR(13)+CHAR(10),CHAR(10))) FROM sys.sql_modules WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
+AND (@projectWarehouseTrigger=0 OR object_id<>ISNULL(OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR'),-1))
 UNION ALL SELECT CONCAT(N'T|',OBJECT_SCHEMA_NAME(object_id),N'|',name,N'|',parent_class,N'|',OBJECT_NAME(parent_id),N'|',is_disabled,N'|',is_instead_of_trigger,N'|',is_not_for_replication) FROM sys.triggers WHERE is_ms_shipped=0
-UNION ALL SELECT CONCAT(N'TE|',OBJECT_NAME(object_id),N'|',type,N'|',is_first,N'|',is_last) FROM sys.trigger_events
+AND (@projectWarehouseTrigger=0 OR object_id<>ISNULL(OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR'),-1))
+UNION ALL SELECT CONCAT(N'TE|',OBJECT_NAME(object_id),N'|',type,N'|',is_first,N'|',is_last) FROM sys.trigger_events WHERE (@projectWarehouseTrigger=0 OR object_id<>ISNULL(OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR'),-1))
 UNION ALL SELECT CONCAT(N'S|',SCHEMA_NAME(schema_id),N'|',name,N'|',TYPE_NAME(user_type_id),N'|',CONVERT(nvarchar(100),start_value),N'|',CONVERT(nvarchar(100),increment),N'|',CONVERT(nvarchar(100),minimum_value),N'|',CONVERT(nvarchar(100),maximum_value),N'|',is_cycling) FROM sys.sequences WHERE is_ms_shipped=0
 UNION ALL SELECT CONCAT(N'ID|',OBJECT_NAME(object_id),N'|',name,N'|',CONVERT(nvarchar(100),seed_value),N'|',CONVERT(nvarchar(100),increment_value),N'|',is_not_for_replication) FROM sys.identity_columns WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
 UNION ALL SELECT CONCAT(N'CC|',OBJECT_NAME(object_id),N'|',name,N'|',definition,N'|',is_persisted) FROM sys.computed_columns WHERE OBJECTPROPERTY(object_id,'IsMSShipped')=0
@@ -181,6 +240,7 @@ signature COLLATE Latin1_General_100_BIN2 LIKE N'ID|FluentMigratorVersionInfo|%'
 SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',@s),2);";
         command.Parameters.Add("@projectCandidateColumns", System.Data.SqlDbType.Bit).Value = projectCandidateColumns;
         command.Parameters.Add("@projectCatalogConflict", System.Data.SqlDbType.Bit).Value = projectCatalogConflict;
+        command.Parameters.Add("@projectWarehouseTrigger", System.Data.SqlDbType.Bit).Value = projectWarehouseTrigger;
         return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     }
 }

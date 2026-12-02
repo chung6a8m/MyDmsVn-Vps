@@ -19,6 +19,7 @@ public static class Vps07bExecutionScope
         "018_CatalogConflictTerminal.sql",
         "019_SecurityAuthorizationGeneration.sql",
         "020_CatalogLookupProductGeneration.sql",
+        "021_CatalogLookupWarehouseGeneration.sql",
     };
     public static bool IsActive => State.Value != null;
     public static bool IsFresh => State.Value?.Fresh == true;
@@ -41,7 +42,7 @@ public static class Vps07bExecutionScope
     public static IDisposable Enter(bool fresh, int faultVersion = 0, int faultBatch = 0, bool hang = false)
     {
         if (State.Value != null) throw new InvalidOperationException("VPS07B nested run refused.");
-        if ((faultVersion < 0 || (faultVersion > 13 && faultVersion != 17 && faultVersion != 19 && faultVersion != 20)) || faultBatch is < 0 or > 9 ||
+        if ((faultVersion < 0 || (faultVersion > 13 && faultVersion != 17 && faultVersion != 19 && faultVersion != 20 && faultVersion != 21)) || faultBatch is < 0 or > 9 ||
             (faultVersion == 0) != (faultBatch == 0))
             throw new InvalidOperationException("VPS07B invalid isolated CI fault request.");
         State.Value = new RunState(fresh, faultVersion, faultBatch, hang);

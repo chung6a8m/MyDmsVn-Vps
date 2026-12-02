@@ -34,7 +34,7 @@ def main() -> None:
         digest, path = line.split(maxsplit=1)
         rows[Path(path).name] = digest
     assert sorted(rows) == sorted(EXPECTED), "Historical migration inventory drift"
-    additions = ["014_MasterWriteJournal.sql", "015_MasterWriteSecurity.sql", "016_MasterWriteTerminal.sql", "017_CatalogRowVersion.sql", "018_CatalogConflictTerminal.sql", "019_SecurityAuthorizationGeneration.sql", "020_CatalogLookupProductGeneration.sql"]
+    additions = ["014_MasterWriteJournal.sql", "015_MasterWriteSecurity.sql", "016_MasterWriteTerminal.sql", "017_CatalogRowVersion.sql", "018_CatalogConflictTerminal.sql", "019_SecurityAuthorizationGeneration.sql", "020_CatalogLookupProductGeneration.sql", "021_CatalogLookupWarehouseGeneration.sql"]
     assert sorted(p.name for p in SOURCE.glob("*.sql")) == sorted(EXPECTED + additions), "SQL file inventory drift"
 
     total = 0

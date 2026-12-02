@@ -21,7 +21,7 @@ public sealed class VpsCatalogLookupCacheTests
 {
     private const string Lookup = "/api/v1/catalog/products/lookup?limit=25";
 
-    private static Dictionary<string, string?> Settings(bool coordinated = false) =>
+    internal static Dictionary<string, string?> Settings(bool coordinated = false) =>
         new()
         {
             ["MYDMSVN_WEB_ORIGIN"] = "https://app.example.test",
@@ -41,12 +41,16 @@ public sealed class VpsCatalogLookupCacheTests
         };
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void NativeCompositionWrapsOnlyProductLookup(bool enabled, bool permissionEnabled)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void NativeCompositionWrapsOnlyProductLookup(bool enabled, bool permissionEnabled, bool schema21)
     {
-        var settings = Settings(coordinated: enabled);
+        var settings = Settings(coordinated: enabled || schema21);
+        if (schema21) settings["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"] = "schema21";
         settings["MYDMSVN_CATALOG_LOOKUP_CACHE"] = enabled ? "enabled" : "disabled";
         settings["MYDMSVN_PERMISSION_CACHE"] = permissionEnabled ? "enabled" : "disabled";
         var services = new ServiceCollection();
@@ -77,6 +81,8 @@ public sealed class VpsCatalogLookupCacheTests
     }
 
     [Theory]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "schema21")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "21")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE", "enabled")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE", "ENABLED")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE", "")]

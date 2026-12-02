@@ -36,7 +36,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
         if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
-        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19 && target != 20)
+        if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19 && target != 20 && target != 21)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
         RunnerConnectionString = cs.ConnectionString;
@@ -48,6 +48,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
     public string? CatalogConflictFingerprint { get; private set; }
     public string? PermissionGenerationFingerprint { get; private set; }
     public string? CatalogLookupProductFingerprint { get; private set; }
+    public string? CatalogLookupWarehouseFingerprint { get; private set; }
 
     public AdmittedSource Admit()
     {
@@ -118,11 +119,15 @@ WHERE is_ms_shipped=0 AND (parent_object_id=0 OR type IN (N'TR',N'TA'));") != 0 
         else
         {
             version = LegacyCountAndPrefix();
-            if (version < 9 || version > 20)
+            if (version < 9 || version > 21)
                 throw new Vps07bRefusal("Migration.UnsupportedHistoricalVersion");
             VerifyNative(version);
         }
 
+        // Only the proven fresh/exact20/21 paths. Older populated databases
+        // must explicitly complete their supported schema20 path first.
+        if (_target == 21 && version != 0 && version != 20 && version != 21)
+            throw new Vps07bRefusal("Migration.CatalogLookupWarehouseSourceRefused");
         if (version > _target)
             throw new Vps07bRefusal("Migration.DowngradeForbidden");
 
@@ -266,6 +271,14 @@ ON dbo.FluentMigratorVersionInfo(Version);");
 
     private void VerifyNative(int version)
     {
+        if (version == 21)
+        {
+            CatalogLookupWarehouseFingerprint = SqlSchemaDefinitionFingerprint
+                .ReadCatalogLookupWarehouseGenerationSchemaAsync(_lock, CancellationToken.None).GetAwaiter().GetResult();
+            if (CatalogLookupWarehouseFingerprint == null)
+                throw new Vps07bRefusal("Migration.CatalogLookupWarehouseFingerprintRefused");
+            return;
+        }
         if (version == 20)
         {
             CatalogLookupProductFingerprint = SqlSchemaDefinitionFingerprint

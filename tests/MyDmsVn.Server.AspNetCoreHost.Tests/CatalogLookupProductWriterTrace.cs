@@ -24,17 +24,21 @@ internal sealed class CatalogLookupProductWriterTrace : IAsyncDisposable
     internal string ApplicationName => _name + "_writer";
     private string Target => "/var/opt/mssql/log/" + _name;
 
-    private CatalogLookupProductWriterTrace(SqlConnection oracle)
+    private readonly string _table;
+    private CatalogLookupProductWriterTrace(SqlConnection oracle, string table, string directory)
     {
         _oracle = oracle;
+        if (table != "Products" && table != "Warehouses") throw new ArgumentOutOfRangeException(nameof(table));
+        _table = table;
         _directory = Path.Combine(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")
-            ?? throw new InvalidOperationException("Missing disposable CI workspace."), "cache02-writer-xe");
+            ?? throw new InvalidOperationException("Missing disposable CI workspace."), directory);
         Directory.CreateDirectory(_directory);
     }
 
-    internal static async Task<CatalogLookupProductWriterTrace> StartAsync(SqlConnection oracle, CancellationToken token)
+    internal static async Task<CatalogLookupProductWriterTrace> StartAsync(SqlConnection oracle, CancellationToken token,
+        string table = "Products", string directory = "cache02-writer-xe")
     {
-        var trace = new CatalogLookupProductWriterTrace(oracle);
+        var trace = new CatalogLookupProductWriterTrace(oracle, table, directory);
         var ddl = $@"CREATE EVENT SESSION [{trace._name}] ON SERVER
 ADD EVENT sqlserver.sql_statement_completed(
     ACTION(sqlserver.client_app_name,sqlserver.session_id,package0.event_sequence)
@@ -67,6 +71,15 @@ WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
         {
             if (_started)
             {
+                using (var health = new SqlCommand("SELECT dropped_event_count,dropped_buffer_count FROM sys.dm_xe_sessions WHERE name=@name;", _oracle))
+                {
+                    health.Parameters.AddWithValue("@name", _name);
+                    using var status = await health.ExecuteReaderAsync(token);
+                    Assert.True(await status.ReadAsync(token));
+                    result.SetAttributeValue("droppedEvents", Convert.ToInt64(status.GetValue(0)));
+                    result.SetAttributeValue("droppedBuffers", Convert.ToInt64(status.GetValue(1)));
+                    Assert.False(await status.ReadAsync(token));
+                }
                 await CatalogLookupCacheGenerationSqlTests.Execute(_oracle, $"ALTER EVENT SESSION [{_name}] ON SERVER STATE=STOP;", token);
                 _started = false;
                 using var cmd = new SqlCommand("SELECT file_name,file_offset,event_data FROM sys.fn_xe_file_target_read_file(@path,NULL,NULL,NULL);", _oracle) { CommandTimeout = 15 };
@@ -88,6 +101,8 @@ WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
     internal async Task AssertWriterCommandsAsync(CancellationToken token)
     {
         var capture = await CaptureAsync(token);
+        Assert.Equal("0", (string?)capture.Attribute("droppedEvents"));
+        Assert.Equal("0", (string?)capture.Attribute("droppedBuffers"));
         var events = capture.Descendants("event").ToArray();
         Assert.NotEmpty(events);
         Assert.All(events, item => Assert.Equal(ApplicationName,
@@ -96,8 +111,8 @@ WITH (MAX_MEMORY=4096 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
             .Where(x => (string?)x.Attribute("name") is "statement" or "batch_text")
             .Select(x => (x.Element("value")?.Value ?? "").Replace("[", "").Replace("]", ""))
             .ToArray();
-        var insert = new Regex(@"\bINSERT\s+(?:INTO\s+)?(?:dbo\.)?Products\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var update = new Regex(@"\bUPDATE\b[\s\S]*\bProducts\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var insert = new Regex(@"\bINSERT\s+(?:INTO\s+)?(?:dbo\.)?" + _table + @"\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var update = new Regex(@"\bUPDATE\b[\s\S]*\b" + _table + @"\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         Assert.Contains(statements, s => insert.IsMatch(s));
         Assert.True(statements.Count(s => update.IsMatch(s)) >= 2);
         Assert.DoesNotContain(statements, s => s.Contains("@@IDENTITY", StringComparison.OrdinalIgnoreCase));

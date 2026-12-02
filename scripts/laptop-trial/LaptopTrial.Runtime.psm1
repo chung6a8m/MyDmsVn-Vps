@@ -68,7 +68,7 @@ function Test-LaptopTrialPackage {
         if ($ExpectedManifestHash -and $manifestHash -cne $ExpectedManifestHash) { Refuse-LaptopTrial 'PackageChanged' }
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         if ($manifest.schemaVersion -ne 1 -or $manifest.packageKind -cne 'MyDmsVn.LaptopTrial' -or $manifest.sourceSha -cnotmatch '^[0-9a-f]{40}$' -or
-            $manifest.desktopFramework -cne 'net48' -or $manifest.desktopPlatform -cne 'x86' -or $manifest.serverFramework -cne 'net10.0' -or $manifest.databaseSchema -ne 20) { Refuse-LaptopTrial 'ManifestInvalid' }
+            $manifest.desktopFramework -cne 'net48' -or $manifest.desktopPlatform -cne 'x86' -or $manifest.serverFramework -cne 'net10.0' -or $manifest.databaseSchema -ne 21) { Refuse-LaptopTrial 'ManifestInvalid' }
         $entries = @($manifest.files)
         if ($entries.Count -lt 17 -or $entries.Count -gt 2000 -or $payload.Count -ne $entries.Count + 1) { Refuse-LaptopTrial 'ManifestInventoryMismatch' }
         $listed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -712,7 +712,7 @@ function Start-LaptopTrialCore([string] $PackageRoot, [string] $StateRoot, [swit
                 ASPNETCORE_Kestrel__Certificates__Default__Password = $state.configuration.certificatePassword
                 MYDMSVN_WEB_ORIGIN = $state.configuration.origin; MYDMSVN_WEB_JWT_ISSUER = $state.configuration.origin
                 MYDMSVN_WEB_JWT_AUDIENCE = ('mydmsvn-trial-' + $state.instanceId); MYDMSVN_WEB_JWT_ACTIVE_KID = 'trial-v1'; MYDMSVN_WEB_JWT_KEYS = ('trial-v1:' + $state.jwtKey)
-                MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'; MYDMSVN_CATALOG_ROWVERSION = 'enabled'; MYDMSVN_PERMISSION_GENERATION_SCHEMA = 'enabled'; MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA = 'enabled'; MYDMSVN_PERMISSION_CACHE = 'disabled'
+                MYDMSVN_MASTER_WRITE_HMAC_KEY = $intentKey; MYDMSVN_MASTER_WRITE_REQUIRED = 'enabled'; MYDMSVN_CATALOG_ROWVERSION = 'enabled'; MYDMSVN_PERMISSION_GENERATION_SCHEMA = 'enabled'; MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA = 'schema21'; MYDMSVN_PERMISSION_CACHE = 'disabled'
                 MYDMSVN_CATALOG_LOOKUP_CACHE = 'disabled'; MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES = 'products'; MYDMSVN_CATALOG_LOOKUP_CACHE_SEARCH = 'disabled'; MYDMSVN_CATALOG_LOOKUP_CACHE_TTL_SECONDS = '120'; MYDMSVN_CATALOG_LOOKUP_CACHE_SIZE_MIB = '16'
                 MYDMSVN_WEB_OPERATION_MODE = 'web5'; MYDMSVN_WEB_DESKTOP_API = 'enabled'; MYDMSVN_WEB_SUPERUSER_USERNAME = $state.configuration.superuserUsername
                 MYDMSVN_WEB_SQL_CONNECTION_STRING = $state.configuration.sqlConnectionString; MYDMSVN_WEB6_RESEND_ELIGIBILITY = 'receipt-v1'

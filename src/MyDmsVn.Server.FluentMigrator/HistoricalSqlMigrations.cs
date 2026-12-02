@@ -194,3 +194,9 @@ public sealed class CatalogLookupProductGeneration020 : ImmutableSqlMigration
 {
     protected override string ScriptName => "020_CatalogLookupProductGeneration.sql";
 }
+
+[Migration(21, "021_CatalogLookupWarehouseGeneration.sql")]
+public sealed class CatalogLookupWarehouseGeneration021 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "021_CatalogLookupWarehouseGeneration.sql";
+}

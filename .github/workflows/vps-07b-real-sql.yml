@@ -708,6 +708,80 @@ jobs:
             cache02b1.trx
             cache02b1-migration.txt
           if-no-files-found: warn
+      - name: CACHE02B.2 guarded exact schema21 and Warehouse writer qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh=MyDmsVnVps07bCiCache02B2Fresh
+          existing=MyDmsVnVps07bCiCache02B2Upgrade
+          baseline=MyDmsVnVps07bCiCache02B2Baseline
+          perf21=MyDmsVnVps07bCiCache02B2Perf21
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          for db in "$fresh" "$existing" "$baseline" "$perf21"; do sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"; done
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          export MYDMSVN_CACHE02B2_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
+          export MYDMSVN_CACHE02B2_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
+          export MYDMSVN_CACHE02B2_BASELINE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$baseline}"
+          export MYDMSVN_CACHE02B2_PERF21_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$perf21}"
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_FRESH_SQL"
+          if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-refusal.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache02b2-refusal.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-fresh.txt
+          export VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_UPGRADE_SQL"
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-before.txt
+          VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_BASELINE_SQL" dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-baseline.txt
+          VPS07B_SQL_CONNECTION_STRING="$MYDMSVN_CACHE02B2_PERF21_SQL" dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-perf21.txt
+          for db in "$existing" "$baseline" "$perf21"; do
+            sql "USE [$db]; WITH n AS (SELECT TOP (40) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects) INSERT dbo.Warehouses(Code,Name) SELECT CONCAT(N'B2-W',RIGHT(CONCAT('000',i),3)),CONCAT(N'Warehouse ',i) FROM n; INSERT dbo.Products(Code,Name,Unit) VALUES(N'B2-P001',N'Product 1',N'EA');"
+          done
+          migration_password="CiCache02B2Migration@9$(openssl rand -hex 24)"
+          echo "::add-mask::$migration_password"
+          sql "CREATE LOGIN cache02b2_control WITH PASSWORD='$migration_password'; GRANT VIEW SERVER STATE TO cache02b2_control; GRANT VIEW ANY DEFINITION TO cache02b2_control; GRANT VIEW SERVER PERFORMANCE STATE TO cache02b2_control; USE [$existing]; CREATE USER cache02b2_control FOR LOGIN cache02b2_control; ALTER ROLE db_owner ADD MEMBER cache02b2_control;"
+          export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02b2_control;Password=$migration_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+          sql "ALTER DATABASE [$existing] SET RESTRICTED_USER;"
+          if VPS07B_CI_FAULT=21:2 dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-fault.txt 2>&1; then exit 1; fi
+          grep -Fq 'sql=51750;' cache02b2-fault.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema20 | tee cache02b2-rollback.txt
+          grep -Fq 'target=schema20; source=schema20; 2 journals reconciled.' cache02b2-rollback.txt
+          sql "USE [$existing]; IF EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family='warehouses') OR OBJECT_ID(N'dbo.TR_Warehouses_CatalogLookupGeneration',N'TR') IS NOT NULL THROW 51921,'CACHE02B2 rollback leaked schema',1;"
+          dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-upgrade.txt
+          dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02b2-reentry.txt
+          grep -Fq 'target=schema21; source=schema21; 2 journals reconciled.' cache02b2-reentry.txt
+          sql "USE [$existing]; IF (SELECT COUNT(*) FROM dbo.Warehouses)<>40 OR (SELECT COUNT(*) FROM dbo.Products)<>1 THROW 51921,'CACHE02B2 fixture changed',1; DISABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;"
+          if dotnet "$VPS07B_CLI_DLL" migrate schema21 >cache02b2-drift.txt 2>&1; then exit 1; fi
+          grep -Fq 'Migration.CatalogLookupWarehouseFingerprintRefused:' cache02b2-drift.txt
+          sql "USE [$existing]; ENABLE TRIGGER dbo.TR_Warehouses_CatalogLookupGeneration ON dbo.Warehouses;"
+          sql "ALTER DATABASE [$existing] SET MULTI_USER;"
+          sql "USE [$existing]; ALTER ROLE db_owner DROP MEMBER cache02b2_control;"
+          password="CiCache02B2@9$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          sql "CREATE LOGIN cache02b2_runtime WITH PASSWORD='$password';"
+          for db in "$existing" "$baseline" "$perf21"; do
+            sql "USE [$db]; CREATE USER cache02b2_runtime FOR LOGIN cache02b2_runtime; CREATE USER cache02b2_migration WITHOUT LOGIN;"
+            for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+              docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$db" -v WebRuntimeUser=cache02b2_runtime MigrationUser=cache02b2_migration < "deployment/sql/$grants"
+            done
+          done
+          export MYDMSVN_CACHE02B2_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$existing;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+          export MYDMSVN_CACHE02B2_BASELINE_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$baseline;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+          export MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$perf21;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
+      - name: Validate CACHE02B.2 raw writer qualification
+        if: always()
+        run: python3 scripts/verify-cache02b2.py
+      - name: Preserve CACHE02B.2 raw receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02b2-warehouse-generation-candidate
+          path: |
+            cache02b2/**
+            cache02b2-*.txt
+            cache02b2.trx
+          if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
         shell: bash
