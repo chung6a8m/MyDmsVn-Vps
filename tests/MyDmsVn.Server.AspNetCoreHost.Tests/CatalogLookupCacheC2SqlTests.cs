@@ -59,6 +59,56 @@ public sealed class CatalogLookupCacheC2SqlTests
     private static Task<string> Fixture(SqlConnection db) => Admission.Scalar<string>(db,
         "SELECT (SELECT CustomerId,Code,Name,Address,Phone,TaxCode,IsActive FROM dbo.Customers WHERE Code LIKE N'C2-[0-9]%' ORDER BY CustomerId FOR JSON PATH, INCLUDE_NULL_VALUES);", Token);
 
+    // F75-04: correlate the mandatory untraced timing with its own session and
+    // file/GC counters. Do not attach XE or issue a diagnostic SQL command
+    // inside the 450-write loop. Counters cover warmup + measured commits.
+    private readonly record struct PrimaryPhase(int Index, long BeginTicks, long ExecuteTicks, long CommitTicks, long EndTicks);
+    private sealed record PrimaryWait(string Type, long Tasks, long WaitMs, long SignalMs);
+    private sealed record PrimaryObservation(long ObservedTicks, int Spid, Guid ConnectionId, JsonElement Sql,
+        PrimaryWait[] Waits, int[] GcCollections, long AllocatedBytes);
+
+    private static async Task<PrimaryObservation> ObservePrimaryWriter(SqlConnection oracle, SqlConnection writer, CancellationToken token)
+    {
+        var spid = writer.ServerProcessId;
+        var connectionId = writer.ClientConnectionId;
+        Assert.NotEqual(Guid.Empty, connectionId);
+        using (var identity = new SqlCommand(@"SELECT COUNT(*) FROM sys.dm_exec_sessions
+WHERE session_id=@spid AND original_login_name=N'cache02c2_runtime' AND database_id=DB_ID();", oracle))
+        {
+            identity.Parameters.AddWithValue("@spid", spid);
+            Assert.Equal(1, Assert.IsType<int>(await identity.ExecuteScalarAsync(token)));
+        }
+        using var command = new SqlCommand(@"SELECT (SELECT
+    CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')) AS engine,
+    d.database_id AS databaseId, d.name AS databaseName,
+    d.recovery_model_desc AS recoveryModel, d.delayed_durability_desc AS delayedDurability,
+    d.compatibility_level AS compatibilityLevel, d.is_read_committed_snapshot_on AS readCommittedSnapshot,
+    d.snapshot_isolation_state_desc AS snapshotIsolation, d.log_reuse_wait_desc AS logReuseWait,
+    JSON_QUERY((SELECT f.file_id AS fileId, f.type_desc AS [type], f.size AS sizePages,
+        f.growth AS growth, f.is_percent_growth AS percentGrowth,
+        v.num_of_reads AS [reads], v.num_of_bytes_read AS bytesRead, v.io_stall_read_ms AS readStallMs,
+        v.num_of_writes AS [writes], v.num_of_bytes_written AS bytesWritten, v.io_stall_write_ms AS writeStallMs
+        FROM sys.database_files f JOIN sys.dm_io_virtual_file_stats(DB_ID(),NULL) v
+        ON f.file_id=v.file_id ORDER BY f.file_id FOR JSON PATH)) AS files
+    FROM sys.databases d WHERE d.database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", oracle);
+        using var doc = JsonDocument.Parse(Assert.IsType<string>(await command.ExecuteScalarAsync(token)));
+        // Read the DMV directly so a successful zero-row result serializes as
+        // an explicit empty array, not a missing JSON property. The writer is
+        // idle and remains open on both sides of the observed block.
+        using var waitCommand = new SqlCommand(@"SELECT wait_type,waiting_tasks_count,wait_time_ms,signal_wait_time_ms
+FROM sys.dm_exec_session_wait_stats WHERE session_id=@spid ORDER BY wait_type;", oracle);
+        waitCommand.Parameters.AddWithValue("@spid", spid);
+        var waits = new List<PrimaryWait>();
+        using (var rows = await waitCommand.ExecuteReaderAsync(token))
+            while (await rows.ReadAsync(token))
+                waits.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetInt64(2), rows.GetInt64(3)));
+        Assert.Equal(spid, writer.ServerProcessId);
+        Assert.Equal(connectionId, writer.ClientConnectionId);
+        return new(Stopwatch.GetTimestamp(), spid, connectionId, doc.RootElement.Clone(), waits.ToArray(),
+            new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) },
+            GC.GetTotalAllocatedBytes(precise: true));
+    }
+
     [Fact]
     public async Task CustomerCandidateGenerationAndNativeWriterQualification()
     {
@@ -254,8 +304,19 @@ public sealed class CatalogLookupCacheC2SqlTests
                 var productBefore = await Generation(oracle, "products");
                 var warehouseBefore = await Generation(oracle, "warehouses");
                 var samples = new List<double>(count);
+                var phases = new List<PrimaryPhase>(warmup + count);
                 await using var db = new SqlConnection(Runtime(schema == 21 ? Baseline : Candidate));
                 await db.OpenAsync(Token);
+                // Force deferred SqlClient pool reset before observation and warmups.
+                var writerSpid = await Admission.Scalar<int>(db, "SELECT CONVERT(int,@@SPID);", Token);
+                Assert.Equal(db.ServerProcessId, writerSpid);
+                var preflight = new { spid = writerSpid, connectionId = db.ClientConnectionId, readyTicks = Stopwatch.GetTimestamp() };
+                var observationBefore = await ObservePrimaryWriter(oracle, db, Token);
+                Assert.Equal(preflight.spid, observationBefore.Spid);
+                Assert.Equal(preflight.connectionId, observationBefore.ConnectionId);
+                PrimaryObservation? observationAfter = null;
+                long? after = null, productAfter = null, warehouseAfter = null;
+                var complete = false;
                 try
                 {
                     for (var i = -warmup; i < count; i++)
@@ -265,22 +326,53 @@ public sealed class CatalogLookupCacheC2SqlTests
                         using var cmd = new SqlCommand("UPDATE dbo.Customers SET Name=@name WHERE Code=N'C2-500';", db, tx);
                         cmd.Parameters.Add("@name", System.Data.SqlDbType.NVarChar, 256).Value =
                             "C2 Writer " + i.ToString(CultureInfo.InvariantCulture);
-                        Assert.Equal(1, await cmd.ExecuteNonQueryAsync(Token));
+                        var execute = Stopwatch.GetTimestamp();
+                        var affected = await cmd.ExecuteNonQueryAsync(Token);
+                        var commit = Stopwatch.GetTimestamp();
+                        Assert.Equal(1, affected);
                         await tx.CommitAsync(Token);
-                        if (i >= 0) samples.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                        var finish = Stopwatch.GetTimestamp();
+                        if (i >= 0) samples.Add(Stopwatch.GetElapsedTime(start, finish).TotalMilliseconds);
+                        phases.Add(new(i, start, execute, commit, finish));
                     }
+                    complete = true;
                 }
                 finally
                 {
-                    var after = schema == 22 ? await Generation(oracle, "customers") : -1;
-                    Save($"writer-r{round}-schema{schema}.json", new { round, schema, warmup, count, samples, generationBefore = before,
-                        generationAfter = after, productBefore, productAfter = await Generation(oracle, "products"),
-                        warehouseBefore, warehouseAfter = await Generation(oracle, "warehouses") });
-                    await Exec(oracle, "UPDATE dbo.Customers SET Name=N'Customer 500' WHERE Code=N'C2-500';");
-                    Assert.Equal(schema == 22 ? before + warmup + count : -1, after);
-                    Assert.Equal(productBefore, await Generation(oracle, "products"));
-                    Assert.Equal(warehouseBefore, await Generation(oracle, "warehouses"));
+                    try
+                    {
+                        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                        observationAfter = await ObservePrimaryWriter(oracle, db, deadline.Token);
+                        after = schema == 22 ? await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='customers';", deadline.Token) : -1;
+                        productAfter = await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';", deadline.Token);
+                        warehouseAfter = await Admission.Scalar<long>(oracle, "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='warehouses';", deadline.Token);
+                    }
+                    finally
+                    {
+                        // Retain original measured samples even if post-block observations fail.
+                        try
+                        {
+                            Save($"writer-r{round}-schema{schema}.json", new { round, schema, warmup, count, samples,
+                                generationBefore = before, generationAfter = after, productBefore, productAfter,
+                                warehouseBefore, warehouseAfter, complete, tickFrequency = Stopwatch.Frequency, phases,
+                                preflight, observationBefore, observationAfter,
+                                sourceSha = Environment.GetEnvironmentVariable("CACHE02_REVIEW_HEAD"),
+                                checkoutSha = Environment.GetEnvironmentVariable("GITHUB_SHA"),
+                                runnerImage = Environment.GetEnvironmentVariable("ImageVersion") });
+                        }
+                        finally
+                        {
+                            await Admission.Execute(oracle, "UPDATE dbo.Customers SET Name=N'Customer 500' WHERE Code=N'C2-500';", CancellationToken.None);
+                        }
+                    }
                 }
+                Assert.Equal(schema == 22 ? before + warmup + count : -1, after!.Value);
+                Assert.Equal(productBefore, productAfter!.Value);
+                Assert.Equal(warehouseBefore, warehouseAfter!.Value);
+                Assert.Equal(warmup + count, phases.Count);
+                Assert.NotNull(observationAfter);
+                Assert.Equal(observationBefore.Spid, observationAfter.Spid);
+                Assert.Equal(observationBefore.ConnectionId, observationAfter.ConnectionId);
                 Assert.Equal(count, samples.Count);
             }
         }

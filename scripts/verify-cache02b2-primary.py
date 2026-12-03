@@ -39,7 +39,7 @@ def counters(before, after, keys):
                 for k in keys), "negative or reset observation counters")
     return {k: after[k]-before[k] for k in keys}
 
-def validate(d, round_number, schema, source_sha, checkout_sha):
+def validate(d, round_number, schema, source_sha, checkout_sha, *, expected_database=None):
     require(d["round"] == round_number and d["schema"] == schema and
             d["warmup"] == WARMUP and d["count"] == COUNT and d["complete"] is True,
             "primary block identity/completion")
@@ -81,7 +81,8 @@ def validate(d, round_number, schema, source_sha, checkout_sha):
             phases[key].append(value)
     require(prev <= b["observedTicks"], "end observation precedes timing")
     sa, sb = a["sql"], b["sql"]
-    expected_db = "MyDmsVnVps07bCiCache02B2" + ("Baseline" if schema == 20 else "Perf21")
+    expected_db = expected_database if expected_database is not None else (
+        "MyDmsVnVps07bCiCache02B2" + ("Baseline" if schema == 20 else "Perf21"))
     require(sa["databaseName"] == sb["databaseName"] == expected_db and
             integer(sa["databaseId"]) and sa["databaseId"] > 0 and sa["databaseId"] == sb["databaseId"] and
             sa["engine"] == sb["engine"] and sa["engine"].startswith("16."),
