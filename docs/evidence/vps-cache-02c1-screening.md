@@ -1,0 +1,24 @@
+# VPS-CACHE-02C.1 — Customer/Employee screening candidate
+
+Base: `eacb32c40480cd314bd418832052d4bd0e6fdb27` (02B A closeout). The base main-push CI has 11/11 successful workflows. [Roadmap](../roadmap/vps-cache-02-catalog-lookups.md#vps-cache-02c--customeremployee-theo-hiệu-quả-đo-được); [OWN-VPS-08](../decisions/OWN-VPS-08.md). This PR is only the conditional screening step of 02C, not an accepted product cache for either family. No inherited F69/F72 performance exception.
+
+## Pinned protocol (before measurements)
+
+- Dedicated ephemeral SQL Server 2022 container, exact migrated schema21 baseline, verified TLS, restricted runtime login, loopback native Kestrel generated handlers with real SQL, permission/session checks and pooled connections. Only synthetic data; no production telemetry or customer data.
+- Customer fixture 500 rows, Employee fixture 40 rows (each tenth inactive, nullable Employee UserId, one literal wildcard name). These are technical screening sizes, not a claim about actual DMS catalog size. Limit25. Per family: empty search (100% repetition), four repeated searched terms, 200 distinct terms, mixed searched pattern (75% repeated/25% distinct schedule). Independent SQL oracle for each query, active-only, CHARINDEX, Code/Id order. Five distinct negative warmup requests before each block; measured keys start cold.
+- Three rotated rounds of schema21 baseline-off; then add two **test-only** markers and NOCOUNT triggers inside the dedicated database, not a migration or package; three rounds alternating candidate-off/on for each family and pattern. 72 blocks × 200 reads = 14,400 measured HTTP responses; 24 matched pairs. Primary timings exclude XE. Each block has zero concurrent writes (read/write ratio 0%); separately compare 100 committed profile-name updates outside returned active rows per family/mode/round, totaling 12 writer blocks / 1,200 commits plus untimed restores. This isolates trigger overhead; it does not establish performance with nonzero concurrent write rates. Independent marker checks across all four families and exact restoration.
+- Test-only decorators use existing SQL Customer/Employee services, actual cache key/scope/storage/stripes/snapshots/accounting/SQL generation reader; serial G0/G1 path mirrors B1, TTL120, budget 16 MiB and entry cap 64 KiB. No live options, eligibility, migration, schema admission, permissions or shipped artifacts changed. Searched mode is experimental only; Product/Warehouse searched mode remains NO-GO.
+- Raw JSON: each measured response length and fingerprint, timing, query, probe/raw/publish counts, size accounting, allocations/GC/heap delta, fixture/final rows, marker snapshots, writer latencies, generation deltas and exact schedule. Independent Python verifier reconstructs expected rows and hashes; strict nonempty TRX, file inventory, order, sample counts and generation/accounting. Raw output preserved even on failure. CI source SHA/checkout attached to summary; verify raw artifacts before any GO. A NO-GO is a valid measured result, not a failed correctness gate.
+
+## Pinned technical selection criteria (not production SLO)
+
+For each family independently, evaluate empty-search and searched mode separately:
+
+- Empty: endpoint mean at least 10% lower in every one of the three candidate-on/off pairs. Searched: repeated and mixed searched mean at least 10% lower in all three pairs; distinct searches need not improve.
+- Every applicable pair p95 <=120%, p99 <=150%, allocated bytes <=125% of candidate-off. Compare baseline-off versus candidate-off separately to isolate schema cost. Direct writer mean and p95 <=120% of baseline in each of the three rounds for that family; breach bars both modes for that family. No threshold change after seeing measurements.
+- Provisional GO permits preparing the selected-family implementation only. Require final independent requalification of workload with write ratios (0%, 0.1%, 1%, 5%, 10%), actual native writer identity/affected-row/rowversion/Employee linkage semantics, mixed-family isolation, SQL CPU/reads/XE, permissions/session/validation, cache bounds and churn, lost ACK/rollback/recovery and exact schema/package. Any new performance trade-off requires separate disposition, not an inherited waiver.
+- Insufficient benefit or data: record NO-GO/DEFERRED; continue raw SQL. No schema/module/grants/config for unselected families in product. Screening measurements do not authorize cache enablement.
+
+## Status and limitations
+
+Implementation candidate, measurements and decisions NOT VERIFIED until real SQL TRX/JSON review. Synthetic sequential loopback fixture, no measured production repetition/write ratio, no concurrent read/write timing or writer identity proof in C1. No local runtime evidence claimed. Full final-HEAD CI and independent review required. B: NOT REQUESTED; C/D and multi-Host out of scope.
