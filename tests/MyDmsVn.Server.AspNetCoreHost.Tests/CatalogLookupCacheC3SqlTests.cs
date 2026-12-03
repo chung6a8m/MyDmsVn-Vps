@@ -20,7 +20,7 @@ namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 // and native storage. Test barriers are outside production code. The existing
 // isolated SQL fixture owns the database; no customer SQL target is accepted.
 [Collection("MasterWriteSql")]
-public sealed class CatalogLookupCacheB3SqlTests
+public sealed class CatalogLookupCacheC3SqlTests
 {
     private const CatalogLookupFamily Family = CatalogLookupFamily.Customers;
     private static readonly CatalogLookupRequest Request = new(null, 25);
@@ -307,7 +307,7 @@ AND r.wait_type LIKE N'LCK_M_%';", f.Db) { CommandTimeout = 5 };
         Task<IReadOnlyList<CatalogLookupDto>>? pending = null;
         try
         {
-            Assert.Equal(1, await Admission.Execute(writer, "UPDATE dbo.Customers SET Name=N'Uncommitted B3' WHERE Code=N'C2-RACE-A';", Token, transaction));
+            Assert.Equal(1, await Admission.Execute(writer, "UPDATE dbo.Customers SET Name=N'Uncommitted C3' WHERE Code=N'C2-RACE-A';", Token, transaction));
             pending = f.Get(token: cancellation.Token);
             await WaitForBlockedProbe(f, writer.ServerProcessId, pending);
             if (cancel)

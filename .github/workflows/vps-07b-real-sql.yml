@@ -971,8 +971,10 @@ jobs:
           c2=$?
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC3SqlTests' --logger 'trx;LogFileName=cache02c3.trx' --results-directory "$GITHUB_WORKSPACE"
           c3=$?
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC3BenchmarkSqlTests' --logger 'trx;LogFileName=cache02c3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
+          c3benchmark=$?
           set -e
-          test "$c2" = 0 && test "$c3" = 0
+          test "$c2" = 0 && test "$c3" = 0 && test "$c3benchmark" = 0
       - name: Validate CACHE02C.2 schema22 raw receipts and writer tolerance
         if: always()
         env:
@@ -991,6 +993,11 @@ jobs:
       - name: Validate CACHE02C.3 cache-on SQL correctness and recovery receipts
         if: always()
         run: python3 scripts/verify-cache02c3-candidate.py
+      - name: Validate CACHE02C.3 raw Customer benchmark and XE receipts
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c3-benchmark.py
       - name: Preserve CACHE02C.3 Customer raw receipts
         if: always()
         uses: actions/upload-artifact@v6
@@ -999,6 +1006,7 @@ jobs:
           path: |
             cache02c3/**
             cache02c3.trx
+            cache02c3-benchmark.trx
           if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
