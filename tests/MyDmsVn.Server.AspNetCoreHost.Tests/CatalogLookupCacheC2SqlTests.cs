@@ -63,11 +63,11 @@ public sealed class CatalogLookupCacheC2SqlTests
     // file/GC counters. Do not attach XE or issue a diagnostic SQL command
     // inside the 450-write loop. Counters cover warmup + measured commits.
     private readonly record struct PrimaryPhase(int Index, long BeginTicks, long ExecuteTicks, long CommitTicks, long EndTicks);
-    private sealed record PrimaryWait(string Type, long Tasks, long WaitMs, long SignalMs);
-    private sealed record PrimaryObservation(long ObservedTicks, int Spid, Guid ConnectionId, JsonElement Sql,
+    internal sealed record PrimaryWait(string Type, long Tasks, long WaitMs, long SignalMs);
+    internal sealed record PrimaryObservation(long ObservedTicks, int Spid, Guid ConnectionId, JsonElement Sql,
         PrimaryWait[] Waits, int[] GcCollections, long AllocatedBytes);
 
-    private static async Task<PrimaryObservation> ObservePrimaryWriter(SqlConnection oracle, SqlConnection writer, CancellationToken token)
+    internal static async Task<PrimaryObservation> ObservePrimaryWriter(SqlConnection oracle, SqlConnection writer, CancellationToken token)
     {
         var spid = writer.ServerProcessId;
         var connectionId = writer.ClientConnectionId;

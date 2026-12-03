@@ -44,6 +44,8 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_primary.py' -v
       - name: Test F75-04 committed Customer writer evidence fail-closed behavior
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_writer_diagnostics.py' -v
+      - name: Test F75-04 fixed storage and low-rate writer review evidence
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_storage.py' -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -1211,6 +1213,31 @@ jobs:
           for mode in Baseline Candidate Upgrade Fresh; do
             db="MyDmsVnVps07bCiCache02C2$mode"
             sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+            # Prespecified CI-only storage control, before either schema is
+            # migrated or seeded. Keep durable commit and autogrowth enabled.
+            # Upgrade/Fresh and all other qualification jobs are unchanged.
+            if test "$mode" = Baseline || test "$mode" = Candidate; then
+              sql "USE [$db]; SET NOCOUNT ON;
+                IF DB_NAME() NOT IN (N'MyDmsVnVps07bCiCache02C2Baseline',N'MyDmsVnVps07bCiCache02C2Candidate')
+                  THROW 51823,'Unexpected storage qualification database',1;
+                IF (SELECT COUNT(*) FROM sys.database_files)<>2
+                  THROW 51823,'Unexpected storage qualification files',1;
+                DECLARE @data sysname=(SELECT name FROM sys.database_files WHERE type=0),
+                        @log sysname=(SELECT name FROM sys.database_files WHERE type=1);
+                IF @data IS NULL OR @log IS NULL THROW 51823,'Missing data/log file',1;
+                DECLARE @cmd nvarchar(1000)=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@data,CHAR(39))+N', SIZE=64MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                SET @cmd=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@log,CHAR(39))+N', SIZE=128MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                IF EXISTS(SELECT 1 FROM sys.database_files WHERE
+                    size<>CASE type WHEN 0 THEN 8192 WHEN 1 THEN 16384 ELSE -1 END
+                    OR growth<>8192 OR is_percent_growth<>0)
+                  THROW 51823,'Storage provisioning mismatch',1;
+                IF EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND delayed_durability_desc<>N'DISABLED')
+                  THROW 51823,'Durable commit required',1;"
+            fi
             admin="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$db}"
             export VPS07B_SQL_CONNECTION_STRING="$admin"
             if test "$mode" = Fresh; then
@@ -1286,10 +1313,13 @@ jobs:
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC3BenchmarkSqlTests' --logger 'trx;LogFileName=cache02c3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
           c3benchmark=$?
           # Separate attribution only after primary C2 and C3 timing, including red test runs.
-          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2WriterDiagnosticsSqlTests' --logger 'trx;LogFileName=cache02c2-writer-diagnostics.trx' --results-directory "$GITHUB_WORKSPACE"
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2WriterDiagnosticsSqlTests.AttributeCommittedCustomerUpdatesWithoutReplacingPrimaryGate' --logger 'trx;LogFileName=cache02c2-writer-diagnostics.trx' --results-directory "$GITHUB_WORKSPACE"
           c2diagnostics=$?
+          # Prespecified separate untraced storage windows; never retry primary.
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2WriterDiagnosticsSqlTests.AttributeCustomerCommitStorageWindows' --logger 'trx;LogFileName=cache02c2-storage-attribution.trx' --results-directory "$GITHUB_WORKSPACE"
+          c2storage=$?
           set -e
-          test "$c2" = 0 && test "$c3" = 0 && test "$c3benchmark" = 0 && test "$c2diagnostics" = 0
+          test "$c2" = 0 && test "$c3" = 0 && test "$c3benchmark" = 0 && test "$c2diagnostics" = 0 && test "$c2storage" = 0
       - name: Validate CACHE02C.2 schema22 raw receipts and writer tolerance
         if: always()
         env:
@@ -1324,6 +1354,20 @@ jobs:
             cache02c2-writer-diagnostics/**
             cache02c2-writer-diagnostics.trx
           if-no-files-found: warn
+      - name: Validate F75-04 fixed primary storage and separate COMMIT windows
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-storage.py storage
+      - name: Preserve F75-04 raw storage attribution
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02c2-storage-attribution
+          path: |
+            cache02c2-storage-attribution/**
+            cache02c2-storage-attribution.trx
+          if-no-files-found: warn
       - name: Validate CACHE02C.3 cache-on SQL correctness and recovery receipts
         if: always()
         run: python3 scripts/verify-cache02c3-candidate.py
@@ -1332,6 +1376,11 @@ jobs:
         env:
           CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/verify-cache02c3-benchmark.py
+      - name: Export F75 Customer low-rate writer review without expanding Owner scope
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-storage.py c3
       - name: Preserve CACHE02C.3 Customer raw receipts
         if: always()
         uses: actions/upload-artifact@v6

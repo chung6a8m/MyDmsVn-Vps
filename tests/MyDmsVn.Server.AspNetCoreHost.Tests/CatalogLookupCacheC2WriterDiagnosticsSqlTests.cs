@@ -17,7 +17,7 @@ namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 // F75-04: separate attribution, not a repeat or replacement of the original
 // C2 untraced three pairs. No changes to the production trigger or thresholds.
 [Collection("MasterWriteSql")]
-public sealed class CatalogLookupCacheC2WriterDiagnosticsSqlTests
+public sealed partial class CatalogLookupCacheC2WriterDiagnosticsSqlTests
 {
     private const string Baseline = "MyDmsVnVps07bCiCache02C2Baseline";
     private const string Candidate = "MyDmsVnVps07bCiCache02C2Candidate";
