@@ -53,6 +53,15 @@ def validate(d, round_number, schema, source_sha, checkout_sha):
     require(isinstance(a, dict) and isinstance(b, dict), "missing primary observations")
     require(integer(a["spid"]) and a["spid"] > 0 and a["spid"] == b["spid"] and
             integer(a["observedTicks"]) and integer(b["observedTicks"]), "writer identity")
+    ready = d.get("preflight")
+    require(isinstance(ready, dict), "missing writer preflight")
+    connection_id = ready.get("connectionId")
+    require(isinstance(connection_id, str) and
+            re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", connection_id) and
+            connection_id != "00000000-0000-0000-0000-000000000000" and
+            a.get("connectionId") == b.get("connectionId") == connection_id and
+            ready.get("spid") == a["spid"] and integer(ready.get("readyTicks")) and
+            ready["readyTicks"] <= a["observedTicks"], "writer preflight/session identity")
     prev = a["observedTicks"]
     phases = {k: [] for k in ("beginSetup", "execute", "commit", "total")}
     for i, row in enumerate(d["phases"], -WARMUP):
@@ -80,7 +89,15 @@ def validate(d, round_number, schema, source_sha, checkout_sha):
     settings = {k: sa[k] for k in SETTINGS}
     require(settings == {k: sb[k] for k in SETTINGS} and
             settings["delayedDurability"] == "DISABLED", "changed/non-durable database settings")
-    aw, bw = indexed(sa["waits"], "type"), indexed(sb["waits"], "type")
+    # Empty is valid only as an explicit, successfully read array. Missing/null
+    # is not zero; the old receipt format cannot qualify after this change.
+    require(isinstance(a.get("waits"), list) and isinstance(b.get("waits"), list),
+            "missing or invalid typed session wait snapshots")
+    aw, bw = indexed(a["waits"], "type"), indexed(b["waits"], "type")
+    require(all(isinstance(k, str) and k for k in (*aw, *bw)), "invalid wait type")
+    for row in (*aw.values(), *bw.values()):
+        require(all(integer(row[k]) for k in ("tasks", "waitMs", "signalMs")) and
+                row["signalMs"] <= row["waitMs"], "invalid wait counters")
     require(aw.keys() <= bw.keys(), "wait counters disappeared")
     waitkeys = ("tasks","waitMs","signalMs")
     waits = {}
@@ -108,7 +125,8 @@ def validate(d, round_number, schema, source_sha, checkout_sha):
                                           for x,y in zip(ag,bg)), "GC counters")
     allocated = counters(a,b,("allocatedBytes",))["allocatedBytes"]
     return {"round": round_number, "schema": schema, "engine": sa["engine"], "settings": settings,
-            "runnerImage": d.get("runnerImage"), "spid": a["spid"],
+            "runnerImage": d.get("runnerImage"), "spid": a["spid"], "connectionId": connection_id,
+            "waitRowsBefore": len(aw), "waitRowsAfter": len(bw),
             "measuredPhasesMs": {k: stats(v) for k,v in phases.items()},
             "groupsOf100Ms": [stats(d["samples"][i:i+100]) for i in range(0,COUNT,100)],
             "warmupAndMeasuredWaitDeltas": waits, "warmupAndMeasuredFileDeltas": file_deltas,

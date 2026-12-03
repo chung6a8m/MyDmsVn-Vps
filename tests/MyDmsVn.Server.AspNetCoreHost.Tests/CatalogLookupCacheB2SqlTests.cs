@@ -528,10 +528,15 @@ public sealed class CatalogLookupCacheB2SqlTests
     // file/GC counters. Do not attach XE or issue a diagnostic SQL command
     // inside the 450-write loop. Counters cover warmup + measured commits.
     private readonly record struct PrimaryPhase(int Index, long BeginTicks, long ExecuteTicks, long CommitTicks, long EndTicks);
-    private sealed record PrimaryObservation(long ObservedTicks, int Spid, JsonElement Sql, int[] GcCollections, long AllocatedBytes);
+    private sealed record PrimaryWait(string Type, long Tasks, long WaitMs, long SignalMs);
+    private sealed record PrimaryObservation(long ObservedTicks, int Spid, Guid ConnectionId, JsonElement Sql,
+        PrimaryWait[] Waits, int[] GcCollections, long AllocatedBytes);
 
-    private static async Task<PrimaryObservation> ObservePrimaryWriter(SqlConnection oracle, int spid, CancellationToken token)
+    private static async Task<PrimaryObservation> ObservePrimaryWriter(SqlConnection oracle, SqlConnection writer, CancellationToken token)
     {
+        var spid = writer.ServerProcessId;
+        var connectionId = writer.ClientConnectionId;
+        Assert.NotEqual(Guid.Empty, connectionId);
         using (var identity = new SqlCommand(@"SELECT COUNT(*) FROM sys.dm_exec_sessions
 WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database_id=DB_ID();", oracle))
         {
@@ -544,9 +549,6 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
     d.recovery_model_desc AS recoveryModel, d.delayed_durability_desc AS delayedDurability,
     d.compatibility_level AS compatibilityLevel, d.is_read_committed_snapshot_on AS readCommittedSnapshot,
     d.snapshot_isolation_state_desc AS snapshotIsolation, d.log_reuse_wait_desc AS logReuseWait,
-    JSON_QUERY((SELECT wait_type AS [type], waiting_tasks_count AS tasks, wait_time_ms AS waitMs,
-        signal_wait_time_ms AS signalMs FROM sys.dm_exec_session_wait_stats
-        WHERE session_id=@spid ORDER BY wait_type FOR JSON PATH)) AS waits,
     JSON_QUERY((SELECT f.file_id AS fileId, f.type_desc AS [type], f.size AS sizePages,
         f.growth AS growth, f.is_percent_growth AS percentGrowth,
         v.num_of_reads AS [reads], v.num_of_bytes_read AS bytesRead, v.io_stall_read_ms AS readStallMs,
@@ -554,9 +556,20 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
         FROM sys.database_files f JOIN sys.dm_io_virtual_file_stats(DB_ID(),NULL) v
         ON f.file_id=v.file_id ORDER BY f.file_id FOR JSON PATH)) AS files
     FROM sys.databases d WHERE d.database_id=DB_ID() FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);", oracle);
-        command.Parameters.AddWithValue("@spid", spid);
         using var doc = JsonDocument.Parse(Assert.IsType<string>(await command.ExecuteScalarAsync(token)));
-        return new(Stopwatch.GetTimestamp(), spid, doc.RootElement.Clone(),
+        // Read the DMV directly so a successful zero-row result serializes as
+        // an explicit empty array, not a missing JSON property. The writer is
+        // idle and remains open on both sides of the observed block.
+        using var waitCommand = new SqlCommand(@"SELECT wait_type,waiting_tasks_count,wait_time_ms,signal_wait_time_ms
+FROM sys.dm_exec_session_wait_stats WHERE session_id=@spid ORDER BY wait_type;", oracle);
+        waitCommand.Parameters.AddWithValue("@spid", spid);
+        var waits = new List<PrimaryWait>();
+        using (var rows = await waitCommand.ExecuteReaderAsync(token))
+            while (await rows.ReadAsync(token))
+                waits.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetInt64(2), rows.GetInt64(3)));
+        Assert.Equal(spid, writer.ServerProcessId);
+        Assert.Equal(connectionId, writer.ClientConnectionId);
+        return new(Stopwatch.GetTimestamp(), spid, connectionId, doc.RootElement.Clone(), waits.ToArray(),
             new[] { GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2) },
             GC.GetTotalAllocatedBytes(precise: true));
     }
@@ -590,7 +603,16 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
                 var w=schema==21?await Generation(oracle,"warehouses"):-1;
                 var samples=new List<double>(count);
                 var phases=new List<PrimaryPhase>(warmup+count);
-                var before=await ObservePrimaryWriter(oracle,db.ServerProcessId,Token);
+                // SqlClient can defer the pool reset until the first SQL command.
+                // Force it on the writer, before the initial observation and all
+                // 50 warmups, identically for both schemas. Do not subtract waits
+                // from an earlier checkout of the same physical session.
+                var writerSpid=await Admission.Scalar<int>(db,"SELECT CONVERT(int,@@SPID);",Token);
+                Assert.Equal(db.ServerProcessId,writerSpid);
+                var preflight=new {spid=writerSpid,connectionId=db.ClientConnectionId,readyTicks=Stopwatch.GetTimestamp()};
+                var before=await ObservePrimaryWriter(oracle,db,Token);
+                Assert.Equal(preflight.spid,before.Spid);
+                Assert.Equal(preflight.connectionId,before.ConnectionId);
                 PrimaryObservation? observationAfter=null;
                 long? after=null, productAfter=null;
                 var complete=false;
@@ -618,7 +640,7 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
                     try
                     {
                         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                        observationAfter=await ObservePrimaryWriter(oracle,db.ServerProcessId,deadline.Token);
+                        observationAfter=await ObservePrimaryWriter(oracle,db,deadline.Token);
                         after=schema==21?await Admission.Scalar<long>(oracle,"SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='warehouses';",deadline.Token):-1;
                         productAfter=await Admission.Scalar<long>(oracle,"SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';",deadline.Token);
                     }
@@ -629,7 +651,7 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
                         {
                             Save($"writer-r{round}-schema{schema}.json",new {round,schema,warmup,count,samples,
                                 generationBefore=w,generationAfter=after,productBefore=p,productAfter,
-                                complete,tickFrequency=Stopwatch.Frequency,phases,observationBefore=before,observationAfter,
+                                complete,tickFrequency=Stopwatch.Frequency,phases,preflight,observationBefore=before,observationAfter,
                                 sourceSha=Environment.GetEnvironmentVariable("CACHE02_REVIEW_HEAD"),
                                 checkoutSha=Environment.GetEnvironmentVariable("GITHUB_SHA"),
                                 runnerImage=Environment.GetEnvironmentVariable("ImageVersion")});
@@ -644,6 +666,9 @@ WHERE session_id=@spid AND original_login_name=N'cache02b2_runtime' AND database
                 Assert.Equal(schema==21?w+warmup+count:-1,after!.Value);
                 Assert.Equal(count,samples.Count);
                 Assert.Equal(warmup+count,phases.Count);
+                Assert.NotNull(observationAfter);
+                Assert.Equal(before.Spid,observationAfter.Spid);
+                Assert.Equal(before.ConnectionId,observationAfter.ConnectionId);
             }
         }
     }

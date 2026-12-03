@@ -9,26 +9,29 @@ primary = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(primary)
 SHA = "a"*40
 CHECKOUT = "b"*40
+CONNECTION = "12345678-1234-1234-1234-123456789abc"
 
 class PrimaryEvidenceTests(unittest.TestCase):
     def fixture(self):
         sql = dict(engine="16.0.1", databaseId=8, databaseName="MyDmsVnVps07bCiCache02B2Perf21",
                    recoveryModel="FULL", delayedDurability="DISABLED", compatibilityLevel=160,
                    readCommittedSnapshot=False, snapshotIsolation="OFF", logReuseWait="NOTHING",
-                   waits=[dict(type="WRITELOG",tasks=1,waitMs=2,signalMs=0)],
                    files=[dict(fileId=i,type=k,sizePages=1024,growth=1024,percentGrowth=False,
                                reads=0,bytesRead=0,readStallMs=0,writes=1,bytesWritten=512,writeStallMs=1)
                           for i,k in ((1,"ROWS"),(2,"LOG"))])
-        before=dict(observedTicks=0,spid=51,sql=sql,gcCollections=[0,0,0],allocatedBytes=100)
+        before=dict(observedTicks=1,spid=51,connectionId=CONNECTION,sql=sql,
+                    waits=[dict(type="WRITELOG",tasks=1,waitMs=2,signalMs=0)],
+                    gcCollections=[0,0,0],allocatedBytes=100)
         after=copy.deepcopy(before)
         after["observedTicks"]=5000
-        after["sql"]["waits"][0].update(tasks=451,waitMs=20)
+        after["waits"][0].update(tasks=451,waitMs=20)
         after["sql"]["files"][1].update(sizePages=2048,writes=451,bytesWritten=230912)
         after["allocatedBytes"]=500
-        phases=[dict(index=i,beginTicks=(i+50)*10,executeTicks=(i+50)*10+1,
-                     commitTicks=(i+50)*10+3,endTicks=(i+50)*10+6) for i in range(-50,400)]
+        phases=[dict(index=i,beginTicks=(i+50)*10+1,executeTicks=(i+50)*10+2,
+                     commitTicks=(i+50)*10+4,endTicks=(i+50)*10+7) for i in range(-50,400)]
         return dict(round=1,schema=21,warmup=50,count=400,complete=True,tickFrequency=1000,
                     sourceSha=SHA,checkoutSha=CHECKOUT,samples=[6.0]*400,phases=phases,
+                    preflight=dict(spid=51,connectionId=CONNECTION,readyTicks=0),
                     observationBefore=before,observationAfter=after)
 
     def validate(self,d):
@@ -63,8 +66,32 @@ class PrimaryEvidenceTests(unittest.TestCase):
                        lambda d:d["observationAfter"]["sql"].update(delayedDurability="FORCED"),
                        lambda d:d["observationAfter"]["sql"]["files"][1].update(writes=0),
                        lambda d:d["observationAfter"]["sql"]["files"].pop(),
-                       lambda d:d["observationAfter"]["sql"]["waits"].clear(),
+                       lambda d:d["observationAfter"]["waits"].clear(),
                        lambda d:d["observationAfter"].update(allocatedBytes=99)):
+            d=self.fixture()
+            mutate(d)
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                self.validate(d)
+
+    def test_explicit_empty_initial_snapshot_is_valid(self):
+        d=self.fixture()
+        d["observationBefore"]["waits"]=[]
+        result=self.validate(d)
+        self.assertEqual(result["waitRowsBefore"],0)
+        self.assertEqual(result["warmupAndMeasuredWaitDeltas"]["WRITELOG"]["tasks"],451)
+
+    def test_missing_empty_and_reset_are_not_interchangeable(self):
+        for mutate in (lambda d:d["observationBefore"].pop("waits"),
+                       lambda d:d["observationBefore"].update(waits=None),
+                       lambda d:d["observationAfter"].pop("waits"),
+                       lambda d:d["observationAfter"]["waits"][0].update(tasks=0),
+                       lambda d:d["observationAfter"]["waits"][0].update(waitMs=1),
+                       lambda d:d["observationAfter"]["waits"].append(d["observationAfter"]["waits"][0]),
+                       lambda d:d["observationBefore"]["waits"][0].update(tasks=-1),
+                       lambda d:d.pop("preflight"),
+                       lambda d:d["preflight"].update(readyTicks=2),
+                       lambda d:d["preflight"].update(spid=52),
+                       lambda d:d["observationAfter"].update(connectionId="22345678-1234-1234-1234-123456789abc")):
             d=self.fixture()
             mutate(d)
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
