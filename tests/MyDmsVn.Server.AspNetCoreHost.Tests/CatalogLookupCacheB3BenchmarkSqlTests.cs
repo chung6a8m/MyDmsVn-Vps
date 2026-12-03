@@ -36,15 +36,19 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
     private const string Database = "MyDmsVnVps07bCiCache02B2Perf21";
     private sealed class Counts
     {
-        internal int Probe, Raw;
-        internal void Reset() => Probe = Raw = 0;
+        internal int WarehouseProbe, ProductProbe, WarehouseRaw, ProductRaw;
+        internal int Probe => WarehouseProbe + ProductProbe;
+        internal int Raw => WarehouseRaw + ProductRaw;
+        internal void Reset() => WarehouseProbe = ProductProbe = WarehouseRaw = ProductRaw = 0;
     }
     private sealed class Reader(string connection, Counts counts) : ICatalogLookupGenerationReader
     {
         private readonly SqlCatalogLookupGenerationReader inner = new(connection);
         public Task<long> ReadCurrentAsync(CatalogLookupFamily family, CancellationToken token)
         {
-            Interlocked.Increment(ref counts.Probe);
+            if (family == CatalogLookupFamily.Products) Interlocked.Increment(ref counts.ProductProbe);
+            else if (family == CatalogLookupFamily.Warehouses) Interlocked.Increment(ref counts.WarehouseProbe);
+            else throw new InvalidOperationException("Unexpected benchmark family.");
             return inner.ReadCurrentAsync(family, token);
         }
     }
@@ -54,7 +58,7 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
         public Task<ProductDto?> GetByIdAsync(int id, CancellationToken token) => inner.GetByIdAsync(id, token);
         public Task<IReadOnlyList<CatalogLookupDto>> LookupAsync(CatalogLookupRequest request, CancellationToken token)
         {
-            Interlocked.Increment(ref counts.Raw);
+            Interlocked.Increment(ref counts.ProductRaw);
             return inner.LookupAsync(request, token);
         }
     }
@@ -64,21 +68,21 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
         public Task<WarehouseDto?> GetByIdAsync(int id, CancellationToken token) => inner.GetByIdAsync(id, token);
         public Task<IReadOnlyList<CatalogLookupDto>> LookupAsync(CatalogLookupRequest request, CancellationToken token)
         {
-            Interlocked.Increment(ref counts.Raw);
+            Interlocked.Increment(ref counts.WarehouseRaw);
             return inner.LookupAsync(request, token);
         }
     }
-    private static Action<IServiceCollection> Configure(string connection, string mode, Counts counts) => services =>
+    private static Action<IServiceCollection> Configure(string connection, string mode, Counts counts, string? selectedFamilies = null) => services =>
     {
         services.AddScoped<SqlProductQueryService>();
         services.AddScoped<SqlWarehouseQueryService>();
-        if (mode == "off" || mode == "off-xe" || mode == "mixed-off")
+        if (selectedFamilies == "" || mode == "off" || mode == "off-xe" || mode == "mixed-off")
         {
             services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(p => new RawProduct(p.GetRequiredService<SqlProductQueryService>(), counts)));
             services.Replace(ServiceDescriptor.Scoped<IWarehouseQueryService>(p => new RawWarehouse(p.GetRequiredService<SqlWarehouseQueryService>(), counts)));
             return;
         }
-        var options = new CatalogLookupCacheOptions(true, families: "products,warehouses");
+        var options = new CatalogLookupCacheOptions(true, families: selectedFamilies ?? "products,warehouses");
         services.AddCatalogLookupMemoryCache(options, connection, o => new NativeCatalogLookupCacheStorage(o));
         services.Replace(ServiceDescriptor.Singleton<ICatalogLookupGenerationReader>(_ => new Reader(connection, counts)));
         if (mode == "cold")
@@ -87,10 +91,14 @@ public sealed class CatalogLookupCacheB3BenchmarkSqlTests
             services.Replace(ServiceDescriptor.Scoped<CatalogLookupQueryCache>(p => new(new(options),
                 p.GetRequiredService<ICatalogLookupGenerationReader>(), p.GetRequiredService<CatalogLookupMemoryCache>())));
         }
-        services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(p => new CachedProductQueryService(
-            new RawProduct(p.GetRequiredService<SqlProductQueryService>(), counts), p.GetRequiredService<CatalogLookupQueryCache>())));
-        services.Replace(ServiceDescriptor.Scoped<IWarehouseQueryService>(p => new CachedWarehouseQueryService(
-            new RawWarehouse(p.GetRequiredService<SqlWarehouseQueryService>(), counts), p.GetRequiredService<CatalogLookupQueryCache>())));
+        services.Replace(ServiceDescriptor.Scoped<IProductQueryService>(p =>
+            options.Includes(CatalogLookupFamily.Products)
+                ? new CachedProductQueryService(new RawProduct(p.GetRequiredService<SqlProductQueryService>(), counts), p.GetRequiredService<CatalogLookupQueryCache>())
+                : new RawProduct(p.GetRequiredService<SqlProductQueryService>(), counts)));
+        services.Replace(ServiceDescriptor.Scoped<IWarehouseQueryService>(p =>
+            options.Includes(CatalogLookupFamily.Warehouses)
+                ? new CachedWarehouseQueryService(new RawWarehouse(p.GetRequiredService<SqlWarehouseQueryService>(), counts), p.GetRequiredService<CatalogLookupQueryCache>())
+                : new RawWarehouse(p.GetRequiredService<SqlWarehouseQueryService>(), counts)));
     };
 
     private static async Task<CatalogLookupDto[]> Oracle(SqlConnection db, bool product, int limit, string? search)
@@ -223,7 +231,12 @@ WITH (MAX_MEMORY=8192 KB,EVENT_RETENTION_MODE=NO_EVENT_LOSS,MAX_DISPATCH_LATENCY
             "SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='warehouses';", Token);
 
     [Fact]
-    public async Task ThreeRotatedRoundsAndNativeSqlReceipts()
+    public Task ThreeRotatedRoundsAndNativeSqlReceipts() => RunBenchmark(workload: false);
+
+    [Fact]
+    public Task WorkloadQualificationAndIncrementalWarehouseBenefit() => RunBenchmark(workload: true);
+
+    private static async Task RunBenchmark(bool workload)
     {
         var runtime = Admission.Connection("MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL", Database, "cache02b2_runtime", pooling: true);
         await using var oracle = new SqlConnection(Admission.Connection("MYDMSVN_CACHE02B2_PERF21_SQL", Database, "sa"));
@@ -257,6 +270,11 @@ SELECT @actor;", oracle);
             Assert.NotEmpty(searched);
             Assert.DoesNotContain(w, row => row.Code == "B2-W040");
             Assert.DoesNotContain(p, row => row.Code == "Z-B3-BENCH");
+            if (workload)
+            {
+                await QualifyWorkloads(runtime, oracle, user, session, w, p);
+                return;
+            }
             // Separate clean timing modes from XE diagnostics; paired off/on
             // churn uses the same 20 deterministic commits outside returned rows.
             var modes = new[] { "off", "cold", "warm", "searched", "mixed-off", "mixed-on", "off-xe", "warm-xe" };
@@ -351,5 +369,142 @@ DELETE dbo.UserPermissions WHERE UserId=@actor; DELETE dbo.Users WHERE UserId=@a
             cleanup.Parameters.AddWithValue("@actor", actor);
             await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
         }
+    }
+
+    private sealed record LookupSample(int index, string family, double ms);
+    private sealed record WriterSample(int index, string family, double ms, long wBefore, long wAfter, long pBefore, long pAfter);
+    private const int WorkloadN = 2000;
+    private static string WorkloadDirectory => System.IO.Path.Combine(
+        Environment.GetEnvironmentVariable("GITHUB_WORKSPACE") ?? throw new InvalidOperationException("CI workspace required."),
+        "cache02b3-workload");
+
+    // 60 untraced timing blocks, then 20 dedicated XE diagnostics. Do not
+    // conflate the two. Writer commits are sequential, outside returned pages.
+    private static async Task QualifyWorkloads(string runtime, SqlConnection oracle, CurrentUser user, Guid session,
+        CatalogLookupDto[] warehouses, CatalogLookupDto[] products)
+    {
+        var rates = new[] { 0, 1, 10, 50, 100 }; // per mille of total reads
+        var sequence = 0;
+        for (var round = 1; round <= 4; round++)
+        {
+            var traced = round == 4;
+            for (var scopeOffset = 0; scopeOffset < 2; scopeOffset++)
+            {
+                var mixed = (scopeOffset + round - 1) % 2 == 1;
+                var scope = mixed ? "mixed" : "warehouse";
+                for (var rateOffset = 0; rateOffset < rates.Length; rateOffset++)
+                {
+                    var rateIndex = (rateOffset + round - 1) % rates.Length;
+                    var rate = rates[rateIndex];
+                    var writes = WorkloadN * rate / 1000;
+                    var onFirst = (round + rateIndex + (mixed ? 1 : 0)) % 2 == 0;
+                    foreach (var on in new[] { onFirst, !onFirst })
+                    {
+                        var families = mixed ? (on ? "products,warehouses" : "products") : (on ? "warehouses" : "");
+                        var mode = on ? "on" : "off";
+                        var file = $"round{round}-{scope}-{rate}-{mode}";
+                        var app = "cache02b3w_" + Guid.NewGuid().ToString("N");
+                        var connection = new SqlConnectionStringBuilder(runtime) { ApplicationName = app }.ConnectionString;
+                        var writerConnection = new SqlConnectionStringBuilder(runtime) { ApplicationName = app + "_writer" }.ConnectionString;
+                        var counts = new Counts();
+                        await using var host = await LiveFixture.StartAsync(realSql: (connection, user, session), web45Enabled: true,
+                            catalogRowVersion: true, configureRealSql: Configure(connection, "workload", counts, families));
+                        for (var warmup = 0; warmup < 3; warmup++)
+                        {
+                            await Read(host, false, 25, null, warehouses);
+                            if (mixed) await Read(host, true, 1, null, products);
+                        }
+                        counts.Reset();
+                        var w0 = await Generation(oracle, false);
+                        var p0 = await Generation(oracle, true);
+                        long? w1 = null, p1 = null;
+                        var samples = new List<LookupSample>(WorkloadN);
+                        var writers = new List<WriterSample>(writes);
+                        await using var writer = new SqlConnection(writerConnection);
+                        if (writes > 0) await writer.OpenAsync(Token);
+                        await using var trace = new Trace(oracle, app, file, WorkloadDirectory);
+                        if (traced) await trace.Start();
+                        var gc = Enumerable.Range(0, 3).Select(GC.CollectionCount).ToArray();
+                        var bytes = GC.GetTotalAllocatedBytes();
+                        var heap = GC.GetTotalMemory(false);
+                        var started = Stopwatch.GetTimestamp();
+                        var complete = false;
+                        try
+                        {
+                            for (var i = 0; i < WorkloadN; i++)
+                            {
+                                if (writes > 0 && i % (WorkloadN / writes) == 0)
+                                {
+                                    var productWrite = mixed && writers.Count % 2 == 1;
+                                    var wb = await Generation(oracle, false);
+                                    var pb = await Generation(oracle, true);
+                                    using var command = new SqlCommand(productWrite ?
+                                        "UPDATE dbo.Products SET Name=@name WHERE Code=N'Z-B3-BENCH';" :
+                                        "UPDATE dbo.Warehouses SET Name=@name WHERE Code=N'B2-W040';", writer) { CommandTimeout = 15 };
+                                    command.Parameters.AddWithValue("@name", "B3 workload " + Guid.NewGuid().ToString("N"));
+                                    var start = Stopwatch.GetTimestamp();
+                                    var affected = await command.ExecuteNonQueryAsync(Token);
+                                    var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                                    var wa = await Generation(oracle, false);
+                                    var pa = await Generation(oracle, true);
+                                    writers.Add(new(i, productWrite ? "products" : "warehouses", ms, wb, wa, pb, pa));
+                                    Assert.Equal(1, affected);
+                                    Assert.Equal(wb + (productWrite ? 0 : 1), wa);
+                                    Assert.Equal(pb + (productWrite ? 1 : 0), pa);
+                                }
+                                var product = mixed && i % 2 != 0;
+                                var msRead = await Read(host, product, product ? 1 : 25, null, product ? products : warehouses);
+                                samples.Add(new(i, product ? "products" : "warehouses", msRead));
+                            }
+                            complete = true;
+                        }
+                        finally
+                        {
+                            // Preserve completed observations even if an assertion
+                            // or trace/marker read fails; a partial block cannot pass.
+                            var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                            var allocations = GC.GetTotalAllocatedBytes() - bytes;
+                            var heapDelta = GC.GetTotalMemory(false) - heap;
+                            var collections = Enumerable.Range(0, 3).Select(i => GC.CollectionCount(i) - gc[i]).ToArray();
+                            try
+                            {
+                                if (traced) await trace.Stop();
+                                w1 = await Generation(oracle, false);
+                                p1 = await Generation(oracle, true);
+                            }
+                            finally
+                            {
+                                Directory.CreateDirectory(WorkloadDirectory);
+                                File.WriteAllText(System.IO.Path.Combine(WorkloadDirectory, file + ".json"),
+                                    JsonSerializer.Serialize(new { schema = 21, round, sequence, scope, ratePerMille = rate, mode,
+                                        families, app, pooling = true, traceEnabled = traced, complete, expectedCount = WorkloadN,
+                                        samples, writers, w0, w1, p0, p1, elapsedMs, allocations, heapDelta, gc = collections,
+                                        warehouseProbes = counts.WarehouseProbe, productProbes = counts.ProductProbe,
+                                        warehouseRaw = counts.WarehouseRaw, productRaw = counts.ProductRaw },
+                                        new JsonSerializerOptions { WriteIndented = true }));
+                            }
+                        }
+                        var wReads = mixed ? WorkloadN / 2 : WorkloadN;
+                        var pReads = mixed ? WorkloadN / 2 : 0;
+                        var wWrites = mixed ? writes / 2 : writes;
+                        var pWrites = mixed ? writes / 2 : 0;
+                        Assert.Equal(WorkloadN, samples.Count);
+                        Assert.Equal(writes, writers.Count);
+                        Assert.Equal(w0 + wWrites, w1!.Value);
+                        Assert.Equal(p0 + pWrites, p1!.Value);
+                        Assert.Equal(on ? wReads + wWrites : 0, counts.WarehouseProbe);
+                        Assert.Equal(on ? wWrites : wReads, counts.WarehouseRaw);
+                        Assert.Equal(mixed ? pReads + pWrites : 0, counts.ProductProbe);
+                        Assert.Equal(mixed ? pWrites : 0, counts.ProductRaw);
+                        sequence++;
+                        using var poolKey = new SqlConnection(connection);
+                        SqlConnection.ClearPool(poolKey);
+                        using var writerPoolKey = new SqlConnection(writerConnection);
+                        SqlConnection.ClearPool(writerPoolKey);
+                    }
+                }
+            }
+        }
+        Assert.Equal(80, sequence);
     }
 }
