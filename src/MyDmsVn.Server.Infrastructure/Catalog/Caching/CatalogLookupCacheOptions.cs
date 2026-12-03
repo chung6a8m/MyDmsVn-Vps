@@ -3,8 +3,8 @@ using System.Globalization;
 
 namespace MyDmsVn.Server.Infrastructure.Catalog.Caching;
 
-// B3 supports only Product and Warehouse empty-search. Configuration can
-// narrow that matrix; native composition independently requires exact schema21/22 for Warehouse.
+// Only Product, Warehouse and Customer empty-search are implemented. Native
+// composition independently requires exact schema21/22 for Warehouse and schema22 for Customer.
 public sealed class CatalogLookupCacheOptions
 {
     public CatalogLookupCacheOptions(bool enabled, int ttlSeconds = 120, int sizeMiB = 16, string families = "products")
@@ -23,8 +23,9 @@ public sealed class CatalogLookupCacheOptions
     public string Families { get; }
     internal bool Includes(CatalogLookupFamily family) => family switch
     {
-        CatalogLookupFamily.Products => Families is "products" or "products,warehouses",
-        CatalogLookupFamily.Warehouses => Families is "warehouses" or "products,warehouses",
+        CatalogLookupFamily.Products => Families is "products" or "products,warehouses" or "products,customers" or "products,warehouses,customers",
+        CatalogLookupFamily.Warehouses => Families is "warehouses" or "products,warehouses" or "warehouses,customers" or "products,warehouses,customers",
+        CatalogLookupFamily.Customers => Families is "customers" or "products,customers" or "warehouses,customers" or "products,warehouses,customers",
         _ => false
     };
     public bool SearchEnabled => false;
@@ -54,15 +55,21 @@ public sealed class CatalogLookupCacheOptions
     {
         var products = false;
         var warehouses = false;
+        var customers = false;
         foreach (var raw in value.Split(','))
         {
             switch (raw.Trim())
             {
                 case "products" when !products: products = true; break;
                 case "warehouses" when !warehouses: warehouses = true; break;
+                case "customers" when !customers: customers = true; break;
                 default: throw new InvalidOperationException("Unsupported Catalog lookup cache family selection.");
             }
         }
-        return products ? (warehouses ? "products,warehouses" : "products") : "warehouses";
+        var canonical = new System.Collections.Generic.List<string>(3);
+        if (products) canonical.Add("products");
+        if (warehouses) canonical.Add("warehouses");
+        if (customers) canonical.Add("customers");
+        return string.Join(",", canonical);
     }
 }

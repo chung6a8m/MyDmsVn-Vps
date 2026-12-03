@@ -35,6 +35,13 @@ internal static class CatalogLookupCacheRegistration
                 new CachedWarehouseQueryService(provider.GetRequiredService<SqlWarehouseQueryService>(),
                     provider.GetRequiredService<CatalogLookupQueryCache>())));
         }
+        if (options.Includes(CatalogLookupFamily.Customers))
+        {
+            services.AddScoped<SqlCustomerQueryService>();
+            services.Replace(ServiceDescriptor.Scoped<ICustomerQueryService>(provider =>
+                new CachedCustomerQueryService(provider.GetRequiredService<SqlCustomerQueryService>(),
+                    provider.GetRequiredService<CatalogLookupQueryCache>())));
+        }
         return services;
     }
 }

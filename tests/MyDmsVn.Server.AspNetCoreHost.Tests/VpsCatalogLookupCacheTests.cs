@@ -104,7 +104,7 @@ public sealed class VpsCatalogLookupCacheTests
     }
 
     [Theory]
-    [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES", "customers")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES", "customers,customers")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES", "products,employees")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_SEARCH", "enabled")]
     public void Schema22DoesNotAuthorizeUnqualifiedCacheModes(string key, string value)
