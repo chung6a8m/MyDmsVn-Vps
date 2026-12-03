@@ -29,20 +29,21 @@ internal static class HostServiceCollectionExtensions
             throw new InvalidOperationException("Invalid permission generation schema setting.");
         var requirePermissionGeneration = generationSetting == "enabled";
         var catalogGenerationSetting = configuration["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"];
-        if (catalogGenerationSetting is not (null or "enabled" or "disabled" or "schema21"))
+        if (catalogGenerationSetting is not (null or "enabled" or "disabled" or "schema21" or "schema22"))
             throw new InvalidOperationException("Invalid Catalog lookup generation schema setting.");
         // The existing enabled token still selects exact schema20. Explicit
-        // schema21 requires the two-marker lineage; neither token enables cache.
-        var requireWarehouseGeneration = catalogGenerationSetting == "schema21";
+        // schema21/22 select exact two/three-marker lineages; no token enables cache.
+        var requireCustomerGeneration = catalogGenerationSetting == "schema22";
+        var requireWarehouseGeneration = catalogGenerationSetting == "schema21" || requireCustomerGeneration;
         var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled" || requireWarehouseGeneration;
         if (requireCatalogLookupGeneration && !requirePermissionGeneration)
             throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
         if (deployment.CatalogLookupCache.Includes(CatalogLookupFamily.Warehouses) && !requireWarehouseGeneration)
-            throw new InvalidOperationException("Warehouse lookup cache selection requires exact schema21.");
+            throw new InvalidOperationException("Warehouse lookup cache selection requires exact schema21 or schema22.");
         if (deployment.CatalogLookupCache.Enabled)
         {
             if (!requireCatalogLookupGeneration)
-                throw new InvalidOperationException("Catalog lookup cache requires the exact schema20 or schema21 generation capability.");
+                throw new InvalidOperationException("Catalog lookup cache requires the exact schema20, schema21 or schema22 generation capability.");
             // The probe and raw query must target the same primary. Do not
             // permit read-only routing to a potentially lagging replica.
             try
@@ -116,7 +117,7 @@ internal static class HostServiceCollectionExtensions
                 ? new SqlWeb5SchemaCompatibilityChecker(deployment.ConnectionString, acceptMasterWrites: options.DesktopApiEnabled,
                     requireTerminalWrites: requireMasterWrite, requireCatalogRowVersion: catalogVersion, requireCatalogConflict: catalogVersion,
                     requirePermissionGeneration: requirePermissionGeneration, requireCatalogLookupGeneration: requireCatalogLookupGeneration,
-                    requireWarehouseGeneration: requireWarehouseGeneration)
+                    requireWarehouseGeneration: requireWarehouseGeneration, requireCustomerGeneration: requireCustomerGeneration)
                 : options.Web4Enabled
                     ? new SqlWebSchemaCompatibilityChecker(deployment.ConnectionString)
                     : new SqlWebSchema11CompatibilityChecker(deployment.ConnectionString));

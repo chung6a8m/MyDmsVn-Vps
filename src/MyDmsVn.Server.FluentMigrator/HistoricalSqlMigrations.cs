@@ -200,3 +200,9 @@ public sealed class CatalogLookupWarehouseGeneration021 : ImmutableSqlMigration
 {
     protected override string ScriptName => "021_CatalogLookupWarehouseGeneration.sql";
 }
+
+[Migration(22, "022_CatalogLookupCustomerGeneration.sql")]
+public sealed class CatalogLookupCustomerGeneration022 : ImmutableSqlMigration
+{
+    protected override string ScriptName => "022_CatalogLookupCustomerGeneration.sql";
+}
