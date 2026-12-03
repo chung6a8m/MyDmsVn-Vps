@@ -181,6 +181,7 @@ def validate_recovery(path):
         assert observed["markerBefore"] == first["observed"]["markerBefore"]
         assert observed["productBefore"] == first["observed"]["productBefore"] == observed["productMarker"]
         assert observed["marker"] - observed["markerBefore"] == delta
+        assert all(isinstance(observed[k], list) for k in ("journal", "terminal", "rows"))
         assert len(observed["journal"]) == journal and len(observed["terminal"]) == terminal
         row, = observed["rows"]
         assert (row["WarehouseId"], row["Code"], row["Name"], row["IsActive"]) == (e["target"], e["code"], name, True)
@@ -215,12 +216,17 @@ def validate_recovery(path):
         assert by_case[a]["observed"]["rows"] == by_case[b]["observed"]["rows"]
     for scenario in ("terminal-Update", "terminal-SetActive", "terminal-certificate-fault", "journal-rollback"):
         assert by_case[scenario]["observed"]["rows"] == by_case["update-resolution"]["observed"]["rows"]
-    assert lookups and len(lookups) % 2 == 0
-    assert {e["expectedName"] for e in lookups if e["expectedPresent"]} >= {
-        "initial", winner, "committed lost ACK", "committed cleanup failure"}
-    assert any(not e["expectedPresent"] for e in lookups)
+    # Each AssertLookup call emits cold/warm observations. Pin all 18
+    # calls in the real matrix, including the deactivated-row checks.
+    lookup_names = ([None]*2 + ["initial"]*2 + [winner]*2 + [None]*2
+                    + [winner]*5 + ["committed lost ACK"]*3
+                    + ["committed cleanup failure"]*2)
+    assert len(lookups) == 2*len(lookup_names) == 36
     for i,e in enumerate(lookups):
+        name = lookup_names[i//2]
         assert e["attempt"] == i % 2 and e["status"] == 200
+        assert e["expectedName"] == name and e["expectedPresent"] is (name is not None)
+        assert isinstance(e["observed"], list)
         assert len(e["observed"]) == int(e["expectedPresent"])
         if e["expectedPresent"]:
             r, = e["observed"]
@@ -228,9 +234,8 @@ def validate_recovery(path):
     return {"operations": len(operations), "lookupReceipts": len(lookups)}
 
 
-def main():
+def validate_workload():
     trx("cache02b3-workload.trx", TEST, 1)
-    trx("cache02b3.trx", "MyDmsVn.Server.AspNetCoreHost.Tests.CatalogLookupCacheB3SqlTests.ActualWarehouseJournalRecoveryAndLostAckKeepLookupFresh", 11)
     cases = list(matrix())
     assert len(cases) == len(set(cases)) == 80
     assert {p.stem for p in ROOT.glob("round*.json")} == {stem(c) for c in cases}
@@ -255,12 +260,30 @@ def main():
                 off,on = (rows[(rnd,scope,rate,mode)] for mode in ("off","on"))
                 change = {k: 100*(on["reader"][k]/off["reader"][k]-1) for k in ("mean","p50","p95","p99")}
                 pairs.append({"round":rnd,"scope":scope,"ratePerMille":rate,"baseline":off,"candidate":on,"readerChangePct":change})
+    return {"blocks":80,"timingBlocks":60,"reads":total_reads,"writerSamples":total_writes,
+            "pairs":pairs,"xe":xe,
+            "performanceDisposition":"PENDING_INDEPENDENT_REVIEW"}
+
+
+def main():
+    workload_path = ROOT/"workload-summary.json"
+    combined_path = ROOT/"review-summary.json"
+    # Do not retain a previously successful report when a rerun fails.
+    for path in (workload_path, combined_path):
+        path.unlink(missing_ok=True)
+    report = validate_workload()
+    # A validated workload may be useful even if recovery fails. This
+    # diagnostic report is explicitly not correctness/merge acceptance.
+    workload_path.write_text(json.dumps(dict(report,
+        recoveryDisposition="NOT_VERIFIED_BY_THIS_REPORT"),indent=2)+"\n")
+    print("CACHE02B3 workload: 80/80 blocks, 30 timing pairs, 160000 reads, 5152 writes, 20 XE captures; recovery not yet verified.")
+    trx("cache02b3.trx", "MyDmsVn.Server.AspNetCoreHost.Tests.CatalogLookupCacheB3SqlTests.ActualWarehouseJournalRecoveryAndLostAckKeepLookupFresh", 11)
     recovery = validate_recovery(pathlib.Path("cache02b3-recovery.jsonl"))
-    report = {"blocks":80,"timingBlocks":60,"reads":total_reads,"writerSamples":total_writes,
-              "pairs":pairs,"xe":xe,"recovery":recovery,
-              "performanceDisposition":"PENDING_INDEPENDENT_REVIEW"}
-    (ROOT/"review-summary.json").write_text(json.dumps(report,indent=2)+"\n")
-    print("CACHE02B3 workload: 80/80 blocks, 30 timing pairs, 160000 reads, 5152 writes, 20 XE captures; performance disposition pending.")
+    # Only all passing gates produce a combined summary; failures still
+    # propagate to CI with a nonzero exit.
+    combined_path.write_text(json.dumps(dict(report,recovery=recovery,
+        recoveryDisposition="VERIFIED"),indent=2)+"\n")
+    print("CACHE02B3 recovery: 11 operation receipts, 36 lookup receipts; performance disposition pending independent review.")
 
 
 if __name__ == "__main__":

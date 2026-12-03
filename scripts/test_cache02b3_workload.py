@@ -1,9 +1,11 @@
 """Synthetic tests for the verifier only; never SQL/HTTP qualification evidence."""
 import copy
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 spec = importlib.util.spec_from_file_location("b3workload", pathlib.Path(__file__).with_name("verify-cache02b3-workload.py"))
@@ -36,6 +38,55 @@ def block(case):
                 warehouseProbes=wr+ww if on else 0, productProbes=pr+pw if mixed else 0,
                 warehouseRaw=ww if on else wr, productRaw=pw if mixed else 0,
                 allocations=123456, heapDelta=-50, gc=[1,0,0], elapsedMs=n+writes)
+
+
+def recovery_fixture():
+    """Synthetic verifier fixture, not evidence of a SQL execution."""
+    cases = (
+        ("create", 1, 1, 0, "initial", None, 1),
+        ("create-resolution", 1, 1, 0, "initial", "COMMITTED", 1),
+        ("update-resolution", 4, 1, 0, "left", "COMMITTED", 2),
+        ("terminal-Update", 4, 0, 1, "left", "NOT_EXECUTED", 3),
+        ("terminal-SetActive", 4, 0, 1, "left", "NOT_EXECUTED", 4),
+        ("terminal-certificate-fault", 4, 0, 0, "left", None, 5),
+        ("journal-rollback", 4, 0, 0, "left", None, 6),
+        ("lost-ack", 5, 1, 0, "committed lost ACK", None, 7),
+        ("lost-ack-resolution", 5, 1, 0, "committed lost ACK", "COMMITTED", 7),
+        ("post-commit-cleanup", 6, 1, 0, "committed cleanup failure", None, 8),
+        ("post-commit-cleanup-resolution", 6, 1, 0, "committed cleanup failure", "COMMITTED", 8),
+    )
+    identity = dict(actor=7, epoch="synthetic-epoch", code="synthetic-code")
+    entries = []
+    for scenario, delta, journal, terminal, name, state, number in cases:
+        operation = str(number)
+        proof = "ab"*32
+        row = dict(WarehouseId=9, Code=identity["code"], Name=name, IsActive=True,
+                   RowVersion=f"{delta:016x}")
+        result = None
+        if state:
+            result = dict(state=state, operationId=operation)
+            if journal:
+                result.update(resultId=9, requestFingerprint=proof)
+            else:
+                result.update(requestTargetId=9, rejectionCode="CatalogConcurrencyConflict")
+        entries.append(dict(type="operation", scenario=scenario, operation=operation, target=9, **identity,
+            expected=dict(delta=delta, journal=journal, terminal=terminal, name=name, state=state),
+            observed=dict(markerBefore=10, marker=10+delta, productBefore=3, productMarker=3,
+                journal=[dict(OperationId=operation, DeploymentEpoch=identity["epoch"],
+                    ActorUserId=identity["actor"], ResultId=9, PublicProof=proof)] if journal else [],
+                terminal=[dict(OperationId=operation, ReasonCode="CatalogConcurrencyConflict",
+                    OperatorDatabaseUser="cache02b2_runtime")] if terminal else [],
+                rows=[row], resolution=result,
+                status=500 if scenario in ("terminal-certificate-fault", "journal-rollback",
+                                           "post-commit-cleanup") else 200)))
+    names = ([None]*2 + ["initial"]*2 + ["left"]*2 + [None]*2 + ["left"]*5
+             + ["committed lost ACK"]*3 + ["committed cleanup failure"]*2)
+    for name in names:
+        for attempt in range(2):
+            entries.append(dict(type="lookup", **identity, attempt=attempt, status=200,
+                expectedName=name, expectedPresent=name is not None,
+                observed=[dict(id=9, code=identity["code"], name=name, isActive=True)] if name else []))
+    return entries
 
 
 class WorkloadVerifierTests(unittest.TestCase):
@@ -107,6 +158,59 @@ class WorkloadVerifierTests(unittest.TestCase):
             ET.ElementTree(root).write(p)
             with self.assertRaises(AssertionError):
                 v.validate_xe(p,row)
+
+    def test_recovery_empty_and_populated_arrays(self):
+        entries = recovery_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)/"recovery.jsonl"
+            def write(rows):
+                p.write_text("\n".join(json.dumps(row) for row in rows)+"\n")
+            write(entries)
+            self.assertEqual(v.validate_recovery(p), {"operations":11, "lookupReceipts":36})
+            for index, field in ((0,"terminal"), (3,"journal"), (5,"terminal")):
+                bad = copy.deepcopy(entries)
+                bad[index]["observed"][field] = {}
+                write(bad)
+                with self.assertRaises(AssertionError):
+                    v.validate_recovery(p)
+            write(entries[:-2])
+            with self.assertRaises(AssertionError):
+                v.validate_recovery(p)
+
+    def test_workload_summary_survives_failed_recovery_trx(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root/"review-summary.json").write_text("stale")
+            with patch.object(v,"ROOT",root), patch.object(v,"validate_workload",return_value={"blocks":80}), \
+                    patch.object(v,"trx",side_effect=AssertionError("failed correctness TRX")):
+                with self.assertRaises(AssertionError):
+                    v.main()
+            summary = json.loads((root/"workload-summary.json").read_text())
+            self.assertEqual(summary["recoveryDisposition"], "NOT_VERIFIED_BY_THIS_REPORT")
+            self.assertFalse((root/"review-summary.json").exists())
+
+    def test_workload_summary_survives_invalid_recovery_receipts(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            with patch.object(v,"ROOT",root), patch.object(v,"validate_workload",return_value={"blocks":80}), \
+                    patch.object(v,"trx"), patch.object(v,"validate_recovery",side_effect=AssertionError("invalid receipts")):
+                with self.assertRaises(AssertionError):
+                    v.main()
+            self.assertTrue((root/"workload-summary.json").exists())
+            self.assertFalse((root/"review-summary.json").exists())
+
+    def test_combined_summary_requires_all_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            with patch.object(v,"ROOT",root), patch.object(v,"validate_workload",return_value={"blocks":80}), \
+                    patch.object(v,"trx"), patch.object(v,"validate_recovery",return_value={"operations":11,"lookupReceipts":36}):
+                v.main()
+            self.assertEqual(json.loads((root/"review-summary.json").read_text())["recoveryDisposition"], "VERIFIED")
+            with patch.object(v,"ROOT",root), patch.object(v,"validate_workload",side_effect=AssertionError("invalid workload")):
+                with self.assertRaises(AssertionError):
+                    v.main()
+            self.assertFalse((root/"workload-summary.json").exists())
+            self.assertFalse((root/"review-summary.json").exists())
 
     def test_missing_recovery_rejected(self):
         with tempfile.TemporaryDirectory() as d:

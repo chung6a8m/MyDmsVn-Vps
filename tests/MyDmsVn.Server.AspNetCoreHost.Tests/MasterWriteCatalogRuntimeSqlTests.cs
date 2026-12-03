@@ -200,6 +200,17 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (warehouseCandidate)
                 Assert.Equal(productBeforeCandidate, (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
+        // FOR JSON at the top level returns a rowset, which may have no
+        // scalar value for an empty result. The outer SELECT below makes
+        // each snapshot one complete scalar JSON array, including [].
+        // Do not turn an unexpected NULL or invalid shape into empty evidence.
+        async Task<JsonElement> SqlJsonArray(string query, params (string Key, object Value)[] args)
+        {
+            var json = Assert.IsType<string>(await Sql(query, args));
+            using var document = JsonDocument.Parse(json);
+            Assert.Equal(JsonValueKind.Array, document.RootElement.ValueKind);
+            return document.RootElement.Clone();
+        }
         // Independent SQL snapshots for the synthetic Warehouse operations.
         // Emit before the corresponding assertions where possible; partial
         // JSONL is retained when the test fails. No credentials or tokens.
@@ -209,25 +220,28 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (!warehouseCache) return;
             var marker = (long)(await Sql(markerSql))!;
             var productMarker = (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!;
-            var journalRows = (string)(await Sql(@"
-SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,ResultId,
+            var j = await SqlJsonArray(@"
+SELECT (SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,ResultId,
        CONVERT(varchar(64),PublicProof,2) AS PublicProof
-FROM dbo.MasterWriteJournal WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES;",
-                ("@operation", operation)))!;
-            var terminalRows = (string)(await Sql(@"
-SELECT OperationId,ReasonCode,OperatorDatabaseUser
-FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES;",
-                ("@operation", operation)))!;
-            var actual = (string)(await Sql(@"
-SELECT WarehouseId,Code,Name,IsActive,CONVERT(varchar(16),RowVersion,2) AS RowVersion
-FROM dbo.Warehouses WHERE WarehouseId=@id FOR JSON PATH, INCLUDE_NULL_VALUES;", ("@id", target)))!;
-            using var j = JsonDocument.Parse(journalRows);
-            using var t = JsonDocument.Parse(terminalRows);
-            using var a = JsonDocument.Parse(actual);
+FROM dbo.MasterWriteJournal WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES);",
+                ("@operation", operation));
+            var t = await SqlJsonArray(@"
+SELECT (SELECT OperationId,ReasonCode,OperatorDatabaseUser
+FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES);",
+                ("@operation", operation));
+            var a = await SqlJsonArray(@"
+SELECT (SELECT WarehouseId,Code,Name,IsActive,CONVERT(varchar(16),RowVersion,2) AS RowVersion
+FROM dbo.Warehouses WHERE WarehouseId=@id FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@id", target));
             WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
                 expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
                 observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
-                    journal = j.RootElement, terminal = t.RootElement, rows = a.RootElement, resolution, status } });
+                    journal = j, terminal = t, rows = a, resolution, status } });
+            // Exercise real empty and populated journal/terminal arrays in
+            // the existing 11-receipt matrix; the separate raw verifier also
+            // checks these counts and all original test assertions remain.
+            Assert.Equal(journal, j.GetArrayLength());
+            Assert.Equal(terminal, t.GetArrayLength());
+            Assert.Equal(1, a.GetArrayLength());
         }
         await AssertLookup(first, false);
         await AssertLookup(second, false);
