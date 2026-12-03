@@ -883,7 +883,7 @@ jobs:
             cache02c1.trx
             cache02c1-migration.txt
           if-no-files-found: warn
-      - name: CACHE02C.2 disposable Customer generation and native writer qualification
+      - name: CACHE02C.2 guarded schema22 migration and Customer writer qualification
         shell: bash
         run: |
           set -euo pipefail
@@ -891,37 +891,88 @@ jobs:
             docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
           }
           password="CiCache02C2@9$(openssl rand -hex 24)"
+          control_password="CiCache02C2Control@9$(openssl rand -hex 24)"
           echo "::add-mask::$password"
-          sql "CREATE LOGIN cache02c2_runtime WITH PASSWORD='$password';"
+          echo "::add-mask::$control_password"
+          sql "CREATE LOGIN cache02c2_runtime WITH PASSWORD='$password'; CREATE LOGIN cache02c2_control WITH PASSWORD='$control_password'; GRANT VIEW SERVER STATE TO cache02c2_control; GRANT VIEW ANY DEFINITION TO cache02c2_control; GRANT VIEW SERVER PERFORMANCE STATE TO cache02c2_control;"
           export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
-          for mode in Baseline Candidate; do
+          for mode in Baseline Candidate Upgrade Fresh; do
             db="MyDmsVnVps07bCiCache02C2$mode"
             sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
             admin="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$db}"
             export VPS07B_SQL_CONNECTION_STRING="$admin"
-            dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee "cache02c2-$mode-migration.txt"
+            if test "$mode" = Fresh; then
+              if VPS07B_CI_EPHEMERAL_SQL=not-approved dotnet "$VPS07B_CLI_DLL" migrate schema22 >cache02c2-refusal.txt 2>&1; then exit 1; fi
+              grep -Fq 'Migration.DedicatedControlPrincipalRequired:' cache02c2-refusal.txt
+              dotnet "$VPS07B_CLI_DLL" migrate schema22 | tee cache02c2-Fresh-migration.txt
+              export MYDMSVN_CACHE02C2_FRESH_SQL="$admin"
+              continue
+            fi
+            dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee "cache02c2-$mode-before.txt"
+            if test "$mode" = Upgrade; then
+              sql "USE [$db]; INSERT dbo.Customers(Code,Name,Address,Phone,TaxCode,IsActive) VALUES(N'C2-RACE-A',N'Customer A',N'Address A',N'001',N'TAX-A',1),(N'C2-RACE-B',N'Customer B',NULL,NULL,NULL,0); INSERT dbo.Products(Code,Name,Unit) VALUES(N'C2-P1',N'Product 1',N'EA'),(N'C2-P2',N'Product 2',N'EA'); INSERT dbo.Warehouses(Code,Name) VALUES(N'C2-W1',N'Warehouse 1'),(N'C2-W2',N'Warehouse 2');"
+            else
+              sql "USE [$db]; SET XACT_ABORT ON; BEGIN TRANSACTION;
+                WITH n AS (SELECT TOP (500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects)
+                INSERT dbo.Customers(Code,Name,IsActive) SELECT TOP (500) CONCAT(N'C2-',RIGHT(CONCAT('000',i),3)),CONCAT(N'Customer ',i),IIF(i%10=0,0,1) FROM n ORDER BY i;
+                IF (SELECT COUNT(*) FROM dbo.Customers)<>500 THROW 51823,'C2 fixture cardinality mismatch',1;
+                COMMIT TRANSACTION;"
+            fi
+            if test "$mode" != Baseline; then
+              # Independent logical data + rowversion proof before/after upgrade.
+              proof="USE [$db]; SET NOCOUNT ON; SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',(SELECT CustomerId,Code,Name,Address,Phone,TaxCode,IsActive,CreatedAtUtc,CreatedByUserId,UpdatedAtUtc,UpdatedByUserId,RowVersion FROM dbo.Customers ORDER BY CustomerId FOR JSON PATH, INCLUDE_NULL_VALUES)),2) AS CustomerData;"
+              sql "$proof" >"cache02c2-$mode-data-before.txt"
+              sql "USE [$db]; CREATE USER cache02c2_control FOR LOGIN cache02c2_control; ALTER ROLE db_owner ADD MEMBER cache02c2_control;"
+              sql "ALTER DATABASE [$db] SET RESTRICTED_USER;"
+              export VPS07B_SQL_CONNECTION_STRING="Server=localhost,1433;Initial Catalog=$db;User ID=cache02c2_control;Password=$control_password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+              if test "$mode" = Upgrade; then
+                if VPS07B_CI_FAULT=22:2 dotnet "$VPS07B_CLI_DLL" migrate schema22 >cache02c2-fault.txt 2>&1; then exit 1; fi
+                grep -Fq 'sql=51750;' cache02c2-fault.txt
+                dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee cache02c2-rollback.txt
+                grep -Fq 'target=schema21; source=schema21; 2 journals reconciled.' cache02c2-rollback.txt
+                sql "USE [$db]; IF EXISTS(SELECT 1 FROM dbo.CatalogLookupGeneration WHERE Family='customers') OR OBJECT_ID(N'dbo.TR_Customers_CatalogLookupGeneration',N'TR') IS NOT NULL THROW 51822,'C2 rollback leaked schema',1;"
+                sql "$proof" >cache02c2-Upgrade-data-rollback.txt
+                cmp cache02c2-Upgrade-data-before.txt cache02c2-Upgrade-data-rollback.txt
+              fi
+              dotnet "$VPS07B_CLI_DLL" migrate schema22 | tee "cache02c2-$mode-migration.txt"
+              dotnet "$VPS07B_CLI_DLL" migrate schema22 | tee "cache02c2-$mode-reentry.txt"
+              grep -Fq 'target=schema22; source=schema22; 2 journals reconciled.' "cache02c2-$mode-reentry.txt"
+              sql "$proof" >"cache02c2-$mode-data-after.txt"
+              cmp "cache02c2-$mode-data-before.txt" "cache02c2-$mode-data-after.txt"
+              if test "$mode" = Upgrade; then
+                sql "USE [$db]; DISABLE TRIGGER dbo.TR_Customers_CatalogLookupGeneration ON dbo.Customers;"
+                if dotnet "$VPS07B_CLI_DLL" migrate schema22 >cache02c2-drift.txt 2>&1; then exit 1; fi
+                grep -Fq 'Migration.CatalogLookupCustomerFingerprintRefused:' cache02c2-drift.txt
+                sql "USE [$db]; ENABLE TRIGGER dbo.TR_Customers_CatalogLookupGeneration ON dbo.Customers;"
+                sql "USE [$db]; UPDATE dbo.FluentMigratorVersionInfo SET Description=N'forged' WHERE Version=22;"
+                if dotnet "$VPS07B_CLI_DLL" migrate schema22 >cache02c2-journal-drift.txt 2>&1; then exit 1; fi
+                grep -Fq 'Migration.UnknownFluentMigratorJournal:' cache02c2-journal-drift.txt
+                sql "USE [$db]; UPDATE dbo.FluentMigratorVersionInfo SET Description=N'022_CatalogLookupCustomerGeneration.sql' WHERE Version=22;"
+                dotnet "$VPS07B_CLI_DLL" migrate schema22 | tee cache02c2-restored.txt
+              fi
+              sql "ALTER DATABASE [$db] SET MULTI_USER;"
+              sql "USE [$db]; ALTER ROLE db_owner DROP MEMBER cache02c2_control;"
+            fi
             sql "USE [$db]; CREATE USER cache02c2_runtime FOR LOGIN cache02c2_runtime; CREATE USER cache02c2_migration WITHOUT LOGIN;"
             for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
               docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$db" -v WebRuntimeUser=cache02c2_runtime MigrationUser=cache02c2_migration < "deployment/sql/$grants"
             done
-            sql "USE [$db]; SET XACT_ABORT ON; BEGIN TRANSACTION;
-              WITH n AS (SELECT TOP (500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects)
-              INSERT dbo.Customers(Code,Name,IsActive) SELECT TOP (500) CONCAT(N'C2-',RIGHT(CONCAT('000',i),3)),CONCAT(N'Customer ',i),IIF(i%10=0,0,1) FROM n ORDER BY i;
-              IF (SELECT COUNT(*) FROM dbo.Customers)<>500 THROW 51823,'C2 fixture cardinality mismatch',1;
-              COMMIT TRANSACTION;"
             runtime="Server=localhost,1433;Initial Catalog=$db;User ID=cache02c2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
-            if test "$mode" = Baseline; then
-              export MYDMSVN_CACHE02C2_BASELINE_SQL="$admin" MYDMSVN_CACHE02C2_BASELINE_RUNTIME_SQL="$runtime"
-            else
-              export MYDMSVN_CACHE02C2_CANDIDATE_SQL="$admin" MYDMSVN_CACHE02C2_CANDIDATE_RUNTIME_SQL="$runtime"
-            fi
+            case "$mode" in
+              Baseline) export MYDMSVN_CACHE02C2_BASELINE_SQL="$admin" MYDMSVN_CACHE02C2_BASELINE_RUNTIME_SQL="$runtime" ;;
+              Candidate) export MYDMSVN_CACHE02C2_CANDIDATE_SQL="$admin" MYDMSVN_CACHE02C2_CANDIDATE_RUNTIME_SQL="$runtime" ;;
+              Upgrade) export MYDMSVN_CACHE02C2_UPGRADE_SQL="$admin" MYDMSVN_CACHE02C2_UPGRADE_RUNTIME_SQL="$runtime" ;;
+              *) exit 1 ;;
+            esac
           done
           cd src/MyDmsVn.Server.AspNetCoreHost
-          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2SqlTests.CustomerCandidateGenerationAndNativeWriterQualification' --logger 'trx;LogFileName=cache02c2.trx' --results-directory "$GITHUB_WORKSPACE"
-      - name: Validate CACHE02C.2 candidate receipts and writer tolerance
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2SqlTests' --logger 'trx;LogFileName=cache02c2.trx' --results-directory "$GITHUB_WORKSPACE"
+      - name: Validate CACHE02C.2 schema22 raw receipts and writer tolerance
         if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/verify-cache02c2-candidate.py
-      - name: Preserve CACHE02C.2 candidate raw receipts
+      - name: Preserve CACHE02C.2 schema22 raw receipts
         if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -929,7 +980,7 @@ jobs:
           path: |
             cache02c2/**
             cache02c2.trx
-            cache02c2-*-migration.txt
+            cache02c2-*.txt
           if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
