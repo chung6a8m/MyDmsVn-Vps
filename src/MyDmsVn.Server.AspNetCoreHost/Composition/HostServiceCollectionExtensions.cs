@@ -37,6 +37,8 @@ internal static class HostServiceCollectionExtensions
         var requireCatalogLookupGeneration = catalogGenerationSetting == "enabled" || requireWarehouseGeneration;
         if (requireCatalogLookupGeneration && !requirePermissionGeneration)
             throw new InvalidOperationException("Catalog lookup generation requires the coordinated schema19 lineage.");
+        if (deployment.CatalogLookupCache.Includes(CatalogLookupFamily.Warehouses) && !requireWarehouseGeneration)
+            throw new InvalidOperationException("Warehouse lookup cache selection requires exact schema21.");
         if (deployment.CatalogLookupCache.Enabled)
         {
             if (!requireCatalogLookupGeneration)

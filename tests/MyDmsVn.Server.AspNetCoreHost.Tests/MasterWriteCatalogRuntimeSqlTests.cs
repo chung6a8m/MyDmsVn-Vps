@@ -1,5 +1,6 @@
 using System;
 using System.Data;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Diagnostics.Metrics;
@@ -34,9 +35,11 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
 
     internal static async Task RunCatalogMutationMatrix(
         string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false,
-        bool warehouseCandidate = false)
+        bool warehouseCandidate = false, bool warehouseCache = false)
     {
         var token = TestContext.Current.CancellationToken;
+        Assert.False(warehouseCache && !warehouseCandidate);
+        var cacheLookup = productCache || warehouseCache;
         if (warehouseCandidate)
         {
             Assert.False(productGeneration);
@@ -68,7 +71,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         }
         var suffix = Guid.NewGuid().ToString("N")[..16];
         var user = "rv-" + suffix;
-        var code = (productCache ? "A-CACHE02A3-" : "r-") + suffix;
+        var code = (warehouseCache ? "A-CACHE02B3-" : productCache ? "A-CACHE02A3-" : "r-") + suffix;
         var session = Guid.NewGuid();
         var actor = (int)(await Sql(@"
 DECLARE @created TABLE(UserId int NOT NULL);
@@ -137,7 +140,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, l) =>
         {
-            if (productCache && instrument.Meter.Name == "MyDmsVn.CatalogLookupCache" && instrument.Name == "catalog_lookup_cache.operations")
+            if (cacheLookup && instrument.Meter.Name == "MyDmsVn.CatalogLookupCache" && instrument.Name == "catalog_lookup_cache.operations")
                 l.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
@@ -146,15 +149,29 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 if (tag.Key == "outcome" && Equals(tag.Value, "probe")) Interlocked.Add(ref probes, checked((int)count));
         });
         listener.Start();
-        Action<IServiceCollection>? configure = productCache ? services =>
-            services.AddCatalogLookupMemoryCache(new(true), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
+        Action<IServiceCollection>? configure = cacheLookup ? services =>
+            services.AddCatalogLookupMemoryCache(new(true, families: warehouseCache ? "warehouses" : "products"), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
+        void WriteRecovery(object record)
+        {
+            if (!warehouseCache) return;
+            var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")
+                ?? throw new InvalidOperationException("CI workspace required for Warehouse recovery evidence.");
+            System.IO.File.AppendAllText(System.IO.Path.Combine(workspace, "cache02b3-recovery.jsonl"),
+                JsonSerializer.Serialize(record) + Environment.NewLine);
+        }
         async Task AssertLookup(LiveFixture host, bool present, string? name = null)
         {
-            if (!productCache) return;
+            if (!cacheLookup) return;
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var response = await host.SendAsync("GET", prefix + "/lookup?limit=25", null);
                 var rows = (await Json(response, HttpStatusCode.OK)).GetProperty("data").EnumerateArray().ToArray();
+                if (warehouseCache)
+                {
+                    var matching = rows.Where(r => r.GetProperty("code").GetString() == code).ToArray();
+                    WriteRecovery(new { type = "lookup", actor, epoch, code, attempt, expectedPresent = present, expectedName = name,
+                        observed = matching, status = (int)response.StatusCode });
+                }
                 if (present)
                 {
                     var row = Assert.Single(rows, r => r.GetProperty("code").GetString() == code);
@@ -184,6 +201,95 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (warehouseCandidate)
                 Assert.Equal(productBeforeCandidate, (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
+        // Evidence capture must reflect the actual SQL rowset. Both top-level
+        // FOR JSON (4c3f423) and scalar-subquery FOR JSON (8978061) returned
+        // no JSON value for an empty terminal result in real SQL CI.
+        // Read rows directly: zero successful ReadAsync calls means [],
+        // not a guessed replacement for NULL/DBNull or a query failure.
+        async Task<JsonElement> SqlRows(string query, string[] columns, params (string Key, object Value)[] args)
+        {
+            await using var cmd = new SqlCommand(query, oracle);
+            foreach (var arg in args) cmd.Parameters.AddWithValue(arg.Key, arg.Value);
+            await using var reader = await cmd.ExecuteReaderAsync(token);
+            Assert.Equal(columns, Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray());
+            var rows = new List<Dictionary<string, object?>>();
+            while (await reader.ReadAsync(token))
+            {
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                for (var i = 0; i < reader.FieldCount; i++)
+                {
+                    var column = reader.GetName(i);
+                    if (column == "RowVersion")
+                    {
+                        // Never pass rowversion through a SQL text/code-page
+                        // conversion or the JSON serializer's byte[] format.
+                        var bytes = Assert.IsType<byte[]>(reader.GetValue(i));
+                        Assert.Equal(8, bytes.Length);
+                        row.Add(column, Convert.ToHexString(bytes));
+                    }
+                    else
+                        row.Add(column, reader.IsDBNull(i) ? null : reader.GetValue(i));
+                }
+                rows.Add(row);
+            }
+            Assert.False(await reader.NextResultAsync(token));
+            return JsonSerializer.SerializeToElement(rows);
+        }
+        if (warehouseCache)
+        {
+            // Exercise real SQL empty/nonempty rowsets and nullable fields
+            // before starting the mutation matrix. No synthetic receipts.
+            var empty = await SqlRows("SELECT CAST(1 AS int) AS Id WHERE 1=0;", new[] { "Id" });
+            Assert.Equal(0, empty.GetArrayLength());
+            var populated = await SqlRows("SELECT CAST(1 AS int) AS Id, CAST(NULL AS int) AS OptionalId;", new[] { "Id", "OptionalId" });
+            Assert.Equal(1, populated.GetArrayLength());
+            Assert.Equal(1, populated[0].GetProperty("Id").GetInt32());
+            Assert.Equal(JsonValueKind.Null, populated[0].GetProperty("OptionalId").ValueKind);
+            // Real binary SQL data exercises zero and high-bit bytes; a text
+            // conversion can corrupt them while still looking like a string.
+            var binary = await SqlRows("SELECT CAST(0x00010880919DFF00 AS binary(8)) AS RowVersion;",
+                new[] { "RowVersion" });
+            Assert.Equal(1, binary.GetArrayLength());
+            var hex = binary[0].GetProperty("RowVersion").GetString()!;
+            Assert.Equal("00010880919DFF00", hex);
+            Assert.Equal(new byte[] { 0, 1, 8, 0x80, 0x91, 0x9D, 0xFF, 0 }, Convert.FromHexString(hex));
+        }
+        var recoveryRowVersions = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Independent SQL snapshots for the synthetic Warehouse operations.
+        // Emit before the corresponding assertions where possible; partial
+        // JSONL is retained when the test fails. No credentials or tokens.
+        async Task Receipt(string scenario, Guid operation, int target, int delta, int journal, int terminal,
+            string expectedName, string? expectedState = null, JsonElement? resolution = null, int? status = null)
+        {
+            if (!warehouseCache) return;
+            var marker = (long)(await Sql(markerSql))!;
+            var productMarker = (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!;
+            var j = await SqlRows(@"
+SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,ResultId,
+       CONVERT(varchar(64),PublicProof,2) AS PublicProof
+FROM dbo.MasterWriteJournal WHERE OperationId=@operation;",
+                new[] { "OperationId", "DeploymentEpoch", "ActorUserId", "OperationKind", "RequestTargetId", "ResultId", "PublicProof" },
+                ("@operation", operation));
+            var t = await SqlRows(@"
+SELECT OperationId,ReasonCode,OperatorDatabaseUser
+FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;",
+                new[] { "OperationId", "ReasonCode", "OperatorDatabaseUser" }, ("@operation", operation));
+            var a = await SqlRows(@"
+SELECT WarehouseId,Code,Name,IsActive,RowVersion
+FROM dbo.Warehouses WHERE WarehouseId=@id;",
+                new[] { "WarehouseId", "Code", "Name", "IsActive", "RowVersion" }, ("@id", target));
+            WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
+                expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
+                observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
+                    journal = j, terminal = t, rows = a, resolution, status } });
+            // Exercise real empty and populated journal/terminal arrays in
+            // the existing 11-receipt matrix; the separate raw verifier also
+            // checks these counts and all original test assertions remain.
+            Assert.Equal(journal, j.GetArrayLength());
+            Assert.Equal(terminal, t.GetArrayLength());
+            Assert.Equal(1, a.GetArrayLength());
+            recoveryRowVersions.Add(scenario, a[0].GetProperty("RowVersion").GetString()!);
+        }
         await AssertLookup(first, false);
         await AssertLookup(second, false);
         var createId = Guid.NewGuid();
@@ -193,6 +299,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         var id = initial.GetProperty("id").GetInt32();
         var v1 = initial.GetProperty("rowVersion").GetString()!;
         Assert.True(CatalogRowVersion.TryDecode(v1, out _));
+        await Receipt("create", createId, id, 1, 1, 0, "initial", status: (int)created.StatusCode);
         await Marker(1);
         await AssertLookup(first, true, "initial");
         await AssertLookup(second, true, "initial");
@@ -251,6 +358,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
                     operationEpoch: epoch.ToString("D"), operationFingerprint: createProof,
                     masterWriteProtocol: MasterWriteProtocol.Version);
                 var result = (await Json(recoveredCreate, HttpStatusCode.OK)).GetProperty("data");
+                await Receipt("create-resolution", createId, id, 1, 1, 0, "initial", "COMMITTED", result, (int)recoveredCreate.StatusCode);
                 Assert.Equal("COMMITTED", result.GetProperty("state").GetString());
                 Assert.Equal(id, result.GetProperty("resultId").GetInt32());
                 Assert.Equal(createId.ToString("D"), result.GetProperty("operationId").GetString());
@@ -341,6 +449,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             operationEpoch: epoch.ToString("D"), operationFingerprint: originalProof, masterWriteProtocol: MasterWriteProtocol.Version))
         {
             var result = (await Json(recovered, HttpStatusCode.OK)).GetProperty("data");
+            await Receipt("update-resolution", winnerId, id, 4, 1, 0, winningName, "COMMITTED", result, (int)recovered.StatusCode);
             Assert.Equal("COMMITTED", result.GetProperty("state").GetString());
             Assert.Equal(id, result.GetProperty("resultId").GetInt32());
         }
@@ -353,6 +462,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             using var recovered = await restarted.SendAsync("GET", statusRoute, null,
                 operationEpoch: epoch.ToString("D"), operationFingerprint: proof, masterWriteProtocol: MasterWriteProtocol.Version);
             var data = (await Json(recovered, HttpStatusCode.OK)).GetProperty("data");
+            await Receipt("terminal-" + action, operation, id, 4, 0, 1, winningName, "NOT_EXECUTED", data, (int)recovered.StatusCode);
             Assert.Equal("NOT_EXECUTED", data.GetProperty("state").GetString());
             Assert.Equal(CatalogRowVersion.ConflictCode, data.GetProperty("rejectionCode").GetString());
             Assert.Equal(operation.ToString("D"), data.GetProperty("operationId").GetString());
@@ -380,6 +490,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         try
         {
             using var failed = await Send(first, "Update", id, terminalFaultId, Body("stale-fault"), v1);
+            await Receipt("terminal-certificate-fault", terminalFaultId, id, 4, 0, 0, winningName, status: (int)failed.StatusCode);
             Assert.NotEqual(HttpStatusCode.Conflict, failed.StatusCode);
             Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@id;", ("@id", terminalFaultId)));
             Assert.Equal(0, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", terminalFaultId)));
@@ -394,6 +505,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         try
         {
             using var failed = await Send(first, "Update", id, faultId, Body("rollback"), v4);
+            await Receipt("journal-rollback", faultId, id, 4, 0, 0, winningName, status: (int)failed.StatusCode);
             Assert.NotEqual(HttpStatusCode.OK, failed.StatusCode);
             Assert.Equal(winningName, await Sql($"SELECT Name FROM dbo.{table} WHERE {key}=@id;", ("@id", id)));
             Assert.Equal(v4, CatalogRowVersion.Encode((byte[])(await Sql($"SELECT RowVersion FROM dbo.{table} WHERE {key}=@id;", ("@id", id)))!));
@@ -403,7 +515,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         finally { await Sql($"ALTER TABLE dbo.MasterWriteJournal DROP CONSTRAINT [{constraint}];"); }
         await Marker(4);
         await AssertLookup(first, true, winningName);
-        if (productCache)
+        if (cacheLookup)
         {
             // Actual Kestrel response abort after the native handler has committed.
             var drop = Guid.NewGuid().ToString("N");
@@ -412,8 +524,15 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             await using var lostHost = await LiveFixture.StartAsync(web45Enabled: true, realSql: live,
                 catalogRowVersion: true, configureRealSql: configure, abortAfterCorrelation: drop);
             await AssertLookup(lostHost, true, winningName);
-            await Assert.ThrowsAnyAsync<System.Net.Http.HttpRequestException>(() =>
-                Send(lostHost, "Update", id, lostId, lostBody, v4, correlation: drop));
+            try
+            {
+                await Assert.ThrowsAnyAsync<System.Net.Http.HttpRequestException>(() =>
+                    Send(lostHost, "Update", id, lostId, lostBody, v4, correlation: drop));
+            }
+            finally
+            {
+                await Receipt("lost-ack", lostId, id, 5, 1, 0, "committed lost ACK");
+            }
             await Marker(5);
             Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", lostId)));
             await AssertLookup(first, true, "committed lost ACK");
@@ -423,7 +542,9 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
                 operationEpoch: epoch.ToString("D"),
                 operationFingerprint: CatalogRowVersion.VersionedFingerprint(kind + ".Update", id, lostBody, v4),
                 masterWriteProtocol: MasterWriteProtocol.Version);
-            Assert.Equal("COMMITTED", (await Json(resolved, HttpStatusCode.OK)).GetProperty("data").GetProperty("state").GetString());
+            var lostResolution = (await Json(resolved, HttpStatusCode.OK)).GetProperty("data");
+            await Receipt("lost-ack-resolution", lostId, id, 5, 1, 0, "committed lost ACK", "COMMITTED", lostResolution, (int)resolved.StatusCode);
+            Assert.Equal("COMMITTED", lostResolution.GetProperty("state").GetString());
             Assert.Equal(beforeLookupResolution, probes);
             var v5 = (await Get(restarted)).GetProperty("rowVersion").GetString()!;
             var cleanupId = Guid.NewGuid();
@@ -449,7 +570,10 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             await AssertLookup(faultHost, true, "committed lost ACK");
             Volatile.Write(ref armed, 1);
             using (var failed = await Send(faultHost, "Update", id, cleanupId, cleanupBody, v5))
+            {
+                await Receipt("post-commit-cleanup", cleanupId, id, 6, 1, 0, "committed cleanup failure", status: (int)failed.StatusCode);
                 Assert.NotEqual(HttpStatusCode.OK, failed.StatusCode);
+            }
             Assert.Equal(1, injected);
             await Marker(6);
             Assert.Equal(1, await Sql("SELECT COUNT(*) FROM dbo.MasterWriteJournal WHERE OperationId=@id;", ("@id", cleanupId)));
@@ -459,7 +583,27 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
                 operationEpoch: epoch.ToString("D"),
                 operationFingerprint: CatalogRowVersion.VersionedFingerprint(kind + ".Update", id, cleanupBody, v5),
                 masterWriteProtocol: MasterWriteProtocol.Version);
-            Assert.Equal("COMMITTED", (await Json(cleanupResolved, HttpStatusCode.OK)).GetProperty("data").GetProperty("state").GetString());
+            var cleanupResolution = (await Json(cleanupResolved, HttpStatusCode.OK)).GetProperty("data");
+            await Receipt("post-commit-cleanup-resolution", cleanupId, id, 6, 1, 0, "committed cleanup failure", "COMMITTED", cleanupResolution, (int)cleanupResolved.StatusCode);
+            Assert.Equal("COMMITTED", cleanupResolution.GetProperty("state").GetString());
+            if (warehouseCache)
+            {
+                // Check all emitted SQL rowversions against the actual HTTP
+                // versions at the corresponding committed state, including
+                // the version recovered after the injected cleanup failure.
+                var v6 = (await Get(restarted)).GetProperty("rowVersion").GetString()!;
+                void AssertReceiptVersions(string wire, params string[] scenarios)
+                {
+                    foreach (var scenario in scenarios)
+                        Assert.Equal(wire, CatalogRowVersion.Encode(Convert.FromHexString(recoveryRowVersions[scenario])));
+                }
+                Assert.Equal(11, recoveryRowVersions.Count);
+                AssertReceiptVersions(v1, "create", "create-resolution");
+                AssertReceiptVersions(v4, "update-resolution", "terminal-Update", "terminal-SetActive",
+                    "terminal-certificate-fault", "journal-rollback");
+                AssertReceiptVersions(v5, "lost-ack", "lost-ack-resolution");
+                AssertReceiptVersions(v6, "post-commit-cleanup", "post-commit-cleanup-resolution");
+            }
         }
     }
 

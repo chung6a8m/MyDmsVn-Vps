@@ -769,6 +769,54 @@ jobs:
           export MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$perf21;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
           cd src/MyDmsVn.Server.AspNetCoreHost
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
+          # Keep each test gate fatal, but preserve evidence from the other
+          # B3 groups even when a correctness assertion or benchmark fails.
+          set +e
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3SqlTests' --logger 'trx;LogFileName=cache02b3.trx' --results-directory "$GITHUB_WORKSPACE"
+          correctness=$?
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3BenchmarkSqlTests.ThreeRotatedRoundsAndNativeSqlReceipts' --logger 'trx;LogFileName=cache02b3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
+          benchmark=$?
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3BenchmarkSqlTests.WorkloadQualificationAndIncrementalWarehouseBenefit' --logger 'trx;LogFileName=cache02b3-workload.trx' --results-directory "$GITHUB_WORKSPACE"
+          workload=$?
+          set -e
+          printf 'B3 exits: correctness=%s original benchmark=%s workload=%s\n' "$correctness" "$benchmark" "$workload"
+          test "$correctness" -eq 0 && test "$benchmark" -eq 0 && test "$workload" -eq 0
+      - name: Validate CACHE02B.3 raw SQL correctness receipts
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          t=ET.parse("cache02b3.trx")
+          c=t.find(".//{*}Counters").attrib
+          assert c["total"]==c["executed"]==c["passed"]=="11", c
+          assert c["failed"]==c["notExecuted"]=="0", c
+          rs=t.findall(".//{*}UnitTestResult"); ds=t.findall(".//{*}UnitTest"); es=t.findall(".//{*}TestEntry")
+          assert len(rs)==len(ds)==len(es)==11 and all(x.get("outcome")=="Passed" for x in rs)
+          assert len({x.get("executionId") for x in rs})==11
+          assert {(x.get("testId"),x.get("executionId")) for x in rs}=={(x.get("id"),x.find("{*}Execution").get("id")) for x in ds}=={(x.get("testId"),x.get("executionId")) for x in es}
+          PY
+      - name: Validate CACHE02B.3 benchmark and raw SQL evidence
+        if: always()
+        run: python3 scripts/verify-cache02b3-benchmark.py
+      - name: Test CACHE02B.3 workload exporter fail-closed behavior
+        if: always()
+        run: python3 -m unittest discover -s scripts -p 'test_cache02b3_workload.py' -v
+      - name: Validate CACHE02B.3 workload, raw XE and recovery
+        if: always()
+        run: python3 scripts/verify-cache02b3-workload.py
+      - name: Preserve CACHE02B.3 raw SQL correctness receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02b3-warehouse-runtime-candidate
+          path: |
+            cache02b3.trx
+            cache02b3-benchmark.trx
+            cache02b3-benchmark/**
+            cache02b3-workload.trx
+            cache02b3-workload/**
+            cache02b3-recovery.jsonl
+          if-no-files-found: warn
       - name: Validate CACHE02B.2 raw writer qualification
         if: always()
         run: python3 scripts/verify-cache02b2.py

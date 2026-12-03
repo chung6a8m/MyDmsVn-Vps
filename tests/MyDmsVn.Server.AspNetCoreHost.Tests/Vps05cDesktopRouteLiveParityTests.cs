@@ -786,7 +786,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             IPermissionGenerationReader? permissionGeneration = null,
             Action<IServiceCollection>? configureRealSql = null,
             string? abortAfterCorrelation = null,
-            Action<IServiceCollection>? configureCatalogCache = null)
+            Action<IServiceCollection>? configureCatalogCache = null,
+            bool useNativeWarehouseReads = false)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -847,7 +848,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
                 builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
                 builder.Services.AddSingleton<IPasswordHasher, TestPasswords>();
                 builder.Services.AddSingleton<ILegacyPasswordVerifier, TestPasswords>();
-                AddHandlers(builder.Services, state, configureCatalogCache == null);
+                AddHandlers(builder.Services, state, configureCatalogCache == null, !useNativeWarehouseReads);
                 configureCatalogCache?.Invoke(builder.Services);
             }
             builder.Services.AddVps10NativeApi();
@@ -1074,7 +1075,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             await _app.DisposeAsync();
         }
 
-        private static void AddHandlers(IServiceCollection services, DesktopState state, bool fakeProductReads)
+        private static void AddHandlers(IServiceCollection services, DesktopState state, bool fakeProductReads, bool fakeWarehouseReads)
         {
             if (fakeProductReads)
             {
@@ -1084,8 +1085,11 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             Add<CreateProductCommand, ProductDto>(services, state, _ => Product());
             Add<UpdateProductCommand, ProductDto>(services, state, _ => Product());
             Add<SetProductActiveCommand, UnitResponse>(services, state, _ => UnitResponse.Value);
-            Add<ListWarehousesQuery, PagedResult<WarehouseDto>>(services, state, r => new(new[] { Warehouse() }, r.Request.PageNumber, r.Request.PageSize, 1));
-            Add<GetWarehouseByIdQuery, WarehouseDto>(services, state, _ => Warehouse());
+            if (fakeWarehouseReads)
+            {
+                Add<ListWarehousesQuery, PagedResult<WarehouseDto>>(services, state, r => new(new[] { Warehouse() }, r.Request.PageNumber, r.Request.PageSize, 1));
+                Add<GetWarehouseByIdQuery, WarehouseDto>(services, state, _ => Warehouse());
+            }
             Add<CreateWarehouseCommand, WarehouseDto>(services, state, _ => Warehouse());
             Add<UpdateWarehouseCommand, WarehouseDto>(services, state, _ => Warehouse());
             Add<SetWarehouseActiveCommand, UnitResponse>(services, state, _ => UnitResponse.Value);
@@ -1121,7 +1125,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             if (fakeProductReads)
                 Add<LookupProductsQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-products-response.json"));
             Add<LookupCustomersQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-customers-response.json"));
-            Add<LookupWarehousesQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-warehouses-response.json"));
+            if (fakeWarehouseReads)
+                Add<LookupWarehousesQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-warehouses-response.json"));
             Add<LookupEmployeesQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-employees-response.json"));
             Add<ListGoodsReceiptsQuery, PagedResult<GoodsReceiptDto>>(services, state, _ =>
             {
