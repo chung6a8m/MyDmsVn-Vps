@@ -883,6 +883,54 @@ jobs:
             cache02c1.trx
             cache02c1-migration.txt
           if-no-files-found: warn
+      - name: CACHE02C.2 disposable Customer generation and native writer qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql() {
+            docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
+          }
+          password="CiCache02C2@9$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          sql "CREATE LOGIN cache02c2_runtime WITH PASSWORD='$password';"
+          export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
+          for mode in Baseline Candidate; do
+            db="MyDmsVnVps07bCiCache02C2$mode"
+            sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+            admin="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$db}"
+            export VPS07B_SQL_CONNECTION_STRING="$admin"
+            dotnet "$VPS07B_CLI_DLL" migrate schema21 | tee "cache02c2-$mode-migration.txt"
+            sql "USE [$db]; CREATE USER cache02c2_runtime FOR LOGIN cache02c2_runtime; CREATE USER cache02c2_migration WITHOUT LOGIN;"
+            for grants in Provision-MyDmsVnWebPrincipals.sql Provision-MyDmsVnDesktopApiGrants.sql Provision-MyDmsVnWebPrincipals.sql; do
+              docker exec -i -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d "$db" -v WebRuntimeUser=cache02c2_runtime MigrationUser=cache02c2_migration < "deployment/sql/$grants"
+            done
+            sql "USE [$db]; SET XACT_ABORT ON; BEGIN TRANSACTION;
+              WITH n AS (SELECT TOP (500) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) i FROM sys.all_objects)
+              INSERT dbo.Customers(Code,Name,IsActive) SELECT CONCAT(N'C2-',RIGHT(CONCAT('000',i),3)),CONCAT(N'Customer ',i),IIF(i%10=0,0,1) FROM n ORDER BY i;
+              IF (SELECT COUNT(*) FROM dbo.Customers)<>500 THROW 51823,'C2 fixture cardinality mismatch',1;
+              COMMIT TRANSACTION;"
+            runtime="Server=localhost,1433;Initial Catalog=$db;User ID=cache02c2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
+            if test "$mode" = Baseline; then
+              export MYDMSVN_CACHE02C2_BASELINE_SQL="$admin" MYDMSVN_CACHE02C2_BASELINE_RUNTIME_SQL="$runtime"
+            else
+              export MYDMSVN_CACHE02C2_CANDIDATE_SQL="$admin" MYDMSVN_CACHE02C2_CANDIDATE_RUNTIME_SQL="$runtime"
+            fi
+          done
+          cd src/MyDmsVn.Server.AspNetCoreHost
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2SqlTests.CustomerCandidateGenerationAndNativeWriterQualification' --logger 'trx;LogFileName=cache02c2.trx' --results-directory "$GITHUB_WORKSPACE"
+      - name: Validate CACHE02C.2 candidate receipts and writer tolerance
+        if: always()
+        run: python3 scripts/verify-cache02c2-candidate.py
+      - name: Preserve CACHE02C.2 candidate raw receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02c2-customer-generation-candidate
+          path: |
+            cache02c2/**
+            cache02c2.trx
+            cache02c2-*-migration.txt
+          if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
         shell: bash
