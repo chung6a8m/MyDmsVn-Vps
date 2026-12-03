@@ -185,7 +185,7 @@ def validate_recovery(path):
         assert len(observed["journal"]) == journal and len(observed["terminal"]) == terminal
         row, = observed["rows"]
         assert (row["WarehouseId"], row["Code"], row["Name"], row["IsActive"]) == (e["target"], e["code"], name, True)
-        assert re.fullmatch(r"[0-9A-Fa-f]{16}", row["RowVersion"])
+        assert isinstance(row["RowVersion"], str) and re.fullmatch(r"[0-9A-Fa-f]{16}", row["RowVersion"]), (scenario, "RowVersion must be exactly eight SQL bytes in hex")
         if journal:
             j, = observed["journal"]
             assert j["OperationId"].lower() == e["operation"].lower()
@@ -195,7 +195,8 @@ def validate_recovery(path):
         if terminal:
             t, = observed["terminal"]
             assert t["OperationId"].lower() == e["operation"].lower()
-            assert t["ReasonCode"] == "CatalogConcurrencyConflict" and t["OperatorDatabaseUser"] == "cache02b2_runtime"
+            # SQL terminal audit reason is not the public HTTP error code.
+            assert t["ReasonCode"] == "CatalogConcurrencyConflict" and t["OperatorDatabaseUser"] == "cache02b2_runtime", (scenario, "SQL terminal audit")
         if state:
             result = observed["resolution"]
             assert observed["status"] == 200 and result["state"] == state
@@ -205,7 +206,7 @@ def validate_recovery(path):
                 assert result["requestFingerprint"].lower() == j["PublicProof"].lower()
             else:
                 assert result["requestTargetId"] == e["target"]
-                assert result["rejectionCode"] == "CatalogConcurrencyConflict"
+                assert result["rejectionCode"] == "Catalog.ConcurrencyConflict", (scenario, "HTTP rejection code")
         if scenario in ("journal-rollback", "post-commit-cleanup"):
             assert observed["status"] != 200
         if scenario == "terminal-certificate-fault":

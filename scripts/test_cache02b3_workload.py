@@ -68,7 +68,7 @@ def recovery_fixture():
             if journal:
                 result.update(resultId=9, requestFingerprint=proof)
             else:
-                result.update(requestTargetId=9, rejectionCode="CatalogConcurrencyConflict")
+                result.update(requestTargetId=9, rejectionCode="Catalog.ConcurrencyConflict")
         entries.append(dict(type="operation", scenario=scenario, operation=operation, target=9, **identity,
             expected=dict(delta=delta, journal=journal, terminal=terminal, name=name, state=state),
             observed=dict(markerBefore=10, marker=10+delta, productBefore=3, productMarker=3,
@@ -183,6 +183,41 @@ class WorkloadVerifierTests(unittest.TestCase):
             write(entries[:-2])
             with self.assertRaises(AssertionError):
                 v.validate_recovery(p)
+
+    def test_recovery_rejects_nonhex_or_wrong_length_rowversion(self):
+        entries = recovery_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)/"recovery.jsonl"
+            for value in ("\x00\x00\x00\x00\x00\x00\x08\u2019", "AAEIgJGd/wA=", "0x00010880919DFF00",
+                          "00010880919DFF", "00010880919DFF0000", "00010880919DFF0Z", None, 123):
+                with self.subTest(value=value):
+                    bad = copy.deepcopy(entries)
+                    bad[0]["observed"]["rows"][0]["RowVersion"] = value
+                    p.write_text("\n".join(json.dumps(row) for row in bad)+"\n")
+                    with self.assertRaisesRegex(AssertionError, "RowVersion"):
+                        v.validate_recovery(p)
+
+    def test_recovery_distinguishes_sql_audit_and_http_rejection(self):
+        entries = recovery_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)/"recovery.jsonl"
+            p.write_text("\n".join(json.dumps(row) for row in entries)+"\n")
+            self.assertEqual(v.validate_recovery(p), {"operations":11, "lookupReceipts":36})
+            for index in (3, 4):
+                for field, wrong in (("audit", "Catalog.ConcurrencyConflict"),
+                                     ("audit", "CatalogConcurrencyConflict "),
+                                     ("http", "CatalogConcurrencyConflict"),
+                                     ("http", "Catalog.ConcurrencyConflict "), ("http", None)):
+                    with self.subTest(index=index, field=field, wrong=wrong):
+                        bad = copy.deepcopy(entries)
+                        observed = bad[index]["observed"]
+                        if field == "audit":
+                            observed["terminal"][0]["ReasonCode"] = wrong
+                        else:
+                            observed["resolution"]["rejectionCode"] = wrong
+                        p.write_text("\n".join(json.dumps(row) for row in bad)+"\n")
+                        with self.assertRaisesRegex(AssertionError, "SQL terminal audit" if field == "audit" else "HTTP rejection code"):
+                            v.validate_recovery(p)
 
     def test_workload_summary_survives_failed_recovery_trx(self):
         with tempfile.TemporaryDirectory() as d:

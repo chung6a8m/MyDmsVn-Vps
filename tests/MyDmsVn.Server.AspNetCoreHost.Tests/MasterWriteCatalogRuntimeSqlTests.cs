@@ -217,7 +217,19 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             {
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                 for (var i = 0; i < reader.FieldCount; i++)
-                    row.Add(reader.GetName(i), reader.IsDBNull(i) ? null : reader.GetValue(i));
+                {
+                    var column = reader.GetName(i);
+                    if (column == "RowVersion")
+                    {
+                        // Never pass rowversion through a SQL text/code-page
+                        // conversion or the JSON serializer's byte[] format.
+                        var bytes = Assert.IsType<byte[]>(reader.GetValue(i));
+                        Assert.Equal(8, bytes.Length);
+                        row.Add(column, Convert.ToHexString(bytes));
+                    }
+                    else
+                        row.Add(column, reader.IsDBNull(i) ? null : reader.GetValue(i));
+                }
                 rows.Add(row);
             }
             Assert.False(await reader.NextResultAsync(token));
@@ -233,7 +245,16 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             Assert.Equal(1, populated.GetArrayLength());
             Assert.Equal(1, populated[0].GetProperty("Id").GetInt32());
             Assert.Equal(JsonValueKind.Null, populated[0].GetProperty("OptionalId").ValueKind);
+            // Real binary SQL data exercises zero and high-bit bytes; a text
+            // conversion can corrupt them while still looking like a string.
+            var binary = await SqlRows("SELECT CAST(0x00010880919DFF00 AS binary(8)) AS RowVersion;",
+                new[] { "RowVersion" });
+            Assert.Equal(1, binary.GetArrayLength());
+            var hex = binary[0].GetProperty("RowVersion").GetString()!;
+            Assert.Equal("00010880919DFF00", hex);
+            Assert.Equal(new byte[] { 0, 1, 8, 0x80, 0x91, 0x9D, 0xFF, 0 }, Convert.FromHexString(hex));
         }
+        var recoveryRowVersions = new Dictionary<string, string>(StringComparer.Ordinal);
         // Independent SQL snapshots for the synthetic Warehouse operations.
         // Emit before the corresponding assertions where possible; partial
         // JSONL is retained when the test fails. No credentials or tokens.
@@ -254,7 +275,7 @@ SELECT OperationId,ReasonCode,OperatorDatabaseUser
 FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;",
                 new[] { "OperationId", "ReasonCode", "OperatorDatabaseUser" }, ("@operation", operation));
             var a = await SqlRows(@"
-SELECT WarehouseId,Code,Name,IsActive,CONVERT(varchar(16),RowVersion,2) AS RowVersion
+SELECT WarehouseId,Code,Name,IsActive,RowVersion
 FROM dbo.Warehouses WHERE WarehouseId=@id;",
                 new[] { "WarehouseId", "Code", "Name", "IsActive", "RowVersion" }, ("@id", target));
             WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
@@ -267,6 +288,7 @@ FROM dbo.Warehouses WHERE WarehouseId=@id;",
             Assert.Equal(journal, j.GetArrayLength());
             Assert.Equal(terminal, t.GetArrayLength());
             Assert.Equal(1, a.GetArrayLength());
+            recoveryRowVersions.Add(scenario, a[0].GetProperty("RowVersion").GetString()!);
         }
         await AssertLookup(first, false);
         await AssertLookup(second, false);
@@ -564,6 +586,24 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             var cleanupResolution = (await Json(cleanupResolved, HttpStatusCode.OK)).GetProperty("data");
             await Receipt("post-commit-cleanup-resolution", cleanupId, id, 6, 1, 0, "committed cleanup failure", "COMMITTED", cleanupResolution, (int)cleanupResolved.StatusCode);
             Assert.Equal("COMMITTED", cleanupResolution.GetProperty("state").GetString());
+            if (warehouseCache)
+            {
+                // Check all emitted SQL rowversions against the actual HTTP
+                // versions at the corresponding committed state, including
+                // the version recovered after the injected cleanup failure.
+                var v6 = (await Get(restarted)).GetProperty("rowVersion").GetString()!;
+                void AssertReceiptVersions(string wire, params string[] scenarios)
+                {
+                    foreach (var scenario in scenarios)
+                        Assert.Equal(wire, CatalogRowVersion.Encode(Convert.FromHexString(recoveryRowVersions[scenario])));
+                }
+                Assert.Equal(11, recoveryRowVersions.Count);
+                AssertReceiptVersions(v1, "create", "create-resolution");
+                AssertReceiptVersions(v4, "update-resolution", "terminal-Update", "terminal-SetActive",
+                    "terminal-certificate-fault", "journal-rollback");
+                AssertReceiptVersions(v5, "lost-ack", "lost-ack-resolution");
+                AssertReceiptVersions(v6, "post-commit-cleanup", "post-commit-cleanup-resolution");
+            }
         }
     }
 
