@@ -35,11 +35,12 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
 
     internal static async Task RunCatalogMutationMatrix(
         string family, string table, string key, string permissionFamily, bool productGeneration, bool productCache = false,
-        bool warehouseCandidate = false, bool warehouseCache = false, bool customerCandidate = false)
+        bool warehouseCandidate = false, bool warehouseCache = false, bool customerCandidate = false, bool customerCache = false)
     {
         var token = TestContext.Current.CancellationToken;
         Assert.False(warehouseCache && !warehouseCandidate);
-        var cacheLookup = productCache || warehouseCache;
+        Assert.False(customerCache && !customerCandidate);
+        var cacheLookup = productCache || warehouseCache || customerCache;
         var recordRecovery = warehouseCache || customerCandidate;
         var exerciseLookup = cacheLookup || customerCandidate;
         if (warehouseCandidate)
@@ -80,7 +81,7 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         }
         var suffix = Guid.NewGuid().ToString("N")[..16];
         var user = "rv-" + suffix;
-        var code = (warehouseCache ? "A-CACHE02B3-" : productCache ? "A-CACHE02A3-" : "r-") + suffix;
+        var code = (customerCache ? "A-CACHE02C3-" : warehouseCache ? "A-CACHE02B3-" : productCache ? "A-CACHE02A3-" : "r-") + suffix;
         var session = Guid.NewGuid();
         var actor = (int)(await Sql(@"
 DECLARE @created TABLE(UserId int NOT NULL);
@@ -146,6 +147,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
                 expectedRowVersion: wireVersionOverride ?? version, correlationId: correlation);
         }
         var probes = 0;
+        var rawLookups = 0;
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, l) =>
         {
@@ -155,18 +157,21 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
         {
             foreach (var tag in tags)
+            {
                 if (tag.Key == "outcome" && Equals(tag.Value, "probe")) Interlocked.Add(ref probes, checked((int)count));
+                if (tag.Key == "outcome" && Equals(tag.Value, "raw_lookup")) Interlocked.Add(ref rawLookups, checked((int)count));
+            }
         });
         listener.Start();
         Action<IServiceCollection>? configure = cacheLookup ? services =>
-            services.AddCatalogLookupMemoryCache(new(true, families: warehouseCache ? "warehouses" : "products"), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
+            services.AddCatalogLookupMemoryCache(new(true, families: customerCache ? "customers" : warehouseCache ? "warehouses" : "products"), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
         void WriteRecovery(object record)
         {
             if (!recordRecovery) return;
             var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")
                 ?? throw new InvalidOperationException("CI workspace required for Warehouse recovery evidence.");
-            if (customerCandidate) System.IO.Directory.CreateDirectory(System.IO.Path.Combine(workspace, "cache02c2"));
-            System.IO.File.AppendAllText(System.IO.Path.Combine(workspace, customerCandidate ? "cache02c2/customer-recovery.jsonl" : "cache02b3-recovery.jsonl"),
+            if (customerCandidate) System.IO.Directory.CreateDirectory(System.IO.Path.Combine(workspace, customerCache ? "cache02c3" : "cache02c2"));
+            System.IO.File.AppendAllText(System.IO.Path.Combine(workspace, customerCache ? "cache02c3/customer-recovery.jsonl" : customerCandidate ? "cache02c2/customer-recovery.jsonl" : "cache02b3-recovery.jsonl"),
                 JsonSerializer.Serialize(record) + Environment.NewLine);
         }
         async Task AssertLookup(LiveFixture host, bool present, string? name = null)
@@ -174,12 +179,31 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (!exerciseLookup) return;
             for (var attempt = 0; attempt < 2; attempt++)
             {
+                var probeStart = Volatile.Read(ref probes);
+                var rawStart = Volatile.Read(ref rawLookups);
                 using var response = await host.SendAsync("GET", prefix + "/lookup?limit=25", null);
                 var rows = (await Json(response, HttpStatusCode.OK)).GetProperty("data").EnumerateArray().ToArray();
                 if (recordRecovery)
                 {
                     var matching = rows.Where(r => r.GetProperty("code").GetString() == code).ToArray();
-                    WriteRecovery(new { type = "lookup", actor, epoch, code, attempt, expectedPresent = present, expectedName = name,
+                    if (customerCache)
+                    {
+                        var probeDelta = Volatile.Read(ref probes) - probeStart;
+                        var rawDelta = Volatile.Read(ref rawLookups) - rawStart;
+                        WriteRecovery(new { type = "lookup", actor, epoch, code, attempt, expectedPresent = present, expectedName = name,
+                            observed = matching, status = (int)response.StatusCode, probeDelta, rawDelta });
+                        if (attempt == 1)
+                        {
+                            Assert.Equal(1, probeDelta);
+                            Assert.Equal(0, rawDelta);
+                        }
+                        else
+                        {
+                            Assert.InRange(probeDelta, 1, 2);
+                            Assert.InRange(rawDelta, 0, 1);
+                        }
+                    }
+                    else WriteRecovery(new { type = "lookup", actor, epoch, code, attempt, expectedPresent = present, expectedName = name,
                         observed = matching, status = (int)response.StatusCode });
                 }
                 if (present)
