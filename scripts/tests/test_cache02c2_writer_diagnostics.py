@@ -1,6 +1,7 @@
 """Synthetic fail-closed checks for separate F75-04 Customer writer diagnostics."""
 import copy
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -26,6 +27,83 @@ class CustomerWriterDiagnosticsTests(unittest.TestCase):
                     generationBefore=-1 if schema==21 else 12,generationAfter=-1 if schema==21 else 162,
                     samples=rows,preflightTicks=5,waitsBeforeTicks=508,waitsAfterTicks=1508,
                     waitsBefore=[],waitsAfter=[dict(type="WRITELOG",tasks=2,waitMs=4,signalMs=1)])
+
+    def preflight(self, r, schema):
+        database = "MyDmsVnVps07bCiCache02C2" + ("Baseline" if schema == 21 else "Candidate")
+        # Deliberately different identity values across schemas; business
+        # values, not identity allocation, define cross-schema parity.
+        offset = 1000 if schema == 22 else 0
+        rows = [dict(customerId=i+offset, code=f"C2-{i:03d}", name=f"Customer {i}",
+                     address=None, phone=None, taxCode=None, isActive=i % 10 != 0)
+                for i in range(1,501)]
+        rows.append(dict(customerId=501+offset, code="C2-NATIVE", name="Updated",
+                         address="Changed address", phone="111", taxCode="002", isActive=False))
+        return dict(round=r, schema=schema, database=database, observedDatabase=database,
+                    expectedFingerprint=diag.FINGERPRINT[schema], fingerprint=diag.FINGERPRINT[schema],
+                    schemaVersions=schema, fluentVersions=schema, engine="16.0.1",
+                    stage="complete", passed=True, failureType=None, rows=rows,
+                    sourceSha=SOURCE, checkoutSha=CHECKOUT)
+
+    def test_exact_post_c2_fixture_and_invalid_preflights(self):
+        for schema in (21,22):
+            diag.validate_preflight(self.preflight(1,schema),1,schema,SOURCE,CHECKOUT)
+        for mutate in (
+            lambda p:p["rows"].pop(),
+            lambda p:p["rows"][-1].update(code="C2-ROLLBACK"),
+            lambda p:p["rows"][-1].update(code="C2-001"),
+            lambda p:p["rows"][-1].update(isActive=True),
+            lambda p:p["rows"][-1].update(phone="000"),
+            lambda p:p["rows"][499].update(name="not restored"),
+            lambda p:p["rows"][499].update(isActive=True),
+            lambda p:p["rows"][0].update(address="unexpected"),
+            lambda p:p["rows"][0].update(isActive=1),
+            lambda p:p["rows"][1].update(customerId=p["rows"][0]["customerId"]),
+            lambda p:p.update(passed=False,stage="validate-fixture",failureType="Xunit.Sdk.EqualException"),
+            lambda p:p.update(stage="read-fixture"),
+            lambda p:p.update(observedDatabase="wrong"),
+            lambda p:p.update(fluentVersions=21),
+            lambda p:p.update(fingerprint="wrong"),
+            lambda p:p.update(checkoutSha="c"*40),
+        ):
+            p = self.preflight(1,22)
+            mutate(p)
+            with self.subTest(mutate=mutate),self.assertRaises(ValueError):
+                diag.validate_preflight(p,1,22,SOURCE,CHECKOUT)
+
+    def test_full_inventory_requires_six_successful_preflights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / diag.FOLDER
+            folder.mkdir()
+            trx = ET.Element("TestRun")
+            ET.SubElement(trx,"Counters",total="1",executed="1",passed="1",failed="0",notExecuted="0")
+            ET.SubElement(trx,"UnitTestResult",outcome="Passed",
+                          testName="AttributeCommittedCustomerUpdatesWithoutReplacingPrimaryGate")
+            ET.ElementTree(trx).write(root / (diag.FOLDER + ".trx"))
+            for r in range(1,4):
+                for schema in (21,22):
+                    name = f"r{r}-schema{schema}"
+                    n = 2*(r-1)+schema-20
+                    d = self.fixture(schema)
+                    d.update(round=r,application=f"cache02_{n:032x}_writer",
+                             connectionId=f"00000000-0000-0000-0000-{n:012x}")
+                    (folder / (name+".json")).write_text(json.dumps(d),encoding="utf-8")
+                    (folder / ("preflight-"+name+".json")).write_text(
+                        json.dumps(self.preflight(r,schema)),encoding="utf-8")
+                    (folder / name).mkdir()
+                    ET.ElementTree(self.trace(d)).write(folder / name / "writer-events.xml")
+            diag.verify(root,SOURCE,CHECKOUT)
+            summary=json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["fixturePreflightReceipts"],6)
+            path = folder / "preflight-r1-schema21.json"
+            path.unlink()
+            with self.assertRaisesRegex(ValueError,"inventory"):
+                diag.verify(root,SOURCE,CHECKOUT)
+            p=self.preflight(1,21)
+            p.update(passed=False,stage="validate-fixture",failureType="Xunit.Sdk.EqualException")
+            path.write_text(json.dumps(p),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"failed Customer fixture preflight"):
+                diag.verify(root,SOURCE,CHECKOUT)
 
     def test_valid_both_schemas(self):
         for schema in (21,22):

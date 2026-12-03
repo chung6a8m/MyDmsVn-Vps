@@ -20,6 +20,42 @@ FINGERPRINT = {
 }
 
 
+def validate_preflight(p, r, schema, source, checkout):
+    require(schema in FINGERPRINT and p["round"] == r and p["schema"] == schema
+            and p["passed"] is True and p["stage"] == "complete" and p["failureType"] is None,
+            "failed Customer fixture preflight")
+    require(all(re.fullmatch(r"[0-9a-f]{40}", x) for x in (source, checkout))
+            and p["sourceSha"] == source and p["checkoutSha"] == checkout, "fixture source/checkout identity")
+    database = "MyDmsVnVps07bCiCache02C2" + ("Baseline" if schema == 21 else "Candidate")
+    require(p["database"] == p["observedDatabase"] == database
+            and p["expectedFingerprint"] == p["fingerprint"] == FINGERPRINT[schema]
+            and p["schemaVersions"] == p["fluentVersions"] == schema
+            and isinstance(p["engine"], str) and p["engine"].startswith("16."), "fixture schema/database/engine")
+    rows = p["rows"]
+    require(isinstance(rows, list) and len(rows) == 501, "post-C2 fixture row count")
+    # Independent oracle: exactly the 500 original seed rows and the committed
+    # inactive C2-NATIVE proof. C2-ROLLBACK and every extra code are forbidden.
+    expected = {
+        f"C2-{i:03d}": (f"Customer {i}", None, None, None, i % 10 != 0)
+        for i in range(1, 501)
+    }
+    expected["C2-NATIVE"] = ("Updated", "Changed address", "111", "002", False)
+    ids = set()
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {
+            "customerId", "code", "name", "address", "phone", "taxCode", "isActive"
+        }, "fixture row shape")
+        customer_id, code = row["customerId"], row["code"]
+        require(integer(customer_id) and customer_id > 0 and customer_id not in ids,
+                "invalid/repeated fixture CustomerId")
+        require(isinstance(code, str) and code in expected, "unexpected/repeated fixture code")
+        require(type(row["isActive"]) is bool and tuple(row[k] for k in
+                ("name", "address", "phone", "taxCode", "isActive")) == expected.pop(code),
+                "fixture row differs from post-C2 oracle")
+        ids.add(customer_id)
+    require(not expected, "missing fixture codes")
+
+
 def validate_receipt(d, r, schema, source, checkout):
     require(schema in FINGERPRINT and d["round"] == r and d["schema"] == schema
             and d["complete"] is True and d["warmup"] == WARMUP and d["count"] == COUNT,
@@ -94,14 +130,18 @@ def verify(root, source, checkout):
     folder = root / FOLDER
     names = {f"r{r}-schema{s}" for r in range(1,4) for s in (21,22)}
     require({p.stem for p in folder.glob("r*.json")} == names
-            and {p.parent.name for p in folder.glob("*/writer-events.xml")} == names,
+            and {p.parent.name for p in folder.glob("*/writer-events.xml")} == names
+            and {p.stem for p in folder.glob("preflight-*.json")} == {"preflight-" + n for n in names},
             "incomplete/extra Customer diagnostic inventory")
     blocks = []
     for r in range(1,4):
         for s in (21,22):
             name = f"r{r}-schema{s}"
+            p = json.loads((folder / ("preflight-" + name + ".json")).read_text(encoding="utf-8"))
+            validate_preflight(p,r,s,source,checkout)
             d = json.loads((folder / (name + ".json")).read_text(encoding="utf-8"))
             phases, waits = validate_receipt(d,r,s,source,checkout)
+            require(d["engine"] == p["engine"], "fixture/writer engine mismatch")
             trace = verify_trace(folder / name / "writer-events.xml",d)
             blocks.append({"round":r,"schema":s,"engine":d["engine"],"application":d["application"],
                            "connectionId":d["connectionId"],"measuredPhaseMs":phases,"sessionWaitDeltas":waits,
@@ -110,6 +150,7 @@ def verify(root, source, checkout):
             and len({d["engine"] for d in blocks}) == 1, "mixed trace identity")
     (folder / "summary.json").write_text(json.dumps({
         "sourceSha":source,"checkoutSha":checkout,"blocks":blocks,"warmupWrites":300,"measuredWrites":600,"rawXe":6,
+        "fixturePreflightReceipts":6,"fixtureRowsPerBlock":501,
         "disposition":"DIAGNOSTIC_ONLY_NO_C2_WRITER_WAIVER",
         "note":"Separate traced commits; XE includes warmups; session waits cover measured interval only. Inclusive and nested work are not additive."
     },indent=2),encoding="utf-8")

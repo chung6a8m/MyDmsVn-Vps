@@ -26,6 +26,9 @@ public sealed class CatalogLookupCacheC2WriterDiagnosticsSqlTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private sealed record Sample(int Index, long BeginTicks, long ExecuteTicks, long CommitTicks, long EndTicks);
     private sealed record Wait(string Type, long Tasks, long WaitMs, long SignalMs);
+    private sealed record FixtureRow(int CustomerId, string Code, string Name, string? Address,
+        string? Phone, string? TaxCode, bool IsActive);
+    private sealed record FixturePreflight(string Fixture, string Engine);
 
     private static string Connection(int schema, bool runtime) => Admission.Connection(
         schema == 21
@@ -74,6 +77,87 @@ FROM sys.dm_exec_session_wait_stats WHERE session_id=@spid ORDER BY wait_type;",
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true }));
     }
 
+    // The original C2 native correctness case deliberately leaves one committed
+    // inactive C2-NATIVE row in each database before primary writer timing.
+    // Validate the exact post-C2 business projection, not just its cardinality;
+    // row IDs are independently unique, but need not match across schemas.
+    private static void AssertPostC2Fixture(FixtureRow[] rows)
+    {
+        var expected = new Dictionary<string, FixtureRow>(StringComparer.Ordinal);
+        for (var i = 1; i <= 500; i++)
+        {
+            var code = "C2-" + i.ToString("D3", CultureInfo.InvariantCulture);
+            expected.Add(code, new(0, code, "Customer " + i.ToString(CultureInfo.InvariantCulture),
+                null, null, null, i % 10 != 0));
+        }
+        expected.Add("C2-NATIVE", new(0, "C2-NATIVE", "Updated", "Changed address", "111", "002", false));
+        Assert.Equal(501, rows.Length);
+        var ids = new HashSet<int>();
+        foreach (var row in rows)
+        {
+            Assert.True(row.CustomerId > 0 && ids.Add(row.CustomerId), "Invalid or repeated CustomerId");
+            Assert.True(expected.Remove(row.Code, out var expectedRow), "Unexpected or duplicate Customer code");
+            Assert.Equal(expectedRow, row with { CustomerId = 0 });
+        }
+        Assert.Empty(expected);
+    }
+
+    private static async Task<FixturePreflight> ReadFixturePreflight(
+        SqlConnection oracle, int round, int schema, string block, string expected)
+    {
+        var database = schema == 21 ? Baseline : Candidate;
+        string? observedDatabase = null, fingerprint = null, engine = null, failureType = null;
+        int? schemaVersions = null, fluentVersions = null;
+        FixtureRow[]? rows = null;
+        var stage = "configure-oracle";
+        var passed = false;
+        try
+        {
+            oracle.ConnectionString = Connection(schema, runtime: false);
+            stage = "open-oracle";
+            await oracle.OpenAsync(Token);
+            observedDatabase = oracle.Database;
+            Assert.Equal(database, observedDatabase);
+            stage = "fingerprint";
+            fingerprint = await SqlSchemaDefinitionFingerprint.ReadAsync(oracle, Token);
+            Assert.Equal(expected, fingerprint);
+            stage = "journals";
+            schemaVersions = await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.SchemaVersions;", Token);
+            fluentVersions = await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.FluentMigratorVersionInfo;", Token);
+            Assert.Equal(schema, schemaVersions.Value);
+            Assert.Equal(schema, fluentVersions.Value);
+            stage = "read-fixture";
+            var fixture = await Fixture(oracle);
+            rows = JsonSerializer.Deserialize<FixtureRow[]>(fixture)
+                ?? throw new InvalidOperationException("Missing Customer fixture rows.");
+            stage = "validate-fixture";
+            AssertPostC2Fixture(rows);
+            stage = "engine";
+            engine = await Admission.Scalar<string>(oracle,
+                "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'));", Token);
+            Assert.StartsWith("16.", engine);
+            stage = "complete";
+            passed = true;
+            return new(fixture, engine);
+        }
+        catch (Exception ex)
+        {
+            // Never persist exception messages or connection strings.
+            failureType = ex.GetType().FullName;
+            throw;
+        }
+        finally
+        {
+            // A failed pre-XE check is evidence of a failed precondition, not a
+            // completed diagnostic. Only synthetic fixture fields are retained.
+            Save("preflight-" + block + ".json", new { round, schema, database, observedDatabase,
+                expectedFingerprint = expected, fingerprint, schemaVersions, fluentVersions, engine,
+                stage, passed, failureType, rows,
+                sourceSha = Environment.GetEnvironmentVariable("CACHE02_REVIEW_HEAD"),
+                checkoutSha = Environment.GetEnvironmentVariable("GITHUB_SHA") });
+        }
+    }
+
     [Fact]
     public async Task AttributeCommittedCustomerUpdatesWithoutReplacingPrimaryGate()
     {
@@ -84,23 +168,15 @@ FROM sys.dm_exec_session_wait_stats WHERE session_id=@spid ORDER BY wait_type;",
 
     private static async Task Block(int round, int schema)
     {
-        await using var oracle = new SqlConnection(Connection(schema, runtime: false));
-        await oracle.OpenAsync(Token);
+        await using var oracle = new SqlConnection();
         var expected = schema == 21 ? SqlSchemaDefinitionFingerprint.Schema21 : SqlSchemaDefinitionFingerprint.Schema22;
-        Assert.Equal(expected, await SqlSchemaDefinitionFingerprint.ReadAsync(oracle, Token));
-        Assert.Equal(schema, await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.SchemaVersions;", Token));
-        Assert.Equal(schema, await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.FluentMigratorVersionInfo;", Token));
-        Assert.Equal(500, await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.Customers;", Token));
-        Assert.Equal(1, await Admission.Scalar<int>(oracle, "SELECT COUNT(*) FROM dbo.Customers WHERE Code=N'C2-500' AND IsActive=0;", Token));
-        var fixture = await Fixture(oracle);
-        var original = await Admission.Scalar<string>(oracle, "SELECT Name FROM dbo.Customers WHERE Code=N'C2-500';", Token);
-        Assert.Equal("Customer 500", original);
+        var block = $"r{round}-schema{schema}";
+        var preflight = await ReadFixturePreflight(oracle, round, schema, block, expected);
+        var fixture = preflight.Fixture;
+        var engine = preflight.Engine;
         var p0 = await Marker(oracle, "products", Token);
         var w0 = await Marker(oracle, "warehouses", Token);
         var g0 = schema == 22 ? await Marker(oracle, "customers", Token) : -1L;
-        var engine = await Admission.Scalar<string>(oracle,
-            "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'));", Token);
-        var block = $"r{round}-schema{schema}";
         // XE is intentionally attached only to this later attribution workload.
         // Capture includes the 50 warmups; DMV deltas cover the 100 measured writes.
         await using var trace = await CatalogLookupProductWriterTrace.StartAsync(
