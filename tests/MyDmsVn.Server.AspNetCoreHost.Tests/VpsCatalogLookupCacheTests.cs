@@ -81,6 +81,46 @@ public sealed class VpsCatalogLookupCacheTests
     }
 
     [Theory]
+    [InlineData(false, "products")]
+    [InlineData(true, "products")]
+    [InlineData(true, "warehouses")]
+    [InlineData(true, "products,warehouses")]
+    public void Schema22KeepsCustomerAndEmployeeUncached(bool enabled, string families)
+    {
+        var settings = Settings(coordinated: true);
+        settings["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"] = "schema22";
+        settings["MYDMSVN_CATALOG_LOOKUP_CACHE"] = enabled ? "enabled" : "disabled";
+        settings["MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES"] = families;
+        var services = new ServiceCollection();
+        services.AddVps10HostServices(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = provider.CreateScope();
+        Assert.IsType<SqlCustomerQueryService>(scope.ServiceProvider.GetRequiredService<ICustomerQueryService>());
+        Assert.IsType<SqlEmployeeQueryService>(scope.ServiceProvider.GetRequiredService<IEmployeeQueryService>());
+        Assert.Equal(enabled && families.Contains("products", StringComparison.Ordinal),
+            scope.ServiceProvider.GetRequiredService<IProductQueryService>() is CachedProductQueryService);
+        Assert.Equal(enabled && families.Contains("warehouses", StringComparison.Ordinal),
+            scope.ServiceProvider.GetRequiredService<IWarehouseQueryService>() is CachedWarehouseQueryService);
+    }
+
+    [Theory]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES", "customers")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_FAMILIES", "products,employees")]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE_SEARCH", "enabled")]
+    public void Schema22DoesNotAuthorizeUnqualifiedCacheModes(string key, string value)
+    {
+        var settings = Settings(coordinated: true);
+        settings["MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA"] = "schema22";
+        settings["MYDMSVN_CATALOG_LOOKUP_CACHE"] = "enabled";
+        settings[key] = value;
+        var services = new ServiceCollection();
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddVps10HostServices(new ConfigurationBuilder().AddInMemoryCollection(settings).Build()));
+        Assert.Empty(services);
+    }
+
+    [Theory]
+    [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "schema22")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "schema21")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA", "21")]
     [InlineData("MYDMSVN_CATALOG_LOOKUP_CACHE", "enabled")]

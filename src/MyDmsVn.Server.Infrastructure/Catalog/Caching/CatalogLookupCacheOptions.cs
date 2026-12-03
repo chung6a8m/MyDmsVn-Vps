@@ -4,7 +4,7 @@ using System.Globalization;
 namespace MyDmsVn.Server.Infrastructure.Catalog.Caching;
 
 // B3 supports only Product and Warehouse empty-search. Configuration can
-// narrow that matrix; native composition independently requires exact schema21 for Warehouse.
+// narrow that matrix; native composition independently requires exact schema21/22 for Warehouse.
 public sealed class CatalogLookupCacheOptions
 {
     public CatalogLookupCacheOptions(bool enabled, int ttlSeconds = 120, int sizeMiB = 16, string families = "products")

@@ -18,6 +18,8 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     public static readonly IReadOnlyList<string> PermissionGenerationScripts = CatalogConflictScripts.Concat(new[] { "019_SecurityAuthorizationGeneration.sql" }).ToArray();
     public static readonly IReadOnlyList<string> CatalogLookupProductGenerationScripts = PermissionGenerationScripts.Concat(new[] { "020_CatalogLookupProductGeneration.sql" }).ToArray();
     public static readonly IReadOnlyList<string> CatalogLookupWarehouseGenerationScripts = CatalogLookupProductGenerationScripts.Concat(new[] { "021_CatalogLookupWarehouseGeneration.sql" }).ToArray();
+    public static readonly IReadOnlyList<string> CatalogLookupCustomerGenerationScripts = CatalogLookupWarehouseGenerationScripts.Concat(new[] { "022_CatalogLookupCustomerGeneration.sql" }).ToArray();
+    private readonly bool _requireCustomerGeneration;
     private readonly bool _requireWarehouseGeneration;
     private readonly bool _requireCatalogLookupGeneration;
     private readonly bool _requirePermissionGeneration;
@@ -26,10 +28,11 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     private readonly string _connectionString;
     private readonly bool _acceptMasterWrites;
     private readonly bool _requireTerminalWrites;
-    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false, bool requireWarehouseGeneration = false)
+    public SqlWeb5SchemaCompatibilityChecker(string connectionString, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false, bool requireWarehouseGeneration = false, bool requireCustomerGeneration = false)
     {
-        _requireWarehouseGeneration = requireWarehouseGeneration;
-        _requireCatalogLookupGeneration = requireCatalogLookupGeneration || requireWarehouseGeneration;
+        _requireCustomerGeneration = requireCustomerGeneration;
+        _requireWarehouseGeneration = requireWarehouseGeneration || requireCustomerGeneration;
+        _requireCatalogLookupGeneration = requireCatalogLookupGeneration || _requireWarehouseGeneration;
         _requirePermissionGeneration = requirePermissionGeneration || _requireCatalogLookupGeneration;
         _requireCatalogConflict = requireCatalogConflict;
         _requireCatalogRowVersion = requireCatalogRowVersion;
@@ -41,16 +44,16 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
     {
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion, _requireCatalogConflict, _requirePermissionGeneration, _requireCatalogLookupGeneration, _requireWarehouseGeneration).ConfigureAwait(false);
+        return await CheckConnectionAsync(connection, cancellationToken, _acceptMasterWrites, _requireTerminalWrites, _requireCatalogRowVersion, _requireCatalogConflict, _requirePermissionGeneration, _requireCatalogLookupGeneration, _requireWarehouseGeneration, _requireCustomerGeneration).ConfigureAwait(false);
     }
-    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false, bool requireWarehouseGeneration = false)
+    public static async Task<SchemaCompatibilityResult> CheckConnectionAsync(SqlConnection connection, CancellationToken cancellationToken, bool acceptMasterWrites = false, bool requireTerminalWrites = false, bool requireCatalogRowVersion = false, bool requireCatalogConflict = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false, bool requireWarehouseGeneration = false, bool requireCustomerGeneration = false)
     {
         using var command = connection.CreateCommand(); command.CommandTimeout = 30;
         command.CommandText = "SELECT OBJECT_ID(N'dbo.SchemaVersions',N'U');";
         var journal = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         if (journal == null || journal == DBNull.Value)
         {
-            if (requireWarehouseGeneration || requireCatalogLookupGeneration || requirePermissionGeneration || requireCatalogConflict) return Result(SchemaCompatibilityStatus.TooOld);
+            if (requireCustomerGeneration || requireWarehouseGeneration || requireCatalogLookupGeneration || requirePermissionGeneration || requireCatalogConflict) return Result(SchemaCompatibilityStatus.TooOld);
             return await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
         }
         command.CommandText = "SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;";
@@ -59,7 +62,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 var name = reader.GetString(0); const string marker = ".Scripts.";
-                if (requireWarehouseGeneration)
+                if (requireWarehouseGeneration || requireCustomerGeneration)
                 {
                     // Exact schema21 refuses aliases, whitespace and forged prefixes.
                     const string prefix = "MyDmsVn.Server.DbMigrator.Scripts.";
@@ -71,7 +74,7 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
                 var index = name.LastIndexOf(marker, StringComparison.Ordinal);
                 scripts.Add(index < 0 ? name.Trim() : name.Substring(index + marker.Length).Trim());
             }
-        var allowed = requireWarehouseGeneration ? CatalogLookupWarehouseGenerationScripts : requireCatalogLookupGeneration ? CatalogLookupProductGenerationScripts : requirePermissionGeneration ? PermissionGenerationScripts : requireCatalogConflict ? CatalogConflictScripts : requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
+        var allowed = requireCustomerGeneration ? CatalogLookupCustomerGenerationScripts : requireWarehouseGeneration ? CatalogLookupWarehouseGenerationScripts : requireCatalogLookupGeneration ? CatalogLookupProductGenerationScripts : requirePermissionGeneration ? PermissionGenerationScripts : requireCatalogConflict ? CatalogConflictScripts : requireCatalogRowVersion ? CatalogRowVersionScripts : acceptMasterWrites || requireTerminalWrites ? TerminalWriteScripts : Scripts;
         if (scripts.Distinct(StringComparer.Ordinal).Count() != scripts.Count ||
             !scripts.Take(allowed.Count).SequenceEqual(allowed.Take(scripts.Count), StringComparer.Ordinal))
             return Result(SchemaCompatibilityStatus.UnknownHistory);
@@ -80,6 +83,12 @@ public sealed class SqlWeb5SchemaCompatibilityChecker : ISchemaCompatibilityChec
         {
             var prior = await SqlWebSchemaCompatibilityChecker.CheckConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
             return prior.IsCompatible ? Result(SchemaCompatibilityStatus.TooOld) : prior;
+        }
+        if (requireCustomerGeneration)
+        {
+            if (scripts.Count != CatalogLookupCustomerGenerationScripts.Count) return Result(SchemaCompatibilityStatus.TooOld);
+            return Result(await SqlSchemaDefinitionFingerprint.ReadCatalogLookupCustomerGenerationSchemaAsync(connection, cancellationToken).ConfigureAwait(false) != null
+                ? SchemaCompatibilityStatus.Compatible : SchemaCompatibilityStatus.Partial);
         }
         if (requireWarehouseGeneration)
         {

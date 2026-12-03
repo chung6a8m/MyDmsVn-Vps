@@ -519,7 +519,7 @@ WHERE o.is_ms_shipped=0 AND o.parent_object_id=0 AND p.permission_name IN
             return Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
         }
 
-        var customer = await NewId("INSERT dbo.Customers(Code,Name) OUTPUT INSERTED.CustomerId VALUES (@code,N'CI Customer');", "CI-CUST");
+        var customer = await NewId(CatalogBootstrapCustomerSql.InsertReturningId, "CI-CUST", "CI Customer");
         var warehouse = await NewId(CatalogBootstrapWarehouseSql.InsertReturningId, "CI-WH", "CI Warehouse");
         // Two additional independently seeded stock keys, never existing SQL
         // rows: used only by the disposable multiwarehouse/fractional-cost oracle.

@@ -102,7 +102,7 @@ try {
     $files = @(Get-ChildItem -LiteralPath $output -Recurse -File -Force | ForEach-Object {
         [ordered]@{ path = $_.FullName.Substring($output.Length + 1).Replace('\', '/'); length = $_.Length.ToString([Globalization.CultureInfo]::InvariantCulture); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     } | Sort-Object { $_.path } -CaseSensitive)
-    [ordered]@{ schemaVersion = 1; packageKind = 'MyDmsVn.LaptopTrial'; sourceSha = $SourceSha; desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 21; files = $files } |
+    [ordered]@{ schemaVersion = 1; packageKind = 'MyDmsVn.LaptopTrial'; sourceSha = $SourceSha; desktopFramework = 'net48'; desktopPlatform = 'x86'; serverFramework = 'net10.0'; databaseSchema = 22; files = $files } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $output 'package-manifest.json') -Encoding UTF8
     Import-Module (Join-Path $output 'LaptopTrial.Runtime.psm1') -Force
     $verified = Test-LaptopTrialPackage -PackageRoot $output

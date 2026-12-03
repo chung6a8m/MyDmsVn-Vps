@@ -28,7 +28,7 @@ internal sealed class CatalogLookupProductWriterTrace : IAsyncDisposable
     private CatalogLookupProductWriterTrace(SqlConnection oracle, string table, string directory)
     {
         _oracle = oracle;
-        if (table != "Products" && table != "Warehouses") throw new ArgumentOutOfRangeException(nameof(table));
+        if (table != "Products" && table != "Warehouses" && table != "Customers") throw new ArgumentOutOfRangeException(nameof(table));
         _table = table;
         _directory = Path.Combine(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")
             ?? throw new InvalidOperationException("Missing disposable CI workspace."), directory);
