@@ -58,8 +58,9 @@ class IndependentJobTests(unittest.TestCase):
         self.jobs = dict(zip(jobs[1::2], jobs[2::2]))
 
     def test_customer_has_own_bootstrap_and_no_warehouse_dependency(self):
-        retained, warehouse, customer = (self.jobs[name] for name in ("retained-sql", "warehouse-sql", "customer-sql"))
-        for job in (retained, warehouse, customer):
+        retained, warehouse, screening, customer = (self.jobs[name] for name in
+            ("retained-sql", "warehouse-sql", "customer-screening-sql", "customer-sql"))
+        for job in (retained, warehouse, screening, customer):
             self.assertNotRegex(job, r"(?m)^    needs:")
             self.assertIn("Start private throwaway SQL2022 with no persistent volume", job)
             self.assertIn("Prepare isolated ephemeral SQL2022 TLS with verified localhost cert", job)
@@ -72,29 +73,39 @@ class IndependentJobTests(unittest.TestCase):
             self.assertIn(gate, warehouse)
             self.assertNotIn(gate, retained)
             self.assertNotIn(gate, customer)
+            self.assertNotIn(gate, screening)
         self.assertIn("Locked restore and compile Warehouse SQL test graph", warehouse)
         self.assertIn("CACHE02B.1 disposable Warehouse and searched lookup screening", retained)
-        for gate in ("CatalogLookupCacheC1SqlTests", "CatalogLookupCacheC2SqlTests", "CatalogLookupCacheC3SqlTests",
-                     "CatalogLookupCacheC3BenchmarkSqlTests", "scripts/verify-cache02c1.py",
-                     "scripts/verify-cache02c2-candidate.py", "scripts/verify-cache02c3-candidate.py",
+        for gate in ("CatalogLookupCacheC1SqlTests", "scripts/verify-cache02c1.py"):
+            self.assertIn(gate, screening)
+            for job in (retained, warehouse, customer):
+                self.assertNotIn(gate, job)
+        for gate in ("CatalogLookupCacheC2SqlTests", "CatalogLookupCacheC3SqlTests",
+                     "CatalogLookupCacheC3BenchmarkSqlTests", "CatalogLookupCacheC2WriterDiagnosticsSqlTests",
+                     "scripts/verify-cache02c2-candidate.py", "scripts/verify-cache02c2-primary.py",
+                     "scripts/verify-cache02c2-writer-diagnostics.py", "scripts/verify-cache02c3-candidate.py",
                      "scripts/verify-cache02c3-benchmark.py"):
             self.assertIn(gate, customer)
-            self.assertNotIn(gate, retained)
-            self.assertNotIn(gate, warehouse)
+            for job in (retained, warehouse, screening):
+                self.assertNotIn(gate, job)
+        self.assertLess(customer.index("CatalogLookupCacheC2SqlTests"), customer.index("CatalogLookupCacheC3BenchmarkSqlTests"))
+        self.assertLess(customer.index("CatalogLookupCacheC3BenchmarkSqlTests"), customer.index("CatalogLookupCacheC2WriterDiagnosticsSqlTests"))
+        self.assertIn('test "$c2diagnostics" = 0', customer)
+        self.assertIn("cache02c2-committed-writer-diagnostics", customer)
 
     def test_aggregate_keeps_original_check_name_and_rejects_non_success(self):
         aggregate = self.jobs["ephemeral-sql"]
         self.assertIn("name: Real SQL2022 TLS / independent fresh and DbUp9-13 source oracle", aggregate)
-        self.assertIn("needs: [runner-compile, retained-sql, warehouse-sql, customer-sql]", aggregate)
+        self.assertIn("needs: [runner-compile, retained-sql, warehouse-sql, customer-screening-sql, customer-sql]", aggregate)
         self.assertIn("always()", aggregate)
         self.assertNotIn("continue-on-error:", aggregate)
         shell = aggregate.split("        run: |\n", 1)[1]
         shell = "\n".join(line[10:] for line in shell.splitlines() if line.strip())
-        keys = ("RUNNER_COMPILE_RESULT", "RETAINED_SQL_RESULT", "WAREHOUSE_SQL_RESULT", "CUSTOMER_SQL_RESULT")
-        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", ""), repeat=4):
+        keys = ("RUNNER_COMPILE_RESULT", "RETAINED_SQL_RESULT", "WAREHOUSE_SQL_RESULT", "CUSTOMER_SCREENING_SQL_RESULT", "CUSTOMER_SQL_RESULT")
+        for statuses in itertools.product(("success", "failure", "skipped", "cancelled", ""), repeat=5):
             env = dict(os.environ, **dict(zip(keys, statuses)))
             run = subprocess.run(["bash", "-c", shell], env=env, capture_output=True)
-            self.assertEqual(run.returncode == 0, statuses == ("success",)*4, statuses)
+            self.assertEqual(run.returncode == 0, statuses == ("success",)*5, statuses)
 
 
 if __name__ == "__main__":
