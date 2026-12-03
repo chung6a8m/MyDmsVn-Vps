@@ -372,7 +372,7 @@ public sealed class CatalogLookupCacheC1SqlTests
         Save("fixture", new
         {
             schema = 21,
-            engine = await Admission.Scalar<string>(oracle, "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('CustomerVersion'));", Token),
+            engine = await Admission.Scalar<string>(oracle, "SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion'));", Token),
             collation = await Admission.Scalar<string>(oracle, "SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation'));", Token),
             initialGeneration = await Markers(oracle, Token),
             customers = await FixtureRows(oracle, CatalogLookupFamily.Customers),
