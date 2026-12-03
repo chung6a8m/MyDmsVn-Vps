@@ -28,7 +28,7 @@ namespace MyDmsVn.Desktop.Tests
     internal static class GuiOwnedProcess
     {
         public const int OutputLimit = 32768;
-        private static readonly TimeSpan CleanupBudget = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan CleanupBudget = TimeSpan.FromSeconds(5);
 
 #if WEB6_SECURITY
         public static Task<GuiProcessResult> RunPairedGitAsync(ProcessStartInfo start, TimeSpan timeout,

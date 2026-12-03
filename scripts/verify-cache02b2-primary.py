@@ -134,18 +134,50 @@ def validate(d, round_number, schema, source_sha, checkout_sha, *, expected_data
             "logReuseWaitBefore": sa["logReuseWait"], "logReuseWaitAfter": sb["logReuseWait"],
             "gcCollectionsDelta": [y-x for x,y in zip(ag,bg)], "allocatedBytesDelta": allocated}
 
+def fixed_storage(d):
+    """B2 disposable writer fixtures only: exact pre-size and no growth in a block."""
+    sizes = {"ROWS": 8192, "LOG": 16384}
+    for key in ("observationBefore", "observationAfter"):
+        sql = d[key]["sql"]
+        files = indexed(sql["files"], "type")
+        require(set(files) == set(sizes) and len({v["fileId"] for v in files.values()}) == 2,
+                "B2 fixed storage inventory")
+        for kind, pages in sizes.items():
+            row = files[kind]
+            require(integer(row["fileId"]) and row["fileId"] > 0 and
+                    row["sizePages"] == pages and row["growth"] == 8192 and
+                    row["percentGrowth"] is False, "B2 uncontrolled storage or file growth")
+        require(sql["delayedDurability"] == "DISABLED", "B2 durable commit required")
+
+
+def worst_sample(d):
+    """Retain the actual maximum and its same-sample phases; no exclusion."""
+    i = max(range(COUNT), key=lambda n: d["samples"][n])
+    row, f = d["phases"][WARMUP+i], d["tickFrequency"]
+    return {"index": i, "totalMs": d["samples"][i],
+            "beginSetupMs": (row["executeTicks"]-row["beginTicks"])*1000/f,
+            "executeMs": (row["commitTicks"]-row["executeTicks"])*1000/f,
+            "commitMs": (row["endTicks"]-row["commitTicks"])*1000/f}
+
+
 def main():
     folder = Path("cache02b2")
     expected = {f"writer-r{r}-schema{s}.json" for r in range(1,4) for s in (20,21)}
     require({p.name for p in folder.glob("writer-r*-schema*.json")} == expected, "primary block inventory")
-    blocks = [validate(json.loads((folder/f"writer-r{r}-schema{s}.json").read_text(encoding="utf-8")),
-                       r,s,os.environ["CACHE02_REVIEW_HEAD"],os.environ["GITHUB_SHA"])
-              for r in range(1,4) for s in (20,21)]
+    blocks = []
+    for r in range(1,4):
+        for s in (20,21):
+            d = json.loads((folder/f"writer-r{r}-schema{s}.json").read_text(encoding="utf-8"))
+            block = validate(d,r,s,os.environ["CACHE02_REVIEW_HEAD"],os.environ["GITHUB_SHA"])
+            fixed_storage(d)
+            block["worstMeasuredSample"] = worst_sample(d)
+            blocks.append(block)
     require(len({json.dumps(b["settings"],sort_keys=True) for b in blocks}) == 1 and
             len({b["engine"] for b in blocks}) == 1, "mismatched paired database settings/engine")
     (folder/"primary-summary.json").write_text(json.dumps({
         "sourceSha": os.environ["CACHE02_REVIEW_HEAD"], "checkoutSha": os.environ["GITHUB_SHA"],
         "blocks": blocks, "measuredWrites": 2400, "warmupWrites": 300,
+        "storageProtocol": "64MiB data/128MiB log; fixed 64MiB growth enabled; no growth observed",
         "disposition": "DIAGNOSTIC_ONLY_NO_F70_WAIVER",
         "note": "Phase ticks are same-sample; wait/file/GC deltas cover entire block, not individual sample causality."
     },indent=2), encoding="utf-8")

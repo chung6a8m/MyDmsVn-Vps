@@ -97,5 +97,35 @@ class PrimaryEvidenceTests(unittest.TestCase):
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 self.validate(d)
 
+    def test_b2_fixed_storage_requires_exact_sizes_growth_and_durability(self):
+        d = self.fixture()
+        for key in ("observationBefore", "observationAfter"):
+            sql = d[key]["sql"]
+            for row in sql["files"]:
+                row.update(sizePages=8192 if row["type"] == "ROWS" else 16384,
+                           growth=8192, percentGrowth=False)
+        primary.fixed_storage(d)
+        for mutate in (lambda x: x["observationBefore"]["sql"]["files"][0].update(sizePages=1024),
+                       lambda x: x["observationAfter"]["sql"]["files"][1].update(sizePages=24576),
+                       lambda x: x["observationAfter"]["sql"]["files"][1].update(growth=1024),
+                       lambda x: x["observationAfter"]["sql"]["files"][1].update(percentGrowth=True),
+                       lambda x: x["observationBefore"]["sql"].update(delayedDurability="FORCED"),
+                       lambda x: x["observationAfter"]["sql"]["files"].append(x["observationAfter"]["sql"]["files"][0])):
+            bad = copy.deepcopy(d)
+            mutate(bad)
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                primary.fixed_storage(bad)
+
+    def test_worst_sample_reports_actual_index_and_commit_without_exclusion(self):
+        d = self.fixture()
+        d["phases"][50+117]["endTicks"] += 2
+        d["samples"][117] = 8.0
+        result = self.validate(d)
+        self.assertAlmostEqual(result["measuredPhasesMs"]["total"]["mean"], 6.005)
+        self.assertEqual(primary.worst_sample(d), dict(index=117,totalMs=8.0,
+                         beginSetupMs=1.0,executeMs=2.0,commitMs=5.0))
+        self.assertEqual(len(d["samples"]), 400)
+
+
 if __name__ == "__main__":
     unittest.main()

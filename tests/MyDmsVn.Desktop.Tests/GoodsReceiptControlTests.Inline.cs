@@ -304,7 +304,10 @@ public sealed partial class GoodsReceiptControlTests
         Assert.Equal(0, mutations);
     });
 
-    private static void Integrated(Action<Fixture, GoodsReceiptControl> action) => StaTest.Run(token =>
+    private static void Integrated(Action<Fixture, GoodsReceiptControl> action) =>
+        Integrated((fixture, control, _) => action(fixture, control), TimeSpan.FromSeconds(15));
+
+    private static void Integrated(Action<Fixture, GoodsReceiptControl, CancellationToken> action, TimeSpan timeout) => StaTest.Run(token =>
     {
         using var guard = new WinFormsTestGuard();
         using var fixture = new Fixture();
@@ -317,9 +320,9 @@ public sealed partial class GoodsReceiptControlTests
         split.SplitterDistance = 420;
         control.ActivateAsync(token).GetAwaiter().GetResult();
         control.SelectReceiptAsync(41, token).GetAwaiter().GetResult();
-        action(fixture, control);
+        action(fixture, control, token);
         Assert.Empty(guard.Exceptions);
-    }, TimeSpan.FromSeconds(15));
+    }, timeout);
 
     private static Control BeginInline(GoodsReceiptControl control, int column, int row = 1)
     {

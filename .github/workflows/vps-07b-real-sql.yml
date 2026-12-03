@@ -825,7 +825,33 @@ jobs:
           sql() {
             docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
           }
-          for db in "$fresh" "$existing" "$baseline" "$perf21"; do sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"; done
+          for db in "$fresh" "$existing" "$baseline" "$perf21"; do
+            sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+            # F75-01: prespecified storage control for the two direct-writer
+            # qualification fixtures only. Keep durable commit and growth enabled.
+            if test "$db" = "$baseline" || test "$db" = "$perf21"; then
+              sql "USE [$db]; SET NOCOUNT ON;
+                IF DB_NAME() NOT IN (N'MyDmsVnVps07bCiCache02B2Baseline',N'MyDmsVnVps07bCiCache02B2Perf21')
+                  THROW 51823,'Unexpected storage qualification database',1;
+                IF (SELECT COUNT(*) FROM sys.database_files)<>2
+                  THROW 51823,'Unexpected storage qualification files',1;
+                DECLARE @data sysname=(SELECT name FROM sys.database_files WHERE type=0),
+                        @log sysname=(SELECT name FROM sys.database_files WHERE type=1);
+                IF @data IS NULL OR @log IS NULL THROW 51823,'Missing data/log file',1;
+                DECLARE @cmd nvarchar(1000)=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@data,CHAR(39))+N', SIZE=64MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                SET @cmd=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@log,CHAR(39))+N', SIZE=128MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                IF EXISTS(SELECT 1 FROM sys.database_files WHERE
+                    size<>CASE type WHEN 0 THEN 8192 WHEN 1 THEN 16384 ELSE -1 END
+                    OR growth<>8192 OR is_percent_growth<>0)
+                  THROW 51823,'Storage provisioning mismatch',1;
+                IF EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND delayed_durability_desc<>N'DISABLED')
+                  THROW 51823,'Durable commit required',1;"
+            fi
+          done
           export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
           export MYDMSVN_CACHE02B2_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
           export MYDMSVN_CACHE02B2_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"

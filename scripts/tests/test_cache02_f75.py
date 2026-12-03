@@ -93,6 +93,20 @@ class IndependentJobTests(unittest.TestCase):
         self.assertIn('test "$c2diagnostics" = 0', customer)
         self.assertIn("cache02c2-committed-writer-diagnostics", customer)
 
+    def test_warehouse_storage_is_presized_before_migration_and_gate_is_mandatory(self):
+        warehouse = self.jobs["warehouse-sql"]
+        self.assertIn('if test "$db" = "$baseline" || test "$db" = "$perf21"; then', warehouse)
+        self.assertIn("MyDmsVnVps07bCiCache02B2Baseline',N'MyDmsVnVps07bCiCache02B2Perf21'", warehouse)
+        self.assertLess(warehouse.index("SIZE=64MB"), warehouse.index("migrate schema21 | tee"))
+        self.assertLess(warehouse.index("SIZE=128MB"), warehouse.index("migrate schema21 | tee"))
+        self.assertEqual(warehouse.count("FILEGROWTH=64MB"), 2)
+        self.assertIn("delayed_durability_desc<>N'DISABLED'", warehouse)
+        for step in ("Validate F75-01 primary untraced timing attribution",
+                     "Validate CACHE02B.2 raw writer qualification",
+                     "Preserve CACHE02B.2 raw receipts"):
+            self.assertIn("- name: " + step + "\n        if: always()", warehouse)
+        self.assertNotIn("continue-on-error:", warehouse)
+
     def test_aggregate_keeps_original_check_name_and_rejects_non_success(self):
         aggregate = self.jobs["ephemeral-sql"]
         self.assertIn("name: Real SQL2022 TLS / independent fresh and DbUp9-13 source oracle", aggregate)

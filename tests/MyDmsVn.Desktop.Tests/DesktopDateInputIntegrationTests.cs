@@ -46,7 +46,7 @@ public sealed partial class GoodsReceiptControlTests
     [InlineData("Light")]
     [InlineData("Dark")]
     public void Goods_required_date_native_characters_keep_model_until_enter(string theme)
-        => Integrated((fixture, control) =>
+        => Integrated((fixture, control, token) =>
         {
             var previous = BootstrapThemeManager.CurrentTheme;
             try
@@ -69,11 +69,11 @@ public sealed partial class GoodsReceiptControlTests
                 driver.Key(Keys.Enter);
                 Assert.Equal(new DateTime(2026, 11, 5), fixture.Editor.ReceiptDate);
                 Assert.Equal("05/11/2026", input.PendingText);
-                Console.WriteLine(UiNextNativeScaleObservation.Observe(control.FindForm()!, CancellationToken.None));
+                Console.WriteLine(UiNextNativeScaleObservation.Observe(control.FindForm()!, token));
                 Console.WriteLine("UIN_T06_GOODS_DATE_NATIVE;theme=" + theme + ";windowDpi=" + control.FindForm()!.DeviceDpi);
             }
             finally { BootstrapThemeManager.CurrentTheme = previous; }
-        });
+        }, UiNextNativeScaleObservation.StaBudget);
 
     [Fact]
     public void Required_date_keeps_raw_edit_through_state_and_blocks_save_post_and_back_until_valid()
@@ -141,6 +141,18 @@ public sealed partial class GoodsReceiptControlTests
 
 public sealed class DesktopDateInputIntegrationTests
 {
+    [Fact]
+    public void DateInputScaleObservation_reserves_child_cleanup_and_refuses_pre_canceled_launch()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(15), UiNextNativeScaleObservation.ProbeTimeout);
+        Assert.True(UiNextNativeScaleObservation.StaBudget >=
+            TimeSpan.FromSeconds(20) + UiNextNativeScaleObservation.ProbeTimeout + GuiOwnedProcess.CleanupBudget);
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        // Check cancellation before touching the Form, fixture or child launch.
+        Assert.Throws<OperationCanceledException>(() => UiNextNativeScaleObservation.Observe(null!, canceled.Token));
+    }
+
     [Fact]
     public void DateInputCorrection_Sales_required_date_step_waits_for_admitted_save()
     {
@@ -254,7 +266,7 @@ public sealed class DesktopDateInputIntegrationTests
     [InlineData("Dark")]
     public void Sales_nullable_filter_native_characters_keep_query_closed_until_apply(string theme)
     {
-        StaTest.Run(_ =>
+        StaTest.Run(token =>
         {
             using var guard = new WinFormsTestGuard();
             var previous = BootstrapThemeManager.CurrentTheme;
@@ -279,12 +291,12 @@ public sealed class DesktopDateInputIntegrationTests
                 host.CallTask("ApplyFiltersAsync");
                 Assert.Equal(new DateTime(2026, 11, 5), host.Api.Lists.Last().FromDate);
                 Assert.Equal("05/11/2026", input.PendingText);
-                Console.WriteLine(UiNextNativeScaleObservation.Observe(host.Form, CancellationToken.None));
+                Console.WriteLine(UiNextNativeScaleObservation.Observe(host.Form, token));
                 Console.WriteLine("UIN_T11_SALES_FILTER_NATIVE;theme=" + theme);
                 Assert.Empty(guard.Exceptions);
             }
             finally { BootstrapThemeManager.CurrentTheme = previous; }
-        }, TimeSpan.FromSeconds(20));
+        }, UiNextNativeScaleObservation.StaBudget);
     }
 
     [Fact]
@@ -309,7 +321,7 @@ public sealed class DesktopDateInputIntegrationTests
     [InlineData("Dark")]
     public void Sales_required_date_native_characters_keep_model_until_enter(string theme)
     {
-        StaTest.Run(_ =>
+        StaTest.Run(token =>
         {
             using var guard = new WinFormsTestGuard();
             var previous = BootstrapThemeManager.CurrentTheme;
@@ -335,12 +347,12 @@ public sealed class DesktopDateInputIntegrationTests
                 driver.Key(Keys.Enter);
                 Assert.Equal(new DateTime(2026, 11, 5), host.Editor.SaleDate);
                 Assert.Equal("05/11/2026", input.PendingText);
-                Console.WriteLine(UiNextNativeScaleObservation.Observe(host.Form, CancellationToken.None));
+                Console.WriteLine(UiNextNativeScaleObservation.Observe(host.Form, token));
                 Console.WriteLine("UIN_T06_SALES_DATE_NATIVE;theme=" + theme + ";windowDpi=" + host.Form.DeviceDpi);
                 Assert.Empty(guard.Exceptions);
             }
             finally { BootstrapThemeManager.CurrentTheme = previous; }
-        }, TimeSpan.FromSeconds(20));
+        }, UiNextNativeScaleObservation.StaBudget);
     }
 
     [Fact]
