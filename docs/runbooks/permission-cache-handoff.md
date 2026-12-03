@@ -4,17 +4,17 @@ Authority: [OWN-VPS-07](../decisions/OWN-VPS-07.md), [OWN-VPS-09](../decisions/O
 
 ## Admission and package identity
 
-Select a reviewed binary from the successful exact-SHA [Linux package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/vps-08-linux-deploy.yml) or [Windows package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/windows-laptop-trial.yml). Record full source SHA, manifest digest, SQL engine and exact schema19/20/21 fingerprint, restricted principal and CI/benchmark artifact links. Use the existing [Linux deployment](vps-08-linux-deployment.md), [database preparation](prepare-trial-database.md) and [Windows trial](laptop-product-trial.md) procedures. The Owner accepts the documented performance trade-off under OWN-VPS-09, not an unverified package. Record actual artifact identity at final review and keep exact-HEAD correctness, evidence and package gates. Never edit the extracted package or store secrets in the manifest.
+Select a reviewed binary from the successful exact-SHA [Linux package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/vps-08-linux-deploy.yml) or [Windows package workflow](https://github.com/chung6a8m/MyDmsVn-Vps/actions/workflows/windows-laptop-trial.yml). Record full source SHA, manifest digest, SQL engine and exact schema19/20/21/22 fingerprint, restricted principal and CI/benchmark artifact links. Use the existing [Linux deployment](vps-08-linux-deployment.md), [database preparation](prepare-trial-database.md) and [Windows trial](laptop-product-trial.md) procedures. The Owner accepts the documented performance trade-off under OWN-VPS-09, not an unverified package. Record actual artifact identity at final review and keep exact-HEAD correctness, evidence and package gates. Never edit the extracted package or store secrets in the manifest.
 
 ## Enable/disable on Linux
 
-Keep disabled until the exact candidate's correctness, measurement and handoff gates are verified and the operator chooses opt-in. Drain/stop the Host; verify the selected exact schema19/20/21 and maintained read-only runtime grants through the guarded tooling. The native Host requires the coordinated schema19 flags (plus the explicit Catalog generation selector for schema20/21) and validates capability/principal before listening. No migration or downgrade on startup.
+Keep disabled until the exact candidate's correctness, measurement and handoff gates are verified and the operator chooses opt-in. Drain/stop the Host; verify the selected exact schema19/20/21/22 and maintained read-only runtime grants through the guarded tooling. The native Host requires the coordinated schema19 flags (plus the explicit Catalog generation selector for schema20/21/22) and validates capability/principal before listening. No migration or downgrade on startup.
 
 Use the private systemd runtime environment (not a public example or a command line containing secrets):
 
 | Setting | Default | Opt-in |
 | --- | --- | --- |
-| MYDMSVN_PERMISSION_GENERATION_SCHEMA | deployment-specific | enabled on exact schema19, schema20 or schema21 lineage |
+| MYDMSVN_PERMISSION_GENERATION_SCHEMA | deployment-specific | enabled on exact schema19, schema20, schema21 or schema22 lineage |
 | MYDMSVN_PERMISSION_CACHE | disabled | enabled |
 | MYDMSVN_PERMISSION_CACHE_TTL_SECONDS | 300 | integer 1..3600 |
 | MYDMSVN_PERMISSION_CACHE_SIZE_MIB | 16 | integer 1..256 |
