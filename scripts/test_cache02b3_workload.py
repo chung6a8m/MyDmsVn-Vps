@@ -90,6 +90,13 @@ def recovery_fixture():
 
 
 class WorkloadVerifierTests(unittest.TestCase):
+    # Mocked CLI calls in synthetic tests must not print SQL qualification
+    # messages that could be mistaken for evidence from the real run.
+    def setUp(self):
+        output = patch("builtins.print")
+        output.start()
+        self.addCleanup(output.stop)
+
     def test_matrix_and_pair_order(self):
         cases = list(v.matrix())
         self.assertEqual(len(cases), 80)

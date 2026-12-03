@@ -1,5 +1,6 @@
 using System;
 using System.Data;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Diagnostics.Metrics;
@@ -200,16 +201,38 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (warehouseCandidate)
                 Assert.Equal(productBeforeCandidate, (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!);
         }
-        // FOR JSON at the top level returns a rowset, which may have no
-        // scalar value for an empty result. The outer SELECT below makes
-        // each snapshot one complete scalar JSON array, including [].
-        // Do not turn an unexpected NULL or invalid shape into empty evidence.
-        async Task<JsonElement> SqlJsonArray(string query, params (string Key, object Value)[] args)
+        // Evidence capture must reflect the actual SQL rowset. Both top-level
+        // FOR JSON (4c3f423) and scalar-subquery FOR JSON (8978061) returned
+        // no JSON value for an empty terminal result in real SQL CI.
+        // Read rows directly: zero successful ReadAsync calls means [],
+        // not a guessed replacement for NULL/DBNull or a query failure.
+        async Task<JsonElement> SqlRows(string query, string[] columns, params (string Key, object Value)[] args)
         {
-            var json = Assert.IsType<string>(await Sql(query, args));
-            using var document = JsonDocument.Parse(json);
-            Assert.Equal(JsonValueKind.Array, document.RootElement.ValueKind);
-            return document.RootElement.Clone();
+            await using var cmd = new SqlCommand(query, oracle);
+            foreach (var arg in args) cmd.Parameters.AddWithValue(arg.Key, arg.Value);
+            await using var reader = await cmd.ExecuteReaderAsync(token);
+            Assert.Equal(columns, Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray());
+            var rows = new List<Dictionary<string, object?>>();
+            while (await reader.ReadAsync(token))
+            {
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                for (var i = 0; i < reader.FieldCount; i++)
+                    row.Add(reader.GetName(i), reader.IsDBNull(i) ? null : reader.GetValue(i));
+                rows.Add(row);
+            }
+            Assert.False(await reader.NextResultAsync(token));
+            return JsonSerializer.SerializeToElement(rows);
+        }
+        if (warehouseCache)
+        {
+            // Exercise real SQL empty/nonempty rowsets and nullable fields
+            // before starting the mutation matrix. No synthetic receipts.
+            var empty = await SqlRows("SELECT CAST(1 AS int) AS Id WHERE 1=0;", new[] { "Id" });
+            Assert.Equal(0, empty.GetArrayLength());
+            var populated = await SqlRows("SELECT CAST(1 AS int) AS Id, CAST(NULL AS int) AS OptionalId;", new[] { "Id", "OptionalId" });
+            Assert.Equal(1, populated.GetArrayLength());
+            Assert.Equal(1, populated[0].GetProperty("Id").GetInt32());
+            Assert.Equal(JsonValueKind.Null, populated[0].GetProperty("OptionalId").ValueKind);
         }
         // Independent SQL snapshots for the synthetic Warehouse operations.
         // Emit before the corresponding assertions where possible; partial
@@ -220,18 +243,20 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             if (!warehouseCache) return;
             var marker = (long)(await Sql(markerSql))!;
             var productMarker = (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!;
-            var j = await SqlJsonArray(@"
-SELECT (SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,ResultId,
+            var j = await SqlRows(@"
+SELECT OperationId,DeploymentEpoch,ActorUserId,OperationKind,RequestTargetId,ResultId,
        CONVERT(varchar(64),PublicProof,2) AS PublicProof
-FROM dbo.MasterWriteJournal WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES);",
+FROM dbo.MasterWriteJournal WHERE OperationId=@operation;",
+                new[] { "OperationId", "DeploymentEpoch", "ActorUserId", "OperationKind", "RequestTargetId", "ResultId", "PublicProof" },
                 ("@operation", operation));
-            var t = await SqlJsonArray(@"
-SELECT (SELECT OperationId,ReasonCode,OperatorDatabaseUser
-FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation FOR JSON PATH, INCLUDE_NULL_VALUES);",
-                ("@operation", operation));
-            var a = await SqlJsonArray(@"
-SELECT (SELECT WarehouseId,Code,Name,IsActive,CONVERT(varchar(16),RowVersion,2) AS RowVersion
-FROM dbo.Warehouses WHERE WarehouseId=@id FOR JSON PATH, INCLUDE_NULL_VALUES);", ("@id", target));
+            var t = await SqlRows(@"
+SELECT OperationId,ReasonCode,OperatorDatabaseUser
+FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;",
+                new[] { "OperationId", "ReasonCode", "OperatorDatabaseUser" }, ("@operation", operation));
+            var a = await SqlRows(@"
+SELECT WarehouseId,Code,Name,IsActive,CONVERT(varchar(16),RowVersion,2) AS RowVersion
+FROM dbo.Warehouses WHERE WarehouseId=@id;",
+                new[] { "WarehouseId", "Code", "Name", "IsActive", "RowVersion" }, ("@id", target));
             WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
                 expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
                 observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
