@@ -55,7 +55,7 @@ public sealed class CatalogLookupCacheC2SqlTests
             _ => throw new ArgumentOutOfRangeException(nameof(family))
         }, Token, tx);
     private static Task<string> Fixture(SqlConnection db) => Admission.Scalar<string>(db,
-        "SELECT (SELECT CustomerId,Code,Name,Address,Phone,TaxCode,IsActive FROM dbo.Customers ORDER BY CustomerId FOR JSON PATH, INCLUDE_NULL_VALUES);", Token);
+        "SELECT (SELECT CustomerId,Code,Name,Address,Phone,TaxCode,IsActive FROM dbo.Customers WHERE Code LIKE N'C2-[0-9]%' ORDER BY CustomerId FOR JSON PATH, INCLUDE_NULL_VALUES);", Token);
 
     [Fact]
     public async Task CustomerCandidateGenerationAndNativeWriterQualification()
@@ -294,6 +294,7 @@ public sealed class CatalogLookupCacheC2SqlTests
                 Assert.Equal(count, samples.Count);
             }
         }
-        Assert.Equal(await Fixture(baseline), await Fixture(candidate));
+        Assert.Equal(fixture, await Fixture(baseline));
+        Assert.Equal(fixture, await Fixture(candidate));
     }
 }
