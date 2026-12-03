@@ -40,6 +40,8 @@ public sealed class MasterWriteCatalogRuntimeSqlTests
         var token = TestContext.Current.CancellationToken;
         Assert.False(warehouseCache && !warehouseCandidate);
         var cacheLookup = productCache || warehouseCache;
+        var recordRecovery = warehouseCache || customerCandidate;
+        var exerciseLookup = cacheLookup || customerCandidate;
         if (warehouseCandidate)
         {
             Assert.False(productGeneration);
@@ -160,20 +162,21 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             services.AddCatalogLookupMemoryCache(new(true, families: warehouseCache ? "warehouses" : "products"), runtime.ConnectionString, options => new NativeCatalogLookupCacheStorage(options)) : null;
         void WriteRecovery(object record)
         {
-            if (!warehouseCache) return;
+            if (!recordRecovery) return;
             var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")
                 ?? throw new InvalidOperationException("CI workspace required for Warehouse recovery evidence.");
-            System.IO.File.AppendAllText(System.IO.Path.Combine(workspace, "cache02b3-recovery.jsonl"),
+            if (customerCandidate) System.IO.Directory.CreateDirectory(System.IO.Path.Combine(workspace, "cache02c2"));
+            System.IO.File.AppendAllText(System.IO.Path.Combine(workspace, customerCandidate ? "cache02c2/customer-recovery.jsonl" : "cache02b3-recovery.jsonl"),
                 JsonSerializer.Serialize(record) + Environment.NewLine);
         }
         async Task AssertLookup(LiveFixture host, bool present, string? name = null)
         {
-            if (!cacheLookup) return;
+            if (!exerciseLookup) return;
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var response = await host.SendAsync("GET", prefix + "/lookup?limit=25", null);
                 var rows = (await Json(response, HttpStatusCode.OK)).GetProperty("data").EnumerateArray().ToArray();
-                if (warehouseCache)
+                if (recordRecovery)
                 {
                     var matching = rows.Where(r => r.GetProperty("code").GetString() == code).ToArray();
                     WriteRecovery(new { type = "lookup", actor, epoch, code, attempt, expectedPresent = present, expectedName = name,
@@ -246,7 +249,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
             Assert.False(await reader.NextResultAsync(token));
             return JsonSerializer.SerializeToElement(rows);
         }
-        if (warehouseCache)
+        if (recordRecovery)
         {
             // Exercise real SQL empty/nonempty rowsets and nullable fields
             // before starting the mutation matrix. No synthetic receipts.
@@ -272,7 +275,7 @@ VALUES(@session,@actor,SYSUTCDATETIME(),DATEADD(hour,2,SYSUTCDATETIME()),DATEADD
         async Task Receipt(string scenario, Guid operation, int target, int delta, int journal, int terminal,
             string expectedName, string? expectedState = null, JsonElement? resolution = null, int? status = null)
         {
-            if (!warehouseCache) return;
+            if (!recordRecovery) return;
             var marker = (long)(await Sql(markerSql))!;
             var productMarker = (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='products';"))!;
             var j = await SqlRows(@"
@@ -285,14 +288,26 @@ FROM dbo.MasterWriteJournal WHERE OperationId=@operation;",
 SELECT OperationId,ReasonCode,OperatorDatabaseUser
 FROM dbo.MasterWriteTerminalAudit WHERE OperationId=@operation;",
                 new[] { "OperationId", "ReasonCode", "OperatorDatabaseUser" }, ("@operation", operation));
-            var a = await SqlRows(@"
+            var a = await SqlRows(customerCandidate ? @"
+SELECT CustomerId,Code,Name,IsActive,RowVersion
+FROM dbo.Customers WHERE CustomerId=@id;" : @"
 SELECT WarehouseId,Code,Name,IsActive,RowVersion
 FROM dbo.Warehouses WHERE WarehouseId=@id;",
-                new[] { "WarehouseId", "Code", "Name", "IsActive", "RowVersion" }, ("@id", target));
-            WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
-                expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
-                observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
-                    journal = j, terminal = t, rows = a, resolution, status } });
+                new[] { customerCandidate ? "CustomerId" : "WarehouseId", "Code", "Name", "IsActive", "RowVersion" }, ("@id", target));
+            if (customerCandidate)
+            {
+                var warehouseMarker = (long)(await Sql("SELECT Generation FROM dbo.CatalogLookupGeneration WHERE Family='warehouses';"))!;
+                WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
+                    expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
+                    observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
+                        warehouseBefore = warehouseBeforeCandidate, warehouseMarker,
+                        journal = j, terminal = t, rows = a, resolution, status } });
+            }
+            else
+                WriteRecovery(new { type = "operation", scenario, operation, actor, epoch, code, target,
+                    expected = new { delta, journal, terminal, name = expectedName, state = expectedState },
+                    observed = new { markerBefore, marker, productBefore = productBeforeCandidate, productMarker,
+                        journal = j, terminal = t, rows = a, resolution, status } });
             // Exercise real empty and populated journal/terminal arrays in
             // the existing 11-receipt matrix; the separate raw verifier also
             // checks these counts and all original test assertions remain.
@@ -529,7 +544,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
         finally { await Sql($"ALTER TABLE dbo.MasterWriteJournal DROP CONSTRAINT [{constraint}];"); }
         await Marker(4);
         await AssertLookup(first, true, winningName);
-        if (cacheLookup)
+        if (exerciseLookup)
         {
             // Actual Kestrel response abort after the native handler has committed.
             var drop = Guid.NewGuid().ToString("N");
@@ -567,7 +582,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             var injected = 0;
             void WithCleanupFault(IServiceCollection services)
             {
-                configure!(services);
+                configure?.Invoke(services);
                 var original = services.Single(x => x.ServiceType == typeof(IUnitOfWorkFactory));
                 services.Replace(ServiceDescriptor.Scoped<IUnitOfWorkFactory>(provider =>
                     new PostCommitFaultFactory((IUnitOfWorkFactory)original.ImplementationFactory!(provider), () =>
@@ -600,7 +615,7 @@ AND OperationKind=@kind AND RequestTargetId IS NULL AND PublicProof=@proof AND R
             var cleanupResolution = (await Json(cleanupResolved, HttpStatusCode.OK)).GetProperty("data");
             await Receipt("post-commit-cleanup-resolution", cleanupId, id, 6, 1, 0, "committed cleanup failure", "COMMITTED", cleanupResolution, (int)cleanupResolved.StatusCode);
             Assert.Equal("COMMITTED", cleanupResolution.GetProperty("state").GetString());
-            if (warehouseCache)
+            if (recordRecovery)
             {
                 // Check all emitted SQL rowversions against the actual HTTP
                 // versions at the corresponding committed state, including
