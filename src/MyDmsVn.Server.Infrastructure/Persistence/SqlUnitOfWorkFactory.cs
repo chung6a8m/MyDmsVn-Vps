@@ -131,6 +131,25 @@ internal sealed class SqlUnitOfWork : IUnitOfWork, ISqlExecutionContext
         transaction.Dispose();
     }
 
+    // Historical Security procedures roll back the enclosing transaction before rethrowing 51030.
+    // A detached SqlTransaction cannot be rolled back twice. Verify the same open SQL session
+    // has no transaction before allowing a fresh certifying unit of work.
+    internal async Task ConfirmRevisionRollbackAsync(CancellationToken token)
+    {
+        EnsureState(UnitOfWorkState.ActiveTransaction, nameof(ConfirmRevisionRollbackAsync));
+        if (_transaction is not Microsoft.Data.SqlClient.SqlTransaction { Connection: null } completed)
+        {
+            Rollback();
+            return;
+        }
+        using var command = SqlRead.Command(_connection, null, "SELECT CASE WHEN @@TRANCOUNT=0 AND XACT_STATE()=0 THEN 1 ELSE 0 END;");
+        if (!Equals(await command.ExecuteScalarAsync(token).ConfigureAwait(false), 1))
+            throw new InvalidOperationException("Security revision rollback could not be confirmed.");
+        _transaction = null;
+        State = UnitOfWorkState.RolledBack;
+        completed.Dispose();
+    }
+
     public void Rollback()
     {
         EnsureState(UnitOfWorkState.ActiveTransaction, nameof(Rollback));

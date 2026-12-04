@@ -14,6 +14,10 @@ public static class SecurityWriteProtocol
         "Security.User.Import", "Security.Role.Import"
     });
 
+    public const string ConflictCode = "Security.RevisionConflict";
+    public const string ConflictCasePrefix = "security-conflict-";
+    public static bool IsVersionedMutation(string kind) => Scope(kind)?.RequiresTarget == true;
+
     public static string? MutationKind(int target, int operation)
     {
         var subject = target switch { 0 => "User", 1 => "Role", _ => null };

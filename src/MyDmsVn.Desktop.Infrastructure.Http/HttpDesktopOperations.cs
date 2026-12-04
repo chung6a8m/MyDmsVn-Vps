@@ -52,7 +52,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 if (record == null) return null;
                 return new DesktopPendingWriteInfo(record.OperationId, record.ActorUserId,
                     record.Protocol, record.Kind, record.Method, record.Route, record.TargetId,
-                    record.DeploymentEpoch, record.Fingerprint, record.CreatedUtc);
+                    record.DeploymentEpoch, record.Fingerprint, record.CreatedUtc, record.RelatedRoleId);
             }
         }
 
@@ -215,7 +215,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     headers.ContainsKey(CatalogRowVersion.Header) &&
                     result.Error?.Code == CatalogRowVersion.ConflictCode)
                 {
-                    if (await TryResolveCatalogConflictAsync(record, generation, token).ConfigureAwait(false))
+                    if (await TryResolveRevisionConflictAsync(record, CatalogRowVersion.ConflictCode, generation, token).ConfigureAwait(false))
                         return ApiResponse<T>.Failure(new ApiError(ApiStatusCode.Conflict,
                             CatalogRowVersion.ConflictCode,
                             "This record has changed. Nothing was saved by this operation. Your edits are retained; reload the record and review before saving a new intent.",
@@ -225,6 +225,12 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                         "The server reported a Catalog version conflict, but its terminal certificate was not verified. Your editor remains unchanged; check the pending operation before saving.",
                         correlationId: record.OperationId));
                 }
+                if (record.Protocol == MasterWriteProtocol.Version && SecurityWriteProtocol.IsVersionedMutation(record.Kind) &&
+                    result.Error?.Code == SecurityWriteProtocol.ConflictCode &&
+                    await TryResolveRevisionConflictAsync(record, SecurityWriteProtocol.ConflictCode, generation, token).ConfigureAwait(false))
+                    return ApiResponse<T>.Failure(new ApiError(ApiStatusCode.Conflict, SecurityWriteProtocol.ConflictCode,
+                        "The Security assignment changed. Reload and review before submitting a new change.",
+                        correlationId: result.Error.CorrelationId));
                 return Unknown<T>(record);
             }
             Clear(record); // no silent success if the file cannot be removed
@@ -329,15 +335,17 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     fresh.DecidedAtUtc != certificate.DecidedAtUtc || fresh.RejectionCode != certificate.RejectionCode || !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
                 if (master && !await RefreshMasterWriteBaselineAsync(record, generation, cancellationToken,
-                    fresh.RejectionCode == CatalogRowVersion.ConflictCode).ConfigureAwait(false))
+                    fresh.RejectionCode).ConfigureAwait(false))
                     return new DesktopWriteRecoveryResult("UNKNOWN",
                         "The certificate matched, but the current authorized baseline could not be loaded. The write remains fenced.");
-                if (!TryClearForSession(record, generation)) return MasterWriteUnknown();
+                if (!TryClearForSession(record, generation, cancellationToken)) return MasterWriteUnknown();
                 _lastCertificate = null;
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "CertifiedNotExecuted");
                 return new DesktopWriteRecoveryResult("NOT_EXECUTED",
                     fresh.RejectionCode == CatalogRowVersion.ConflictCode
                         ? "The original Catalog edit was rejected because the row version changed. Reload and review the record before a new save."
+                        : fresh.RejectionCode == SecurityWriteProtocol.ConflictCode
+                        ? "The Security assignment changed. Review current assignments before submitting a new change."
                         : "The original intent is certified NOT_EXECUTED. Continue from current data with a new command.",
                     true, fresh.CaseId, master ? record.Kind : null, master ? (int?)record.TargetId : null,
                     rejectionCode: fresh.RejectionCode);
@@ -356,6 +364,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             return new DesktopWriteRecoveryResult("NOT_EXECUTED",
                 certificate.RejectionCode == CatalogRowVersion.ConflictCode
                     ? "The server durably rejected the stale Catalog version. Confirm the certificate and reload the record before a new save."
+                    : certificate.RejectionCode == SecurityWriteProtocol.ConflictCode
+                    ? "The server rejected the stale Security revision. Confirm the certificate to load current assignments for review."
                     : "The server recorded an audited NOT_EXECUTED certificate. Confirm it to continue from current data.",
                 false, certificate.CaseId, certificate: certificate);
         }
@@ -371,23 +381,39 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (!Absent(data["rejectionCode"]))
             {
                 if (pending.Protocol != MasterWriteProtocol.Version || !pending.TargetId.HasValue ||
-                    pending.Method != "PUT" || !CatalogRowVersion.IsVersionedMutation(pending.Kind) ||
-                    data["rejectionCode"]?.Type != JTokenType.String ||
-                    (string?)data["rejectionCode"] != CatalogRowVersion.ConflictCode ||
-                    (string?)terminal["caseId"] != "rv-conflict-" + pending.OperationId)
-                    return null;
-                rejectionCode = CatalogRowVersion.ConflictCode;
+                    data["rejectionCode"]?.Type != JTokenType.String) return null;
+                rejectionCode = (string?)data["rejectionCode"];
+                if (rejectionCode == CatalogRowVersion.ConflictCode)
+                {
+                    if (pending.Method != "PUT" || !CatalogRowVersion.IsVersionedMutation(pending.Kind) ||
+                        (string?)terminal["caseId"] != "rv-conflict-" + pending.OperationId) return null;
+                }
+                else if (rejectionCode == SecurityWriteProtocol.ConflictCode)
+                {
+                    var scope = SecurityWriteProtocol.Scope(pending.Kind);
+                    if (scope?.RequiresTarget != true || pending.Method != scope.Method || pending.Route != scope.Route ||
+                        (string?)terminal["caseId"] != SecurityWriteProtocol.ConflictCasePrefix + pending.OperationId) return null;
+                }
+                else return null;
             }
+            else if (pending.Protocol == MasterWriteProtocol.Version && SecurityWriteProtocol.IsVersionedMutation(pending.Kind) &&
+                (string?)terminal["caseId"] == SecurityWriteProtocol.ConflictCasePrefix + pending.OperationId)
+                return null;
             return new DesktopWriteCertificate(pending, (string)terminal["decisionId"]!,
                 (string)terminal["caseId"]!, (string)terminal["decidedAtUtc"]!, generation, rejectionCode);
         }
 
-        private bool TryClearForSession(HttpPendingWriteRecord record, long generation)
+        private bool TryClearForSession(HttpPendingWriteRecord record, long generation, CancellationToken token)
         {
             try
             {
-                if (!_session.TryRunForCurrent(generation, () => _store.Clear(record))) return false;
+                if (!_session.TryRunForCurrent(generation, () =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    _store.Clear(record);
+                })) return false;
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
             catch (Exception error) when (error is InvalidOperationException || error is IOException ||
                 error is UnauthorizedAccessException || error is CryptographicException) { return false; }
             NotifyPendingCleared();
@@ -400,7 +426,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             record.OperationId == pending.OperationId && record.ActorUserId == pending.ActorUserId &&
             record.Protocol == pending.Protocol && record.Kind == pending.Kind &&
             record.Method == pending.Method && record.Route == pending.Route &&
-            record.TargetId == pending.TargetId && record.DeploymentEpoch == pending.DeploymentEpoch &&
+            record.RelatedRoleId == pending.RelatedRoleId && record.TargetId == pending.TargetId && record.DeploymentEpoch == pending.DeploymentEpoch &&
             record.Fingerprint == pending.Fingerprint && record.CreatedUtc == pending.CreatedUtc;
 
         private async Task<DesktopWriteRecoveryResult> ReadbackAsync(

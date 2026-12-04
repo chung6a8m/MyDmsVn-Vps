@@ -9,7 +9,7 @@ namespace MyDmsVn.Desktop.Application
     {
         public DesktopPendingWriteInfo(string operationId, int actorUserId, string protocol,
             string kind, string method, string route, long? targetId,
-            string? deploymentEpoch, string fingerprint, DateTime createdUtc)
+            string? deploymentEpoch, string fingerprint, DateTime createdUtc, int? relatedRoleId = null)
         {
             OperationId = operationId;
             ActorUserId = actorUserId;
@@ -18,6 +18,7 @@ namespace MyDmsVn.Desktop.Application
             Method = method;
             Route = route;
             TargetId = targetId;
+            RelatedRoleId = relatedRoleId;
             DeploymentEpoch = deploymentEpoch;
             Fingerprint = fingerprint;
             CreatedUtc = createdUtc;
@@ -30,6 +31,7 @@ namespace MyDmsVn.Desktop.Application
         public string Method { get; }
         public string Route { get; }
         public long? TargetId { get; }
+        public int? RelatedRoleId { get; }
         public string? DeploymentEpoch { get; }
         public string Fingerprint { get; }
         public DateTime CreatedUtc { get; }

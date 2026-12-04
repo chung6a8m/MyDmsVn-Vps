@@ -22,12 +22,16 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         public string Method { get; set; } = "";
         public string Route { get; set; } = "";
         public long? TargetId { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? RelatedRoleId { get; set; }
         public string? DeploymentEpoch { get; set; }
         public string Fingerprint { get; set; } = "";
         public DateTime CreatedUtc { get; set; }
 
         public void Validate()
         {
+            if (RelatedRoleId.HasValue && (Kind != "Security.User.SetMembership" || RelatedRoleId <= 0))
+                throw new InvalidOperationException("Desktop.PendingIntentInvalid");
             if (Version != 1 || ActorUserId <= 0 ||
                 !Guid.TryParseExact(OperationId, "D", out var key) ||
                 key.ToString("D") != OperationId ||
@@ -239,7 +243,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     stored.OperationId != expected.OperationId || stored.Fingerprint != expected.Fingerprint ||
                     stored.ActorUserId != expected.ActorUserId || stored.Protocol != expected.Protocol ||
                     stored.Kind != expected.Kind || stored.Method != expected.Method || stored.Route != expected.Route ||
-                    stored.TargetId != expected.TargetId || stored.DeploymentEpoch != expected.DeploymentEpoch ||
+                    stored.TargetId != expected.TargetId || stored.RelatedRoleId != expected.RelatedRoleId || stored.DeploymentEpoch != expected.DeploymentEpoch ||
                     stored.CreatedUtc != expected.CreatedUtc)
                     throw new InvalidOperationException("Desktop.PendingWriteChanged");
                 _beforeClearDelete?.Invoke();

@@ -24,12 +24,13 @@ public sealed class MasterWriteIntent(MasterWriteIdentity identity, Guid session
 }
 
 public sealed class MasterWriteResult(string kind, int? targetId, int? resultId,
-    MasterWriteSecurityResult? security = null, WebOperationTerminalDecision? terminal = null, bool catalogConflict = false)
+    MasterWriteSecurityResult? security = null, WebOperationTerminalDecision? terminal = null, bool catalogConflict = false, bool securityConflict = false)
 {
     public string Kind { get; } = kind;
     public int? TargetId { get; } = targetId;
     public int? ResultId { get; } = resultId;
     public WebOperationTerminalDecision? Terminal { get; } = terminal;
+    public bool SecurityConflict { get; } = securityConflict;
     public bool CatalogConflict { get; } = catalogConflict;
     public MasterWriteSecurityResult? Security { get; } = security;
 }
@@ -54,6 +55,12 @@ public interface IMasterWriteJournal
 }
 
 // Kept separate so historical journal test doubles and schema14..17 retain their contract.
+public interface ISecurityConflictJournal
+{
+    Task<bool> TryRecordConflictAsync(MasterWriteIntent intent, int actor, long expected, int? related,
+        long? relatedExpected, CancellationToken token);
+}
+
 public interface ICatalogConflictJournal
 {
     Task<bool> TryCompleteCatalogConflictAsync(MasterWriteIntent intent, int actor, byte[] expected, CancellationToken token);

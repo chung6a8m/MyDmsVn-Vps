@@ -12,9 +12,10 @@ public sealed class SqlWebRuntimePrincipalValidator : IRuntimeSqlPrincipalValida
     private readonly bool _requireResolution;
     private readonly bool _requireDesktopApi;
     private readonly bool _requireCatalogLookupGeneration;
+    private readonly bool _requireSecurityConflict;
     private readonly bool _requirePermissionGeneration;
-    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false)
-    { _requireCatalogLookupGeneration = requireCatalogLookupGeneration; _requirePermissionGeneration = requirePermissionGeneration || requireCatalogLookupGeneration; _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
+    public SqlWebRuntimePrincipalValidator(bool requireJournal = true, bool requireResolution = false, bool requireDesktopApi = false, bool requirePermissionGeneration = false, bool requireCatalogLookupGeneration = false, bool requireSecurityConflict = false)
+    { _requireSecurityConflict = requireSecurityConflict; _requireCatalogLookupGeneration = requireCatalogLookupGeneration; _requirePermissionGeneration = requirePermissionGeneration || requireCatalogLookupGeneration; _requireJournal = requireJournal || requireResolution; _requireResolution = requireResolution; _requireDesktopApi = requireDesktopApi; }
     private const string MissingPermissionSql = @"SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),N'DATABASE',N'VIEW DEFINITION'),0)<>1 OR EXISTS (
 SELECT 1 FROM (VALUES (N'Users',N'SELECT'),
 (N'Roles',N'SELECT'),
@@ -241,6 +242,16 @@ THEN 1 ELSE 0 END;");
                     if (Convert.ToInt32(await conflictGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
                         throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
                             "Catalog conflict terminal procedure requires restricted execute authority.");
+                }
+                if (_requireSecurityConflict)
+                {
+                    elevated = ReplaceExactlyOnce(elevated, "N'CommitMasterWrite'))))",
+                        "N'RecordSecurityRevisionConflict',N'CommitMasterWrite'))))");
+                    using var conflictGrant = SqlRead.Command(connection, null,
+                        "SELECT ISNULL(HAS_PERMS_BY_NAME(N'dbo.RecordSecurityRevisionConflict',N'OBJECT',N'EXECUTE'),0);");
+                    if (Convert.ToInt32(await conflictGrant.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
+                        throw new DesktopStartupException("Security.WebRuntimePrincipalUnderprivileged",
+                            "Security conflict terminal procedure requires restricted execute authority.");
                 }
                 using var secure = SqlRead.Command(connection, null, "SELECT OBJECT_ID(N'dbo.CommitMasterWriteSecurity',N'P');");
                 if (await secure.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int)

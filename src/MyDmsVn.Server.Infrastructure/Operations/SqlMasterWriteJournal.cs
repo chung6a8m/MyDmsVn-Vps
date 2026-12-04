@@ -14,7 +14,7 @@ namespace MyDmsVn.Server.Infrastructure.Operations;
 
 public sealed class SqlMasterWriteJournal(
     ISqlExecutionContext context, ICurrentUserAccessor current, IPermissionRegistry registry,
-    SuperuserIdentityPolicy? superuser = null) : IMasterWriteJournal, ICatalogConflictJournal
+    SuperuserIdentityPolicy? superuser = null) : IMasterWriteJournal, ICatalogConflictJournal, ISecurityConflictJournal
 {
     private MasterWriteIntent? _admitted;
     private int _actor;
@@ -125,6 +125,29 @@ public sealed class SqlMasterWriteJournal(
         return true;
     }
 
+    public async Task<bool> TryRecordConflictAsync(MasterWriteIntent intent, int actor, long expected,
+        int? related, long? relatedExpected, CancellationToken token)
+    {
+        using (var available = SqlRead.Command(context.Connection, context.Transaction,
+            "SELECT OBJECT_ID(N'dbo.RecordSecurityRevisionConflict',N'P');"))
+            if (await available.ExecuteScalarAsync(token).ConfigureAwait(false) is not int) return false;
+        await AdmitAsync(intent, actor, token).ConfigureAwait(false);
+        await AuthorizeAsync(actor, intent.Identity.Kind, token).ConfigureAwait(false);
+        var parameters = CompletionParameters(intent, actor, intent.Identity.TargetId!.Value)
+            .Where(p => p.ParameterName != "@result").Concat(new[]
+            {
+                SqlRead.P("@expected", SqlDbType.BigInt, expected),
+                SqlRead.P("@related", SqlDbType.Int, related),
+                SqlRead.P("@relatedExpected", SqlDbType.BigInt, relatedExpected),
+                SqlRead.P("@session", SqlDbType.UniqueIdentifier, intent.SessionId),
+                SqlRead.P("@decision", SqlDbType.UniqueIdentifier, Guid.NewGuid())
+            }).ToArray();
+        using var command = SqlRead.Command(context.Connection, context.Transaction,
+            "EXEC dbo.RecordSecurityRevisionConflict @operation,@epoch,@actor,@kind,@target,@proof,@expected,@related,@relatedExpected,@session,@decision;", parameters);
+        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        return true;
+    }
+
     public async Task CompleteSecurityAsync(MasterWriteIntent intent, int actor, int resultId, MasterWriteSecurityResult result, CancellationToken token)
     {
         if (_intentDigest == null) throw new WebOperationException("Operation.ResultUnavailable");
@@ -201,7 +224,10 @@ WHERE OperationId=@operation AND DeploymentEpoch=@epoch AND ActorUserId=@actor A
                 r.GetGuid(2), r.GetString(3), DateTime.SpecifyKind(r.GetDateTime(4), DateTimeKind.Utc)),
                 catalogConflict: r.GetString(5) == CatalogRowVersion.TerminalReason &&
                     CatalogRowVersion.IsVersionedMutation(r.GetString(0)) && !r.IsDBNull(1) &&
-                    r.GetString(3) == "rv-conflict-" + id.ToString("D")),
+                    r.GetString(3) == "rv-conflict-" + id.ToString("D"),
+                securityConflict: r.GetString(5) == SecurityWriteProtocol.ConflictCode &&
+                    SecurityWriteProtocol.IsVersionedMutation(r.GetString(0)) && !r.IsDBNull(1) &&
+                    r.GetString(3) == SecurityWriteProtocol.ConflictCasePrefix + id.ToString("D")),
             token).ConfigureAwait(false);
         if (result == null) throw new WebOperationException("Operation.NotObserved");
         await AuthorizeAsync(actor, result.Kind, token).ConfigureAwait(false);

@@ -91,6 +91,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 if (!_session.IsCurrent(generation)) return HttpDesktopTransport.SessionChanged<T>();
 
                 var record = NewRecord(actor, MasterWriteProtocol.Version, kind, method, route, target, epoch, proof);
+                if (kind == "Security.User.SetMembership" && body is MyDmsVn.Contracts.Security.SecurityAdministrationMutationRequest membership)
+                    record.RelatedRoleId = membership.RelatedId;
                 if (!Persist(record)) return Fail<T>("Operation.PersistenceUnavailable",
                     "The pending intent could not be preserved; the write was not dispatched.");
                 headers["Idempotency-Key"] = record.OperationId;
@@ -128,7 +130,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     !ValidMasterWriteOutcome(record.Kind, data["security"]) || !_session.IsCurrent(generation))
                     return MasterWriteUnknown();
 
-                if (!TryClearForSession(record, generation)) return MasterWriteUnknown();
+                if (!TryClearForSession(record, generation, token)) return MasterWriteUnknown();
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "JournalCommitted");
                 return new DesktopWriteRecoveryResult("COMMITTED",
                     "The server confirmed result ID " + resultId.ToString(CultureInfo.InvariantCulture) +
@@ -182,7 +184,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         // Called while SendMasterWriteAsync owns the operation gate. Never
         // recursively enter CheckAsync and never send a second mutation.
-        private async Task<bool> TryResolveCatalogConflictAsync(HttpPendingWriteRecord record,
+        private async Task<bool> TryResolveRevisionConflictAsync(HttpPendingWriteRecord record, string reason,
             long generation, CancellationToken token)
         {
             try
@@ -193,11 +195,11 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     return false;
                 var (data, _) = await ReadMasterWriteAsync(record, generation, token).ConfigureAwait(false);
                 var certificate = ReadCertificate(snapshot, data, generation);
-                if (certificate?.RejectionCode != CatalogRowVersion.ConflictCode ||
-                    !await RefreshMasterWriteBaselineAsync(record, generation, token, true).ConfigureAwait(false) ||
-                    !TryClearForSession(record, generation))
+                if (certificate?.RejectionCode != reason ||
+                    !await RefreshMasterWriteBaselineAsync(record, generation, token, reason).ConfigureAwait(false) ||
+                    !TryClearForSession(record, generation, token))
                     return false;
-                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "CertifiedCatalogConflict");
+                HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, reason == CatalogRowVersion.ConflictCode ? "CertifiedCatalogConflict" : "CertifiedSecurityConflict");
                 return true;
             }
             catch (Exception error) when (error is JsonException || error is ArgumentException ||
@@ -210,8 +212,9 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         }
 
         private async Task<bool> RefreshMasterWriteBaselineAsync(HttpPendingWriteRecord record,
-            long generation, CancellationToken token, bool requireCatalogVersion = false)
+            long generation, CancellationToken token, string? rejectionCode = null)
         {
+            bool requireCatalogVersion = rejectionCode == CatalogRowVersion.ConflictCode;
             var route = record.Route;
             if (record.Kind.StartsWith("Security.User.", StringComparison.Ordinal)) route = "/api/v1/security/users";
             else if (record.Kind.StartsWith("Security.Role.", StringComparison.Ordinal)) route = "/api/v1/security/roles";
@@ -222,9 +225,13 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             {
                 if (read.Data is not JArray subjects) return false;
                 var idField = record.Kind.StartsWith("Security.User.", StringComparison.Ordinal) ? "userId" : "roleId";
-                return !record.TargetId.HasValue || subjects.OfType<JObject>().Any(subject =>
-                    MatchesMasterWriteTarget(subject[idField], record.TargetId) &&
-                    subject["assignmentRevision"]?.Type == JTokenType.Integer);
+                if (record.TargetId.HasValue && !HasSecurityBaseline(subjects, idField, record.TargetId)) return false;
+                if (rejectionCode != SecurityWriteProtocol.ConflictCode || record.Kind != "Security.User.SetMembership") return true;
+                if (!record.RelatedRoleId.HasValue) return false;
+                var roles = await _transport.SendAsync<JToken>(HttpMethod.Get, "/api/v1/security/roles", null,
+                    token, generation).ConfigureAwait(false);
+                return roles.IsSuccess && _session.IsCurrent(generation) && roles.Data is JArray rows &&
+                    HasSecurityBaseline(rows, "roleId", record.RelatedRoleId);
             }
             return read.Data is JObject catalog && (record.TargetId.HasValue
                 ? MatchesMasterWriteTarget(catalog["id"], record.TargetId) &&
@@ -232,6 +239,10 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                         CatalogRowVersion.TryDecode((string?)catalog["rowVersion"], out _)))
                 : !requireCatalogVersion && catalog["items"] is JArray);
         }
+
+        private static bool HasSecurityBaseline(JArray rows, string idField, long? id) =>
+            rows.OfType<JObject>().Any(row => MatchesMasterWriteTarget(row[idField], id) &&
+                row["assignmentRevision"]?.Type == JTokenType.Integer && (long?)row["assignmentRevision"] >= 0);
 
         private static bool ValidMasterWriteOutcome(string kind, JToken? outcome)
         {
