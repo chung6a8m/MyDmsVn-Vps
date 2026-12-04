@@ -91,7 +91,7 @@ counts = {k: len(entries) for k, entries in results.items()}
 # Frozen at VPS-06A baseline main ba1c0049; intentional production handler
 # changes require a reviewed inventory rebaseline, not silent drift.
 # Catalog write commands include the shared CatalogWriteCommand base and its concrete derivatives.
-expected = {
+frozen_expected = {
     "handler_symbols": 139,
     "request_derivations": 65,
     "pipeline_behaviors": 3,
@@ -99,6 +99,30 @@ expected = {
     "sender_calls": 503,
     "registration_calls": 102,
 }
+# Product resilience adds real-SQL credential revocation coverage using generated
+# Mediator. Keep that test in the lexical scan and pin its exact contribution so
+# it cannot change, or compensate for drift in the pre-existing frozen inventory.
+reviewed_test_additions = {
+    "tests/MyDmsVn.Server.AspNetCoreHost.Tests/CredentialResetSqlTests.cs": {
+        "handler_symbols": 0,
+        "request_derivations": 0,
+        "pipeline_behaviors": 0,
+        "sender_interfaces": 1,
+        "sender_calls": 3,
+        "registration_calls": 1,
+    },
+}
+expected = frozen_expected.copy()
+for relative, addition in reviewed_test_additions.items():
+    actual_addition = {
+        key: sum(entry["path"] == relative for entry in entries)
+        for key, entries in results.items()
+    }
+    assert actual_addition == addition, (
+        f"Reviewed test inventory drift in {relative}: expected {addition}; actual {actual_addition}"
+    )
+    for key, count in addition.items():
+        expected[key] += count
 assert counts == expected, f"MediatR source inventory drift: expected {expected}; actual {counts}"
 report = {
     "schemaVersion": 1,
