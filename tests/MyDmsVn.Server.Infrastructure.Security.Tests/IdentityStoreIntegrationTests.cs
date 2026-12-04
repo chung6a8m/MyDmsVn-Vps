@@ -83,6 +83,7 @@ namespace MyDmsVn.Server.Infrastructure.IntegrationTests
                 var replacement = new PasswordReplacement(
                     userId,
                     "old-hash",
+                    string.Empty,
                     "BCrypt",
                     "new-hash",
                     string.Empty,

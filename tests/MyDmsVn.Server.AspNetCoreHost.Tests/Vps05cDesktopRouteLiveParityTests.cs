@@ -1219,7 +1219,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             return Task.FromResult<CurrentUser?>(!Revoked && sessionId == Guid.Parse("11111111-1111-4111-8111-111111111111") && userId == 1
                 ? CurrentUser.Authenticated(1, "authoritative-alice", "Authoritative Alice", true) : null);
         }
-        public Task<WebAuthSessionToken?> IssueAsync(int userId, CancellationToken token) =>
+        public Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken token) =>
             ControlFailure == "VPS01-AUTH-LOGIN" ? throw new InvalidOperationException("secret SQL connection") :
                 Task.FromResult<WebAuthSessionToken?>(Token("22222222-2222-4222-8222-222222222222"));
         public Task<WebAuthSessionToken?> RotateAsync(string refreshToken, CancellationToken token) =>

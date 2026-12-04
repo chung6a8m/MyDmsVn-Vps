@@ -41,9 +41,10 @@ public sealed class AuthController(IMediator mediator, IWebAuthSessionStore sess
         if (!NoQueryOrTokenHeaders()) return Invalid();
         if (!Admit("login", UsernameNormalizer.Normalize(credentials.Username)))
             return await Throttled(cancellationToken).ConfigureAwait(false);
-        var result = await mediator.Send(new LoginCommand(credentials.Username, credentials.Password), cancellationToken).ConfigureAwait(false);
+        var login = new LoginCommand(credentials.Username, credentials.Password);
+        var result = await mediator.Send(login, cancellationToken).ConfigureAwait(false);
         if (result.IsError) return Mapped(ApiResponseMapper.Map(result, null, correlation.CorrelationId));
-        var session = await sessions.IssueAsync(result.Value.UserId, cancellationToken).ConfigureAwait(false);
+        var session = await sessions.IssueAsync(login.GetVerifiedCredential(), cancellationToken).ConfigureAwait(false);
         return session == null ? AuthenticationRequired() : Authenticated(session);
     }
 

@@ -251,7 +251,7 @@ public static class SchemaCompatibilityPolicy
         return false;
     }
 
-    private static string NormalizeScriptName(string scriptName)
+    internal static string NormalizeScriptName(string scriptName)
     {
         if (string.IsNullOrWhiteSpace(scriptName))
         {

@@ -150,7 +150,7 @@ AND ISNULL(IS_ROLEMEMBER(N'db_owner'),0)=0 THEN 1 ELSE 0 END;", runtime))
         var account = await store.FindByNormalizedUsernameAsync("CACHE01-PRESERVED", token);
         Assert.NotNull(account);
         var before = await Generation(runtime, token);
-        var replacement = new PasswordReplacement(account!.UserId, account.PasswordHash, account.PasswordAlgorithm,
+        var replacement = new PasswordReplacement(account!.UserId, account.PasswordHash, account.PasswordSalt, account.PasswordAlgorithm,
             "replaced", "test", "test", DateTime.UtcNow);
         Assert.True(await store.TryReplacePasswordAsync(replacement, token));
         Assert.Equal(before + 1, await Generation(runtime, token));

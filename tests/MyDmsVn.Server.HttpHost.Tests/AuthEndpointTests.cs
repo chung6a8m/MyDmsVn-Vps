@@ -40,6 +40,9 @@ public sealed class AuthEndpointTests
         var header = JObject.Parse(Encoding.UTF8.GetString(Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(token.Split('.')[0])));
         Assert.Equal("active", (string?)header["kid"]);
         var claims = JObject.Parse(Encoding.UTF8.GetString(Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(token.Split('.')[1])));
+        Assert.Equal(new[] { "displayName", "userId", "username" }, ((JObject)data["user"]!).Properties().Select(p => p.Name).OrderBy(x => x));
+        Assert.DoesNotContain("credential", claims.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("test-hash", claims.ToString(), StringComparison.Ordinal);
         Assert.Null(claims["permissions"]);
         Assert.Null(claims["username"]);
         var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
@@ -501,7 +504,7 @@ internal sealed class AuthState : IWebAuthSessionStore, IUserStore, IPermissionS
     public Task<UserAccount?> FindByNormalizedUsernameAsync(string name, CancellationToken cancellationToken)
     { CredentialLookups++; return Task.FromResult(name == "ALICE" || name == "DISABLED" ? new UserAccount(1, "alice", "ALICE", "Alice", name == "ALICE", "test-hash", "", "test") : null); }
     public Task<bool> TryReplacePasswordAsync(PasswordReplacement replacement, CancellationToken cancellationToken) => throw new NotSupportedException();
-    public Task<WebAuthSessionToken?> IssueAsync(int userId, CancellationToken cancellationToken)
+    public Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken cancellationToken)
     { Issues++; if (FailIssue) throw new InvalidOperationException("secret SQL connection"); return Task.FromResult<WebAuthSessionToken?>(Token(AuthFixture.InitialRefresh)); }
     public Task<WebAuthSessionToken?> RotateAsync(string refreshToken, CancellationToken cancellationToken)
     { Rotations++; if (FailRotate) throw new InvalidOperationException("secret SQL connection"); return Task.FromResult<WebAuthSessionToken?>(Revoked ? null : Token(AuthFixture.ChildRefresh)); }

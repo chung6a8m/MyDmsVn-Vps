@@ -70,12 +70,17 @@ namespace MyDmsVn.Server.Infrastructure.Identity
                 "UPDATE dbo.Users SET PasswordHash = @PasswordHash, PasswordSalt = @PasswordSalt, " +
                 "PasswordAlgorithm = @PasswordAlgorithm, UpdatedAtUtc = @UpdatedAtUtc, " +
                 "UpdatedByUserId = @UserId " +
-                "WHERE UserId = @UserId AND PasswordHash = @ExpectedPasswordHash " +
-                "AND PasswordAlgorithm = @ExpectedPasswordAlgorithm AND IsActive = 1;",
+                "WHERE UserId = @UserId AND IsActive = 1 " +
+                "AND DATALENGTH(PasswordHash) = DATALENGTH(@ExpectedPasswordHash) " +
+                "AND CONVERT(varbinary(max),PasswordHash) = CONVERT(varbinary(max),@ExpectedPasswordHash) " +
+                "AND DATALENGTH(PasswordSalt) = DATALENGTH(@ExpectedPasswordSalt) " +
+                "AND CONVERT(varbinary(max),PasswordSalt) = CONVERT(varbinary(max),@ExpectedPasswordSalt) " +
+                "AND DATALENGTH(PasswordAlgorithm) = DATALENGTH(@ExpectedPasswordAlgorithm) " +
+                "AND CONVERT(varbinary(max),PasswordAlgorithm) = CONVERT(varbinary(max),@ExpectedPasswordAlgorithm);",
                 SqlRead.Text("@PasswordHash", replacement.PasswordHash), SqlRead.Text("@PasswordSalt", replacement.PasswordSalt),
                 SqlRead.Text("@PasswordAlgorithm", replacement.PasswordAlgorithm), SqlRead.P("@UpdatedAtUtc", SqlDbType.DateTime2, replacement.UpdatedAtUtc),
                 SqlRead.P("@UserId", SqlDbType.Int, replacement.UserId), SqlRead.Text("@ExpectedPasswordHash", replacement.ExpectedPasswordHash),
-                SqlRead.Text("@ExpectedPasswordAlgorithm", replacement.ExpectedPasswordAlgorithm));
+                SqlRead.Text("@ExpectedPasswordSalt", replacement.ExpectedPasswordSalt), SqlRead.Text("@ExpectedPasswordAlgorithm", replacement.ExpectedPasswordAlgorithm));
             var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return affected == 1;
         }

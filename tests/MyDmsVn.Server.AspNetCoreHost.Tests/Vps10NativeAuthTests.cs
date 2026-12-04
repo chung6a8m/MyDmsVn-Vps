@@ -179,7 +179,12 @@ public sealed class Vps10NativeAuthTests
         Assert.Equal(0, fixture.SessionValidationCalls);
         using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
         var data = body.RootElement.GetProperty("data");
-        Assert.True(data.TryGetProperty("accessToken", out _));
+        Assert.Equal(new[] { "accessToken", "expiresAtUtc", "user" }, data.EnumerateObject().Select(x => x.Name).OrderBy(x => x));
+        Assert.Equal(new[] { "displayName", "userId", "username" }, data.GetProperty("user").EnumerateObject().Select(x => x.Name).OrderBy(x => x));
+        var jwt = data.GetProperty("accessToken").GetString()!;
+        var claims = System.Text.Encoding.UTF8.GetString(Microsoft.IdentityModel.Tokens.Base64UrlEncoder.DecodeBytes(jwt.Split('.')[1]));
+        Assert.DoesNotContain("credential", claims, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("test-hash", claims, StringComparison.Ordinal);
         Assert.False(data.TryGetProperty("refreshToken", out _));
         Assert.Equal(1, data.GetProperty("user").GetProperty("userId").GetInt32());
         Assert.StartsWith(Cookie + "; Max-Age=", Assert.Single(login.Headers.GetValues("Set-Cookie")), StringComparison.Ordinal);
@@ -247,7 +252,7 @@ public sealed class Vps10NativeAuthTests
     {
         public int Commits { get; private set; }
 
-        public Task<WebAuthSessionToken?> IssueAsync(int userId, CancellationToken token) => throw new NotSupportedException();
+        public Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken token) => throw new NotSupportedException();
         public Task<CurrentUser?> GetActiveUserAsync(Guid sessionId, int userId, CancellationToken token) => throw new NotSupportedException();
 
         public Task<WebAuthSessionToken?> RotateAsync(string refreshToken, CancellationToken token)

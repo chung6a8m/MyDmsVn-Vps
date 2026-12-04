@@ -1,11 +1,13 @@
 ﻿using System;
 using System.Data;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using MyDmsVn.Server.Application.Identity;
 using MyDmsVn.Server.Infrastructure.Persistence;
+using MyDmsVn.Server.Infrastructure.Operations;
 
 namespace MyDmsVn.Server.Infrastructure.Identity;
 
@@ -25,15 +27,24 @@ public sealed class SqlWebAuthSessionStore : IWebAuthSessionStore
         _options = options ?? new WebAuthSessionOptions();
     }
 
-    public async Task<WebAuthSessionToken?> IssueAsync(int userId, CancellationToken cancellationToken)
+    public async Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (userId <= 0) return null;
+        if (credential == null || credential.UserId <= 0) return null;
+        var userId = credential.UserId;
         using var connection = await OpenAsync(_connectionFactory, cancellationToken).ConfigureAwait(false);
         using var transaction = connection.BeginTransaction();
         // Users first matches the schema11 account-disable trigger's user -> session lock order.
-        var user = await ReadUserAsync(connection, transaction, userId, cancellationToken).ConfigureAwait(false);
-        if (user == null || !user.IsActive) { transaction.Commit(); return null; }
+        using var read = SqlRead.Command(connection, transaction,
+            "SELECT UserId,Username,DisplayName,IsActive,PasswordHash,PasswordSalt,PasswordAlgorithm " +
+            "FROM dbo.Users WITH (HOLDLOCK) WHERE UserId=@user;", SqlRead.P("@user", SqlDbType.Int, userId));
+        var account = await SqlRead.SingleOrDefaultAsync(read, reader => new
+        {
+            User = CurrentUser.Authenticated(userId, reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)),
+            Verified = credential.Matches(reader.GetInt32(0), reader.GetString(4), reader.GetString(5), reader.GetString(6))
+        }, cancellationToken).ConfigureAwait(false);
+        if (account == null || !account.User.IsActive || !account.Verified) { transaction.Commit(); return null; }
+        var user = account.User;
         var now = UtcNow();
         var sessionId = Guid.NewGuid();
         var token = NewToken();
@@ -159,6 +170,34 @@ public sealed class SqlWebAuthSessionStore : IWebAuthSessionStore
             // Revocation already committed. No exception text, credentials or token hashes enter diagnostics.
             System.Diagnostics.Trace.TraceWarning("Web auth replay audit unavailable after committed revocation.");
         }
+    }
+
+    // Both credential writers retain the Users row lock in the supplied transaction.
+    public static async Task RevokeUserSessionsAsync(IDbConnection connection, IDbTransaction transaction,
+        int userId, DateTime now, CancellationToken cancellationToken)
+    {
+        // Pre-web Security schemas (including Local Desktop schema10) have no families.
+        // Require an exact legacy journal prefix when both tables are absent.
+        using var tables = SqlRead.Command(connection, transaction,
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.WebAuthSessions',N'U') IS NULL " +
+            "AND OBJECT_ID(N'dbo.WebRefreshTokens',N'U') IS NULL THEN 1 ELSE 0 END;");
+        if ((int)(await tables.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! == 1)
+        {
+            using var journal = SqlRead.Command(connection, transaction, "SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;");
+            var scripts = await SqlRead.QueryAsync(journal, reader => SchemaCompatibilityPolicy.NormalizeScriptName(reader.GetString(0)),
+                cancellationToken).ConfigureAwait(false);
+            if (scripts.Length >= 8 && scripts.SequenceEqual(
+                SchemaCompatibilityPolicy.CurrentScripts.Take(scripts.Length), StringComparer.Ordinal)) return;
+            throw new InvalidOperationException("Web session tables are unavailable for this schema.");
+        }
+        using var command = SqlRead.Command(connection, transaction,
+            "UPDATE dbo.WebAuthSessions SET RevokedAtUtc=CASE WHEN @now<CreatedAtUtc THEN CreatedAtUtc ELSE @now END " +
+            "WHERE UserId=@user AND RevokedAtUtc IS NULL; " +
+            "UPDATE token SET RevokedAtUtc=CASE WHEN @now<token.IssuedAtUtc THEN token.IssuedAtUtc ELSE @now END " +
+            "FROM dbo.WebRefreshTokens token JOIN dbo.WebAuthSessions family ON family.SessionId=token.SessionId " +
+            "WHERE family.UserId=@user AND token.RevokedAtUtc IS NULL;",
+            SqlRead.P("@user", SqlDbType.Int, userId), SqlRead.P("@now", SqlDbType.DateTime2, now));
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task RevokeFamilyAsync(IDbConnection connection, IDbTransaction transaction,

@@ -393,6 +393,10 @@ jobs:
             --logger "trx;LogFileName=cache01-generation.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01-generation.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "9"'
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
+            -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CredentialResetSqlTests' \
+            --logger "trx;LogFileName=credential-reset.trx" --results-directory "$GITHUB_WORKSPACE"
+          python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../credential-reset.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "1" and c.attrib["failed"] == c.attrib["notExecuted"] == "0"'
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --filter 'FullyQualifiedName~PermissionCacheSqlTests' \
             --logger "trx;LogFileName=cache01b-smoke.trx" --results-directory "$GITHUB_WORKSPACE"
           python3 -c 'import xml.etree.ElementTree as X; c=X.parse("../../cache01b-smoke.trx").find(".//{*}Counters"); assert c.attrib["total"] == c.attrib["passed"] == c.attrib["executed"] == "2" and c.attrib["failed"] == c.attrib["notExecuted"] == "0"'
@@ -626,6 +630,7 @@ jobs:
           path: |
             cache01-*.txt
             cache01-generation.trx
+            credential-reset.trx
             cache01b-smoke.trx
             cache01c-acceptance.trx
             cache01c-store-benchmark.json

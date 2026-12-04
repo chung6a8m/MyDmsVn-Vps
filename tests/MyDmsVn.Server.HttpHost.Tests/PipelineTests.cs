@@ -346,7 +346,7 @@ internal sealed class TestSessionStore : IWebAuthSessionStore, IDisposable
         return _state.Mode == "revoked" ? null : CurrentUser.Authenticated(_state.Mode == "different-user" ? 99 : userId,
             "sql-user-" + userId, "SQL User " + userId, _state.Mode != "disabled");
     }
-    public Task<WebAuthSessionToken?> IssueAsync(int userId, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<WebAuthSessionToken?> RotateAsync(string refreshToken, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task RevokeAsync(string refreshToken, CancellationToken cancellationToken) => throw new NotSupportedException();
     public void Dispose() => Interlocked.Increment(ref _state.Disposals);

@@ -64,9 +64,10 @@ public sealed class AuthController : ApiController
         var credentials = await ReadCredentials().ConfigureAwait(false);
         if (credentials == null) return Invalid();
         if (!Admit("login", UsernameNormalizer.Normalize((string)credentials["username"]!))) return await Throttled(cancellationToken).ConfigureAwait(false);
-        var result = await _mediator.Send(new LoginCommand((string)credentials["username"]!, (string)credentials["password"]!), cancellationToken).ConfigureAwait(false);
+        var login = new LoginCommand((string)credentials["username"]!, (string)credentials["password"]!);
+        var result = await _mediator.Send(login, cancellationToken).ConfigureAwait(false);
         if (result.IsError) return HttpJson.From(ApiResponseMapper.Map(result, null, _correlation.CorrelationId));
-        var session = await _sessions.IssueAsync(result.Value.UserId, cancellationToken).ConfigureAwait(false);
+        var session = await _sessions.IssueAsync(login.GetVerifiedCredential(), cancellationToken).ConfigureAwait(false);
         return session == null ? AuthenticationRequired() : Authenticated(session);
     }
 

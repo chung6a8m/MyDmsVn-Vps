@@ -520,7 +520,7 @@ THROW 51921, 'CACHE01C injected error after commit', 1;", ("@user", id)));
 
     private sealed class ObservedSessions(IWebAuthSessionStore inner, HttpCounts counts) : IWebAuthSessionStore
     {
-        public Task<WebAuthSessionToken?> IssueAsync(int id, CancellationToken token) => inner.IssueAsync(id, token);
+        public Task<WebAuthSessionToken?> IssueAsync(VerifiedCredential credential, CancellationToken token) => inner.IssueAsync(credential, token);
         public Task<WebAuthSessionToken?> RotateAsync(string refresh, CancellationToken token) => inner.RotateAsync(refresh, token);
         public Task RevokeAsync(string refresh, CancellationToken token) => inner.RevokeAsync(refresh, token);
         public Task<CurrentUser?> GetActiveUserAsync(Guid session, int id, CancellationToken token)

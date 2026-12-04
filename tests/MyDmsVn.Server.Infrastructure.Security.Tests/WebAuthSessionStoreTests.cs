@@ -30,7 +30,7 @@ public sealed class WebAuthSessionStoreTests
     public async Task Invalid_actor_identity_is_rejected_without_SQL()
     {
         var store = new SqlWebAuthSessionStore(new RefusingConnectionFactory(), new FixedClock());
-        Assert.Null(await store.IssueAsync(0, CancellationToken.None));
+        Assert.Null(await store.IssueAsync(null!, CancellationToken.None));
         Assert.Null(await store.GetActiveUserAsync(Guid.Empty, 1, CancellationToken.None));
         Assert.Null(await store.GetActiveUserAsync(Guid.NewGuid(), -1, CancellationToken.None));
     }

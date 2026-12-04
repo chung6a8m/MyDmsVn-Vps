@@ -156,11 +156,12 @@ namespace MyDmsVn.Server.Application.Tests
                 legacyVerifier,
                 new CapturingSecurityAuditSink());
 
-            var result = await provider.GetRequiredService<MediatR.ISender>().Send(
-                new LoginCommand("operator", "correct-password"),
-                CancellationToken.None);
+            var login = new LoginCommand("operator", "correct-password");
+            var result = await provider.GetRequiredService<MediatR.ISender>().Send(login, CancellationToken.None);
 
             Assert.False(result.IsError);
+            Assert.True(login.GetVerifiedCredential().Matches(42, "new-bcrypt-hash", "", "BCrypt"));
+            Assert.False(login.GetVerifiedCredential().Matches(43, "new-bcrypt-hash", "", "BCrypt"));
             Assert.NotNull(store.Replacement);
             Assert.Equal("new-bcrypt-hash", store.Replacement!.PasswordHash);
             Assert.Equal(string.Empty, store.Replacement.PasswordSalt);
@@ -187,11 +188,12 @@ namespace MyDmsVn.Server.Application.Tests
                 new FakeLegacyVerifier(),
                 new CapturingSecurityAuditSink());
 
-            var result = await provider.GetRequiredService<MediatR.ISender>().Send(
-                new LoginCommand("operator", "correct-password"),
-                CancellationToken.None);
+            var login = new LoginCommand("operator", "correct-password");
+            var result = await provider.GetRequiredService<MediatR.ISender>().Send(login, CancellationToken.None);
 
             Assert.False(result.IsError);
+            Assert.True(login.GetVerifiedCredential().Matches(42, "concurrent-bcrypt-hash", "legacy-salt", "BCrypt"));
+            Assert.False(login.GetVerifiedCredential().Matches(43, "concurrent-bcrypt-hash", "legacy-salt", "BCrypt"));
             Assert.Equal(2, store.LookupCount);
         }
 

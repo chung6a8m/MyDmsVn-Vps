@@ -19,6 +19,7 @@
   <ItemGroup Condition="'$(MasterWriteSql)' != 'true'">
     <!-- SQL execution is separately required by the disposable schema14 workflow. -->
     <Compile Remove="MasterWrite*SqlTests.cs" />
+    <Compile Remove="CredentialResetSqlTests.cs" />
     <Compile Remove="PermissionCache*SqlTests.cs" />
     <Compile Remove="CatalogLookupCache*SqlTests.cs" />
     <Compile Remove="CatalogLookupProductWriterTrace.cs" />
