@@ -24,9 +24,15 @@
 
 **B: NOT REQUESTED.** The Windows package smoke is SQL-free; Linux SQL2022 CI does not establish Windows/SQL2017 or attended business acceptance. Issue #45 remains open: original incident cause, crash-persistent draft and broader upgrade/rollback and UNKNOWN recovery work are not established by these follow-ups. Next Owner-requested A work may address versioned Windows/Linux binary handoff and then lifecycle upgrades; these are not started or approved for deployment by this record.
 
-## Credential and session lifecycle
+## Product resilience — local A source, 2026-12-04
 
-**VPS-RESILIENCE-01 — A implementation under review.** Administrative password reset and bound-superuser recovery revoke the target’s web sessions in the credential transaction. Web login verifies the credential tuple again under the account lock before creating a family. The retained Local schema10 has no web sessions. See the [Security administration runbook](../SECURITY_ADMINISTRATION_RUNBOOK.md#password-changes-and-web-sessions). Final-HEAD CI is pending. B is NOT REQUESTED.
+| Increment | Local status and evidence |
+| --- | --- |
+| VPS-RESILIENCE-01 — credential and session lifecycle | Source reviewed. Password reset and bound-superuser recovery revoke the target’s pre-existing web sessions in the credential transaction. Login rechecks verified credentials under the account lock. The private SQL Server 2022 diagnostic on exact schema 19 used verified TLS and separate runtime/control principals. Both writers rolled back atomically on failure. Multiple families, rotated tokens, stale login proof rejection, unrelated-user continuity and login with the new password passed. [Administration runbook](../SECURITY_ADMINISTRATION_RUNBOOK.md#password-changes-and-web-sessions). |
+| VPS-RESILIENCE-02 — certified Security revision conflicts | Source reviewed after correcting historical operator recovery and cancellation at intent deletion. Only the eligible certified revision conflict and exact authorized current baseline can release the write fence. [Recovery runbook](../runbooks/master-write-recovery.md). |
+| VPS-RESILIENCE-03 — durable Sales drafts | Source reviewed after fixes for raw-edit retention on permission revocation, clearing the open review dialog, and resuming editing after an acknowledged checkpoint changes ownership. Final AI source review verified review after browsing a clean receipt and the ordering of overlapping permission checks, including refresh of Read, Write and Post together. All Critical and Important source findings are closed. HTTP Desktop preserves dirty editor values across restart, including invalid pending input and the original version. A submitted checkpoint is review-only. [Sales operator procedure](../runbooks/laptop-product-trial.md#recover-a-sales-draft-after-signing-in). |
+
+Publication approval and canonical final-HEAD CI are pending for these increments, including Windows DPAPI/process and WinForms tests. No feature PR, push, merge, deployment or new published package has occurred for this work. B is NOT REQUESTED.
 
 ## Catalog and Security UNKNOWN recovery
 

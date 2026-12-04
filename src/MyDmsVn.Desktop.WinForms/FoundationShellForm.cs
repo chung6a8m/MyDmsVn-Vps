@@ -676,6 +676,8 @@ namespace MyDmsVn.Desktop.WinForms
             var sessionVersion = WorkspaceSessionVersion;
             var token = _workspaceCloseLifetime.Token;
             var content = WorkspaceContent(page);
+            var sales = content as SalesReceiptControl;
+            var salesState = sales?.CaptureCloseState();
             WorkspaceCloseDecision decision;
             if (content is IWorkspaceCloseParticipant participant)
                 decision = await _closeCoordinator.RequestCloseAsync(participant, token);
@@ -686,6 +688,7 @@ namespace MyDmsVn.Desktop.WinForms
             {
                 if (IsDisposed || Disposing || token.IsCancellationRequested || !IsWorkspaceRequestCurrent(sessionVersion) ||
                     !_documents.TryGetValue(key, out var stillOpen) || !ReferenceEquals(stillOpen, page)) return;
+                if (sales != null && salesState != null && !sales.CompleteClose(salesState)) return;
                 _documents.Remove(key);
                 Workspace.TabPages.Remove(page);
                 page.Dispose();

@@ -123,6 +123,38 @@ jobs:
             throw "Smoke test results not fully passed: total=$($counts.total), passed=$($counts.passed), failed=$($counts.failed), notExecuted=$($counts.notExecuted)"
           }
           Write-Host "Test counts: total=$($counts.total), passed=$($counts.passed), executed=$($counts.executed), failed=$($counts.failed), notExecuted=$($counts.notExecuted)"
+      - name: Verify Windows Sales draft checkpoints and killed writer recovery
+        if: matrix.id == 'desktop-session'
+        shell: pwsh
+        env:
+          TEST_PROJECT: ${{ matrix.project }}
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'trx'
+          dotnet test $env:TEST_PROJECT -c Release -f net48 --no-build --no-restore `
+            --filter 'FullyQualifiedName~SalesDraftWindowsStoreTests' `
+            --logger "trx;LogFileName=sales-draft-windows.trx" --results-directory $results
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Sales draft tests failed' }
+          [xml]$trx = Get-Content -LiteralPath (Join-Path $results 'sales-draft-windows.trx') -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -ne 12 -or [int]$counts.executed -ne 12 -or [int]$counts.passed -ne 12) {
+            throw "Unexpected Windows Sales draft test counts: $($counts.OuterXml)"
+          }
+      - name: Verify Sales checkpoint validation, editor and HTTP submission
+        if: matrix.id == 'desktop-session'
+        shell: pwsh
+        env:
+          TEST_PROJECT: ${{ matrix.project }}
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'trx'
+          dotnet test $env:TEST_PROJECT -c Release -f net48 --no-build --no-restore `
+            --filter 'FullyQualifiedName~SalesEditorCheckpointValidationTests|FullyQualifiedName~SalesCheckpointEditorTests|FullyQualifiedName~Sales_submission_binds_durable_revision_before_intent_and_dispatch' `
+            --logger "trx;LogFileName=sales-draft-editor-http.trx" --results-directory $results
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Sales draft tests failed' }
+          [xml]$trx = Get-Content -LiteralPath (Join-Path $results 'sales-draft-editor-http.trx') -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -ne 27 -or [int]$counts.executed -ne 27 -or [int]$counts.passed -ne 27) {
+            throw "Unexpected Windows Sales draft test counts: $($counts.OuterXml)"
+          }
       - name: Execute VPS-10.3 typed wire and replay characterization
         if: matrix.id == 'desktop-session'
         shell: pwsh

@@ -10,6 +10,13 @@ public sealed class SalesDraftRecovery : IDisposable
     private readonly IDesktopSession _session;
     private (CurrentUserDto Owner, SalesReceiptDto Draft)? _saved;
     private bool _disposed;
+    internal ISalesEditorCheckpointStore? DurableStore { get; }
+
+    public SalesDraftRecovery(IDesktopSession session, ISalesEditorCheckpointStore durableStore) : this(session)
+    {
+        DurableStore = durableStore ?? throw new ArgumentNullException(nameof(durableStore));
+    }
+
 
     public SalesDraftRecovery(IDesktopSession session)
     {

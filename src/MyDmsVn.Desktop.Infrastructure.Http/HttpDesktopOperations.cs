@@ -63,7 +63,8 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
 
         internal async Task<ApiResponse<T>> SendAsync<T>(
             string kind, long? target, HttpMethod method, string route,
-            object body, long? expectedVersion, CancellationToken cancellationToken, Action? preserveDraft)
+            object body, long? expectedVersion, CancellationToken cancellationToken, Action? preserveDraft,
+            SalesSubmissionBarrier? barrier = null)
         {
             // Cover the operation semaphore and the read-only context GET. This
             // observer can keep the draft in memory while another request reauthenticates.
@@ -121,6 +122,12 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     return HttpDesktopTransport.SessionChanged<T>();
 
                 var record = NewRecord(actor, protocol, kind, method, route, target, epoch, fingerprint);
+                try { barrier?.MarkSubmitted(Guid.Parse(record.OperationId)); }
+                catch (Exception error) when (IsCheckpointFailure(error))
+                {
+                    return Fail<T>("Sales.DraftCheckpointUnavailable",
+                        "The draft could not be marked for submission. Review the local draft before saving again.");
+                }
                 if (!Persist(record)) return Fail<T>("Operation.PersistenceUnavailable",
                     "The pending intent could not be preserved; the write was not dispatched.");
                 var headers = protocol == "legacy" ? null :
@@ -130,7 +137,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                         ["X-MyDmsVn-Deployment-Epoch"] = epoch!,
                     };
                 preflight?.Dispose();
-                return await DispatchAsync<T>(record, method, route, body, generation, headers, cancellationToken, preserveDraft)
+                return await DispatchAsync<T>(record, method, route, body, generation, headers, cancellationToken, preserveDraft, barrier)
                     .ConfigureAwait(false);
             }
             finally { _gate.Release(); }
@@ -163,6 +170,16 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             finally { _gate.Release(); }
         }
 
+        private static ApiResponse<T> UnsentCheckpointFailure<T>() =>
+            Fail<T>("Sales.DraftCheckpointUnavailable",
+                "The unsent draft could not be returned to editing. Review its saved checkpoint.");
+
+        private static bool IsCheckpointFailure(Exception error) =>
+            error is IOException || error is UnauthorizedAccessException || error is InvalidOperationException ||
+            error is CryptographicException || error is System.Security.SecurityException ||
+            error is JsonException || error is NotSupportedException || error is FormatException ||
+            error is ArgumentException;
+
         /// <summary>
         /// All failures after dispatch are ambiguous unless accompanied by an independently
         /// verified terminal certificate. In particular 401/403/404/409/500/503/timeout
@@ -171,14 +188,15 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
         private async Task<ApiResponse<T>> DispatchAsync<T>(
             HttpPendingWriteRecord record, HttpMethod method, string route, object body,
             long generation, IReadOnlyDictionary<string, string>? headers, CancellationToken token,
-            Action? preserveDraft = null)
+            Action? preserveDraft = null, SalesSubmissionBarrier? barrier = null)
         {
             ApiResponse<T> result;
             var notDispatched = false;
-            Action? beforeReauthentication = preserveDraft == null ? null : () =>
+            bool restoreFailed = false;
+            Action? beforeReauthentication = preserveDraft == null && barrier == null ? null : () =>
             {
                 // Refresh failed before the transport attempted this request.
-                preserveDraft();
+                preserveDraft?.Invoke();
                 try { _store.Clear(record); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
                     error is InvalidOperationException || error is CryptographicException)
@@ -187,10 +205,19 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     return;
                 }
                 notDispatched = true;
+                try { barrier?.RestoreUnsent(Guid.Parse(record.OperationId)); }
+                catch (Exception error) when (IsCheckpointFailure(error)) { restoreFailed = true; }
                 NotifyPendingCleared();
             };
             try
             {
+                if (barrier != null && token.IsCancellationRequested)
+                {
+                    beforeReauthentication!();
+                    if (restoreFailed) return UnsentCheckpointFailure<T>();
+                    if (!notDispatched) return Unknown<T>(record);
+                    token.ThrowIfCancellationRequested();
+                }
                 result = await _transport.SendAsync<T>(method, route, body, token,
                     generation, headers, beforeReauthentication).ConfigureAwait(false);
             }
@@ -204,7 +231,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
             if (notDispatched)
             {
                 HttpDesktopOperationDiagnostics.RecordDisposition(record.OperationId, "NotDispatched");
-                return result;
+                return restoreFailed ? UnsentCheckpointFailure<T>() : result;
             }
             if (!result.IsSuccess)
             {

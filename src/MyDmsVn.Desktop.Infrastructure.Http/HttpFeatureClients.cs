@@ -169,21 +169,32 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                     request.CustomerId, request.WarehouseId, request.EmployeeId, request.Note, request.Lines),
                     token, preserveDraft);
 
+        Task<ApiResponse<SalesReceiptDto>> ISalesDraftSaveRecovery.SaveDraftAsync(long saleId, string version,
+            SaveSalesReceiptRequest request, SalesSubmissionBarrier barrier, CancellationToken token) =>
+            saleId == 0 ? CreateDraftAsync(request, token, null, barrier) :
+                UpdateDraftAsync(new UpdateSalesReceiptDraftRequest(saleId, version, request.SaleDate,
+                    request.CustomerId, request.WarehouseId, request.EmployeeId, request.Note, request.Lines),
+                    token, null, barrier);
+
         private Task<ApiResponse<SalesReceiptDto>> CreateDraftAsync(SaveSalesReceiptRequest request,
-            CancellationToken token, Action? preserveDraft) =>
+            CancellationToken token, Action? preserveDraft, SalesSubmissionBarrier? barrier = null) =>
             _operations.SendAsync<SalesReceiptDto>("Sales.Create", null, HttpMethod.Post,
-                "/api/v1/sales-receipts", V1WireMapper.SalesSave(request), _expectedVersion, token, preserveDraft);
+                "/api/v1/sales-receipts", V1WireMapper.SalesSave(request), _expectedVersion, token, preserveDraft, barrier);
 
         private Task<ApiResponse<SalesReceiptDto>> UpdateDraftAsync(UpdateSalesReceiptDraftRequest request,
-            CancellationToken token, Action? preserveDraft) =>
+            CancellationToken token, Action? preserveDraft, SalesSubmissionBarrier? barrier = null) =>
             _operations.SendAsync<SalesReceiptDto>("Sales.Update", request.SaleId, HttpMethod.Put,
                 "/api/v1/sales-receipts/" + Id(request.SaleId) + "/draft",
-                V1WireMapper.SalesUpdate(request), _expectedVersion, token, preserveDraft);
+                V1WireMapper.SalesUpdate(request), _expectedVersion, token, preserveDraft, barrier);
 
         public Task<ApiResponse<PostSalesReceiptResponse>> PostAsync(PostSalesReceiptRequest request, CancellationToken token) =>
+            PostAsync(request, null, token);
+
+        public Task<ApiResponse<PostSalesReceiptResponse>> PostAsync(PostSalesReceiptRequest request,
+            SalesSubmissionBarrier? barrier, CancellationToken token) =>
             _operations.SendAsync<PostSalesReceiptResponse>("Sales.Post", request.SaleId, HttpMethod.Post,
                 "/api/v1/sales-receipts/" + Id(request.SaleId) + "/post",
-                V1WireMapper.ExpectedVersion(request.ExpectedVersion), _expectedVersion, token);
+                V1WireMapper.ExpectedVersion(request.ExpectedVersion), _expectedVersion, token, null, barrier);
 
         private static string Id(long id) => id.ToString(CultureInfo.InvariantCulture);
     }
