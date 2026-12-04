@@ -129,8 +129,24 @@ THEN 1 ELSE 0 END;";
     // artifact 15695416920, HEAD f905e84 (independent raw ZIP review).
     // Exact prior projection and pinned full hash are both required.
     public const string Schema22 = "A77406B75FB049E1FEB0BE51555AF80AB4B7184F4214DD85AA9D741046E5CC53";
-    public static async Task<string?> ReadCatalogLookupCustomerGenerationSchemaAsync(
-        SqlConnection connection, CancellationToken cancellationToken)
+
+    // Observed on guarded fresh SQL2022, populated schema22 upgrade and schema23 re-entry.
+    public const string Schema23 = "1E33ECF44A7C1B5709022AF00B42EE9649D8C59B3AB868C87DB2F192964AE03F";
+    public static async Task<string?> ReadSecurityConflictSchemaAsync(SqlConnection connection, CancellationToken token)
+    {
+        if (await ReadCatalogLookupCustomerGenerationSchemaAsync(connection, token, true).ConfigureAwait(false) == null) return null;
+        using var owner = connection.CreateCommand();
+        owner.CommandText = "SELECT COUNT(*) FROM sys.procedures WHERE object_id=OBJECT_ID(N'dbo.RecordSecurityRevisionConflict',N'P') AND (principal_id IS NULL OR principal_id=DATABASE_PRINCIPAL_ID(N'dbo'));";
+        if (!Equals(await owner.ExecuteScalarAsync(token).ConfigureAwait(false), 1)) return null;
+        var full = await ReadCoreAsync(connection, 30, token, false).ConfigureAwait(false);
+        return full == Schema23 ? full : null;
+    }
+
+    public static Task<string?> ReadCatalogLookupCustomerGenerationSchemaAsync(SqlConnection connection, CancellationToken cancellationToken) =>
+        ReadCatalogLookupCustomerGenerationSchemaAsync(connection, cancellationToken, false);
+
+    private static async Task<string?> ReadCatalogLookupCustomerGenerationSchemaAsync(
+        SqlConnection connection, CancellationToken cancellationToken, bool projectSecurityConflict)
     {
         using var resource = typeof(SqlSchemaDefinitionFingerprint).Assembly.GetManifestResourceStream(
             "MyDmsVn.SchemaProof.022_CatalogLookupCustomerGeneration.sql")
@@ -160,7 +176,7 @@ AND (SELECT COUNT(*) FROM sys.trigger_events e WHERE e.object_id=o.object_id
     AND e.type_desc IN(N'INSERT',N'UPDATE',N'DELETE') AND e.is_first=0 AND e.is_last=0)=3;";
         var actual = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
         if (actual == null || !string.Equals(actual.Replace("\r\n", "\n"), expected, StringComparison.Ordinal) ||
-            !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, false, projectCustomerTrigger: true).ConfigureAwait(false),
+            !string.Equals(await ReadCoreAsync(connection, 30, cancellationToken, false, projectCustomerTrigger: true, projectSecurityConflict: projectSecurityConflict).ConfigureAwait(false),
                 Schema21, StringComparison.Ordinal) ||
             !await ReadSecurityGenerationStateAsync(connection, cancellationToken).ConfigureAwait(false))
             return null;
@@ -178,7 +194,7 @@ AND NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id IN
 THEN 1 ELSE 0 END;";
         if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false)) != 1)
             return null;
-        var full = await ReadCoreAsync(connection, 30, cancellationToken, false).ConfigureAwait(false);
+        var full = await ReadCoreAsync(connection, 30, cancellationToken, false, projectSecurityConflict: projectSecurityConflict).ConfigureAwait(false);
         return string.Equals(full, Schema22, StringComparison.Ordinal) ? full : null;
     }
 
@@ -252,7 +268,7 @@ AND m.execute_as_principal_id IS NULL;";
     }
 
     private static async Task<string> ReadCoreAsync(SqlConnection connection, int commandTimeout, CancellationToken cancellationToken,
-        bool projectCandidateColumns, bool projectCatalogConflict = false, bool projectWarehouseTrigger = false, bool projectCustomerTrigger = false)
+        bool projectCandidateColumns, bool projectCatalogConflict = false, bool projectWarehouseTrigger = false, bool projectCustomerTrigger = false, bool projectSecurityConflict = false)
     {
         if (commandTimeout <= 0 || commandTimeout > 30) throw new ArgumentOutOfRangeException(nameof(commandTimeout));
         cancellationToken.ThrowIfCancellationRequested();
@@ -288,6 +304,7 @@ UNION ALL SELECT CONCAT(N'CC|',OBJECT_NAME(object_id),N'|',name,N'|',definition,
 UNION ALL SELECT CONCAT(N'UT|',SCHEMA_NAME(schema_id),N'|',name) FROM sys.types WHERE is_user_defined=1
 )
 SELECT @s=STRING_AGG(CONVERT(nvarchar(max),signature) COLLATE Latin1_General_100_BIN2,N';') WITHIN GROUP(ORDER BY signature COLLATE Latin1_General_100_BIN2) FROM signatures WHERE NOT (
+(@projectSecurityConflict=1 AND (signature COLLATE Latin1_General_100_BIN2=N'O|dbo|RecordSecurityRevisionConflict|P' OR signature COLLATE Latin1_General_100_BIN2 LIKE N'M|dbo|RecordSecurityRevisionConflict|%')) OR
 (@projectCatalogConflict=1 AND (signature COLLATE Latin1_General_100_BIN2=N'O|dbo|RecordCatalogVersionConflict|P' OR signature COLLATE Latin1_General_100_BIN2 LIKE N'M|dbo|RecordCatalogVersionConflict|%')) OR
 signature COLLATE Latin1_General_100_BIN2 LIKE N'O|dbo|FluentMigratorVersionInfo|%' OR
 signature COLLATE Latin1_General_100_BIN2 LIKE N'C|dbo|FluentMigratorVersionInfo|%' OR
@@ -300,6 +317,7 @@ signature COLLATE Latin1_General_100_BIN2 LIKE N'ID|FluentMigratorVersionInfo|%'
 );
 SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',@s),2);";
         command.Parameters.Add("@projectCandidateColumns", System.Data.SqlDbType.Bit).Value = projectCandidateColumns;
+        command.Parameters.Add("@projectSecurityConflict", System.Data.SqlDbType.Bit).Value = projectSecurityConflict;
         command.Parameters.Add("@projectCatalogConflict", System.Data.SqlDbType.Bit).Value = projectCatalogConflict;
         command.Parameters.Add("@projectWarehouseTrigger", System.Data.SqlDbType.Bit).Value = projectWarehouseTrigger;
         command.Parameters.Add("@projectCustomerTrigger", System.Data.SqlDbType.Bit).Value = projectCustomerTrigger;

@@ -1,6 +1,6 @@
 # Prepare a database and private configuration for the Windows package
 
-This is an explicit operator procedure for a designated non-production trial database. The published launcher consumes a **prepared schema22 database**. It does not create a database, migrate on startup, seed sample business records, reset credentials, or drop data. Use the same selected package throughout a requested trial. Publishing a package does not request a B session.
+This is an explicit operator procedure for a designated non-production trial database. The published launcher consumes a **prepared schema23 database**. It does not create a database, migrate on startup, seed sample business records, reset credentials, or drop data. Use the same selected package throughout a requested trial. Publishing a package does not request a B session.
 
 The examples below use `MyDmsVn_LaptopTrial`, `mydmsvn_trial_migration`, `mydmsvn_trial_runtime` and `trial_owner`. Choose the actual instance, unique trial database, identities and private paths deliberately. Existing customer databases are outside this procedure. Do not substitute `master`, `model`, `msdb` or `tempdb` for the application database.
 
@@ -63,7 +63,7 @@ Read the migration/recovery procedure and make an explicit maintenance/backup ac
 $env:VPS07B_SQL_CONNECTION_STRING = $privateMigrationConnection
 $env:VPS07B_OPERATOR_APPROVAL = 'approved-maintenance-and-verified-backup'
 try {
-    dotnet .\migrator\MyDmsVn.Server.FluentMigrator.Cli.dll migrate schema22
+    dotnet .\migrator\MyDmsVn.Server.FluentMigrator.Cli.dll migrate schema23
     if ($LASTEXITCODE -ne 0) { throw 'Migration refused or failed; preserve the database for inspection.' }
 } finally {
     Remove-Item Env:VPS07B_SQL_CONNECTION_STRING, Env:VPS07B_OPERATOR_APPROVAL -ErrorAction SilentlyContinue
@@ -71,7 +71,7 @@ try {
 }
 ```
 
-`migrate schema22` is the current packaged target for a fresh database or verified exact schema21/22. It verifies both journals and the native schema. Exit 2 means invalid arguments/approval, 4 means preflight refusal and 1 means an unresolved failure. Stop on failure; never switch to the legacy DbUp migration commands or edit journal rows.
+`migrate schema23` is the current packaged target for a fresh database or verified exact schema22/23. It verifies both journals and the native schema. Exit 2 means invalid arguments/approval, 4 means preflight refusal and 1 means an unresolved failure. Stop on failure; never switch to the legacy DbUp migration commands or edit journal rows.
 
 Next bootstrap the initial application superuser with the shipped security administration executable. Use this command only for an empty `Users` table and unbound `SystemSecuritySettings` table. In the SQL administrative client, select the application database on the intended instance and verify both returned names:
 
@@ -110,13 +110,13 @@ USE [MyDmsVn_LaptopTrial];
 :r C:\absolute\package\sql\Provision-MyDmsVnDesktopApiGrants.sql
 ```
 
-Use your client's quoting rules if the package path contains spaces. These scripts require existing users, establish the restricted Web and Desktop API grants, and refuse unsafe privileges. They do not create database users or replace authentication with test accounts. Reapply the maintained grants after upgrading, including the narrowly scoped execute grant for the Catalog conflict terminal procedure and SELECT-only access to SecurityAuthorizationGeneration and CatalogLookupGeneration. The launcher selects exact schema22 (`MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA=schema22`); both caches remain disabled. Product/Warehouse empty-search opt-in remains available under its existing scoped qualification. Customer and Employee lookup and all searched lookups still use SQL. The Host checks effective privileges and exact schema22 before listening.
+Use your client's quoting rules if the package path contains spaces. These scripts require existing users, establish the restricted Web and Desktop API grants, and refuse unsafe privileges. They do not create database users or replace authentication with test accounts. Reapply the maintained grants after upgrading, including the narrowly scoped execute grant for the Catalog and Security revision conflict terminal procedures and SELECT-only access to SecurityAuthorizationGeneration and CatalogLookupGeneration. The launcher selects exact schema23 (`MYDMSVN_CATALOG_LOOKUP_GENERATION_SCHEMA=schema23`); both caches remain disabled. Product/Warehouse empty-search opt-in remains available under its existing scoped qualification. Customer and Employee lookup and all searched lookups still use SQL. The Host checks effective privileges and exact schema23 before listening.
 
 ## Supported existing trial database
 
-Keep the existing users, superuser binding and business data. Do not run fresh bootstrap on an existing user store. If the database is already a supported exact schema22 deployment, configure the existing bound superuser and restricted runtime identity.
+Keep the existing users, superuser binding and business data. Do not run fresh bootstrap on an existing user store. If the database is already a supported exact schema23 deployment, configure the existing bound superuser and restricted runtime identity.
 
-For an earlier supported schema, first explicitly complete the verified preceding paths as applicable: exact schema20 (`migrate schema20`), then exact schema21 (`migrate schema21`); reconcile both journals and the exact fingerprint before separately running `migrate schema22`. Use [the migration runbook](vps-07b-sql-migration.md). Supported admission is an exact verified DbUp schema9–13 or verified FluentMigrator state. Unknown/partial/future journals and altered schema definitions are refused. Migration/bridging of existing data requires writer drain, restricted-user maintenance, a tested protected backup/restore plan, and the original dedicated maintenance identity/visibility requirements. On SQL2017 the visibility grants are `VIEW SERVER STATE` and `VIEW ANY DEFINITION`; the extra `VIEW SERVER PERFORMANCE STATE` requirement applies to SQL2022 and later. The launcher does not grant these privileges, change database access mode, kill SQL sessions or select a recovery action.
+For an earlier supported schema, first explicitly complete the verified preceding paths as applicable: exact schema20 (`migrate schema20`), then exact schema21 (`migrate schema21`) and exact schema22 (`migrate schema22`); reconcile both journals and the exact fingerprint before separately running `migrate schema23`. Use [the migration runbook](vps-07b-sql-migration.md). Supported admission is an exact verified DbUp schema9–13 or verified FluentMigrator state. Unknown/partial/future journals and altered schema definitions are refused. Migration/bridging of existing data requires writer drain, restricted-user maintenance, a tested protected backup/restore plan, and the original dedicated maintenance identity/visibility requirements. On SQL2017 the visibility grants are `VIEW SERVER STATE` and `VIEW ANY DEFINITION`; the extra `VIEW SERVER PERFORMANCE STATE` requirement applies to SQL2022 and later. The launcher does not grant these privileges, change database access mode, kill SQL sessions or select a recovery action.
 
 An interrupted fresh installation at unsupported partial versions is not automatically retryable. Preserve it for operator assessment; use a different new database or a verified recovery procedure only after making that explicit decision. Keep the failure visible.
 

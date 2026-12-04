@@ -37,6 +37,8 @@ BEGIN
 END;
 IF OBJECT_ID(N'dbo.MasterWriteTerminalAudit',N'U') IS NOT NULL
     GRANT SELECT ON OBJECT::dbo.MasterWriteTerminalAudit TO [MyDmsVnDesktopApiRuntimeRole];
+IF OBJECT_ID(N'dbo.RecordSecurityRevisionConflict',N'P') IS NOT NULL
+    GRANT EXECUTE ON OBJECT::dbo.RecordSecurityRevisionConflict TO [MyDmsVnDesktopApiRuntimeRole];
 IF OBJECT_ID(N'dbo.RecordCatalogVersionConflict',N'P') IS NOT NULL
     GRANT EXECUTE ON OBJECT::dbo.RecordCatalogVersionConflict TO [MyDmsVnDesktopApiRuntimeRole];
 -- Startup with MYDMSVN_WEB_DESKTOP_API=enabled performs independent positive AND negative privilege checks.

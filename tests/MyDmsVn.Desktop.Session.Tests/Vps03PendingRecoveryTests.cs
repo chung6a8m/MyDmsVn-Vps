@@ -557,7 +557,7 @@ namespace MyDmsVn.Desktop.Session.Tests
                     statusReads++;
                     return Task.FromResult(scenario == "missing-certificate" ?
                         Json(HttpStatusCode.NotFound, "{\"error\":{\"code\":\"Operation.NotObserved\",\"message\":\"Not observed\"}}") :
-                        CatalogConflictStatus(store.Load()!, scenario));
+                        RevisionConflictStatus(store.Load()!, scenario));
                 }
                 Assert.Equal("/api/v1/catalog/products/2", path);
                 baselineReads++;
@@ -602,7 +602,7 @@ namespace MyDmsVn.Desktop.Session.Tests
                 if (request.RequestUri!.AbsolutePath.EndsWith("/resolution", StringComparison.Ordinal))
                 {
                     statusReads++;
-                    return Task.FromResult(CatalogConflictStatus(original, "exact"));
+                    return Task.FromResult(RevisionConflictStatus(original, "exact"));
                 }
                 return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":{\"id\":2,\"rowVersion\":\"AAAAAAAAAAI=\"}}"));
             }, HttpDesktopOperationMode.MasterWriteV1);
@@ -622,6 +622,159 @@ namespace MyDmsVn.Desktop.Session.Tests
             Assert.Equal(1, sends);
         }
 
+        [Theory]
+        [InlineData("exact")]
+        [InlineData("wrong-proof")]
+        [InlineData("wrong-case")]
+        [InlineData("wrong-reason")]
+        [InlineData("wrong-route")]
+        [InlineData("wrong-method")]
+        [InlineData("wrong-kind")]
+        [InlineData("wrong-actor")]
+        [InlineData("wrong-epoch")]
+        [InlineData("wrong-operation")]
+        [InlineData("wrong-protocol")]
+        [InlineData("missing-role")]
+        [InlineData("timeout")]
+        [InlineData("restart")]
+        [InlineData("session-changed")]
+        [InlineData("cancel-after-baseline")]
+        [InlineData("restart-cancel-after-baseline")]
+        public async Task Membership_conflict_requires_exact_certificate_and_both_current_baselines(string scenario)
+        {
+            const string kind = "Security.User.SetMembership";
+            var store = new PendingStore();
+            int sends = 0;
+            int roleReads = 0;
+            using var cancellation = new CancellationTokenSource();
+            bool cancelAfterBaseline = scenario.EndsWith("cancel-after-baseline", StringComparison.Ordinal);
+            var lostAck = scenario == "restart" || scenario == "session-changed" || scenario == "restart-cancel-after-baseline";
+            Task<HttpResponseMessage> Respond(HttpRequestMessage request, CancellationToken token)
+            {
+                if (IsLogin(request)) return Task.FromResult(Login(7));
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/api/v2/operations/context")
+                    return Task.FromResult(Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+                    {
+                        ["deploymentEpoch"] = Epoch, ["actorUserId"] = 7, ["contractVersion"] = MasterWriteProtocol.Version,
+                        ["supportedKinds"] = new JArray(kind)
+                    } }.ToString(Formatting.None)));
+                if (path == "/api/v1/security/mutations")
+                {
+                    sends++;
+                    Assert.Equal(17, store.Load()!.RelatedRoleId);
+                    if (lostAck) throw new HttpRequestException("Lost acknowledgment");
+                    return Task.FromResult(Json(HttpStatusCode.Conflict, "{\"error\":{\"code\":\"Security.RevisionConflict\",\"message\":\"Stale\"}}"));
+                }
+                if (path.EndsWith("/resolution", StringComparison.Ordinal))
+                    return Task.FromResult(RevisionConflictStatus(store.Load()!, scenario, true));
+                if (path == "/api/v1/security/users")
+                    return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":[{\"userId\":2,\"assignmentRevision\":3}]}"));
+                if (path == "/api/v1/auth/logout") return Task.FromResult(Json(HttpStatusCode.OK, "{}"));
+                Assert.Equal("/api/v1/security/roles", path);
+                roleReads++;
+                if (cancelAfterBaseline)
+                    return Task.FromResult<HttpResponseMessage>(new CancelAfterResponse(cancellation)
+                    {
+                        Content = new StringContent("{\"data\":[{\"roleId\":17,\"assignmentRevision\":4}]}", Encoding.UTF8, "application/json")
+                    });
+                if (scenario == "timeout") throw new TaskCanceledException("Baseline request timed out");
+                return Task.FromResult(Json(HttpStatusCode.OK, scenario == "missing-role" ? "{\"data\":[]}" :
+                    "{\"data\":[{\"roleId\":17,\"assignmentRevision\":4}]}"));
+            }
+            using (var first = new Fixture(store, Respond, HttpDesktopOperationMode.MasterWriteV1))
+            {
+                await first.SignIn();
+                var client = new HttpSecurityAdministrationApiClient(first.Transport, first.Operations);
+                var result = await client.MutateAsync(new SecurityAdministrationMutationRequest(SecurityAdministrationTargetDto.User,
+                    SecurityAdministrationOperationDto.SetMembership, 2, 17, isActive: true, expectedRevision: 1, expectedRelatedRevision: 2), cancellation.Token);
+                Assert.Equal(scenario == "exact" ? SecurityWriteProtocol.ConflictCode : "Operation.OutcomeUnknown", result.Error!.Code);
+            }
+            if (lostAck)
+            {
+                using var restarted = new Fixture(store, Respond, HttpDesktopOperationMode.MasterWriteV1);
+                await restarted.SignIn();
+                var observed = await restarted.Operations.CheckAsync(CancellationToken.None);
+                Assert.Equal(SecurityWriteProtocol.ConflictCode, observed.Certificate!.RejectionCode);
+                Assert.False(observed.FenceReleased);
+                if (scenario == "session-changed")
+                {
+                    await restarted.Session.SignOutAsync();
+                    await restarted.SignIn();
+                }
+                var accepted = await restarted.Operations.AcceptCertifiedNotExecutedAsync(observed.Certificate, cancellation.Token);
+                Assert.Equal(scenario == "restart", accepted.FenceReleased);
+            }
+            Assert.Equal(cancelAfterBaseline, cancellation.IsCancellationRequested);
+            Assert.Equal(1, sends);
+            Assert.Equal(scenario == "exact" || scenario == "restart", store.Load() == null);
+            Assert.Equal(scenario == "exact" || scenario == "restart" || scenario == "missing-role" || scenario == "timeout" || cancelAfterBaseline ? 1 : 0, roleReads);
+        }
+
+        // The transport disposes a successful response only after decoding the baseline.
+        private sealed class CancelAfterResponse(CancellationTokenSource cancellation) : HttpResponseMessage(HttpStatusCode.OK)
+        {
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing) cancellation.Cancel();
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Restart_distinguishes_operator_case_from_automatic_Security_case_without_reason(bool automatic)
+        {
+            var store = new PendingStore();
+            var record = PendingStore.Record();
+            record.Protocol = MasterWriteProtocol.Version;
+            record.Kind = automatic ? "Security.Role.Update" : MasterWriteProtocol.ProductUpdate;
+            record.Method = automatic ? "POST" : "PUT";
+            record.Route = automatic ? "/api/v1/security/mutations" : "/api/v1/catalog/products/2";
+            record.TargetId = 2;
+            store.Save(record);
+            var caseId = SecurityWriteProtocol.ConflictCasePrefix + (automatic ? record.OperationId : "123");
+            int baselines = 0;
+            using var restarted = new Fixture(store, (request, _) =>
+            {
+                if (IsLogin(request)) return Task.FromResult(Login(7));
+                Assert.Equal(HttpMethod.Get, request.Method);
+                if (request.RequestUri!.AbsolutePath.EndsWith("/resolution", StringComparison.Ordinal))
+                    return Task.FromResult(Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
+                    {
+                        ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
+                        ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
+                        ["operationKind"] = record.Kind, ["method"] = record.Method,
+                        ["routeScope"] = MasterWriteProtocol.Scope(record.Kind)!.Route, ["requestTargetId"] = record.TargetId,
+                        ["requestFingerprint"] = record.Fingerprint, ["state"] = "NOT_EXECUTED",
+                        ["terminal"] = new JObject { ["decisionId"] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                            ["caseId"] = caseId, ["decidedAtUtc"] = "2026-11-16T00:00:00.0000000Z" }
+                    } }.ToString(Formatting.None)));
+                Assert.Equal(record.Route, request.RequestUri.AbsolutePath);
+                baselines++;
+                return Task.FromResult(Json(HttpStatusCode.OK, "{\"data\":{\"id\":2}}"));
+            }, HttpDesktopOperationMode.MasterWriteV1);
+            await restarted.SignIn();
+            var observed = await restarted.Operations.CheckAsync(CancellationToken.None);
+            if (automatic)
+            {
+                Assert.Null(observed.Certificate);
+                Assert.Equal("UNKNOWN", observed.State);
+                Assert.Equal(record.OperationId, store.Load()!.OperationId);
+                Assert.Equal(0, baselines);
+            }
+            else
+            {
+                Assert.Equal(caseId, observed.Certificate!.CaseId);
+                Assert.Null(observed.Certificate.RejectionCode);
+                var accepted = await restarted.Operations.AcceptCertifiedNotExecutedAsync(observed.Certificate, CancellationToken.None);
+                Assert.True(accepted.FenceReleased);
+                Assert.Null(store.Load());
+                Assert.Equal(1, baselines);
+            }
+        }
+
         private static HttpResponseMessage CatalogVersionContext() =>
             Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
             {
@@ -631,20 +784,20 @@ namespace MyDmsVn.Desktop.Session.Tests
                 ["catalogConcurrency"] = CatalogRowVersion.Capability
             } }.ToString(Formatting.None));
 
-        private static HttpResponseMessage CatalogConflictStatus(HttpPendingWriteRecord record, string scenario) =>
+        private static HttpResponseMessage RevisionConflictStatus(HttpPendingWriteRecord record, string scenario, bool security = false) =>
             Json(HttpStatusCode.OK, new JObject { ["data"] = new JObject
             {
-                ["contractVersion"] = record.Protocol, ["actorUserId"] = record.ActorUserId,
-                ["deploymentEpoch"] = record.DeploymentEpoch, ["operationId"] = record.OperationId,
-                ["operationKind"] = record.Kind, ["method"] = record.Method,
-                ["routeScope"] = "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
+                ["contractVersion"] = scenario == "wrong-protocol" ? "other" : record.Protocol, ["actorUserId"] = scenario == "wrong-actor" ? record.ActorUserId + 1 : record.ActorUserId,
+                ["deploymentEpoch"] = scenario == "wrong-epoch" ? Guid.Empty.ToString("D") : record.DeploymentEpoch, ["operationId"] = scenario == "wrong-operation" ? Guid.Empty.ToString("D") : record.OperationId,
+                ["operationKind"] = scenario == "wrong-kind" ? "Security.Role.Update" : record.Kind, ["method"] = scenario == "wrong-method" ? "DELETE" : record.Method,
+                ["routeScope"] = security && scenario != "wrong-route" ? "/api/v1/security/mutations" : "/api/v1/catalog/products/{id}", ["requestTargetId"] = 2,
                 ["requestFingerprint"] = scenario == "wrong-proof" ? new string('f', 64) : record.Fingerprint,
                 ["state"] = "NOT_EXECUTED",
-                ["rejectionCode"] = scenario == "wrong-reason" ? "SomeOtherConflict" : CatalogRowVersion.ConflictCode,
+                ["rejectionCode"] = scenario == "wrong-reason" ? "SomeOtherConflict" : security ? SecurityWriteProtocol.ConflictCode : CatalogRowVersion.ConflictCode,
                 ["terminal"] = new JObject
                 {
                     ["decisionId"] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-                    ["caseId"] = scenario == "wrong-case" ? "CASE_WRONG" : "rv-conflict-" + record.OperationId,
+                    ["caseId"] = scenario == "wrong-case" ? "CASE_WRONG" : (security ? SecurityWriteProtocol.ConflictCasePrefix : "rv-conflict-") + record.OperationId,
                     ["decidedAtUtc"] = "2026-11-16T00:00:00.0000000Z"
                 }
             } }.ToString(Formatting.None));

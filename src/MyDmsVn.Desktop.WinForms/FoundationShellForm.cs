@@ -533,7 +533,7 @@ namespace MyDmsVn.Desktop.WinForms
                 const string key = "security-administration";
                 if (!_documents.TryGetValue(key, out var page)) OpenSecurityAdministration();
                 else if (WorkspaceContent(page) is SecurityWorkspaceControl security)
-                    _ = security.ReloadAfterRecoveryAsync();
+                    _ = security.ReloadAfterRecoveryAsync(dialog.RecoveredWrite.RejectionCode == SecurityWriteProtocol.ConflictCode);
             }
         }
 

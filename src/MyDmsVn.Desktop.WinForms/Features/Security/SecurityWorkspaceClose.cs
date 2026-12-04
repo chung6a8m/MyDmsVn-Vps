@@ -28,11 +28,11 @@ public sealed partial class SecurityWorkspaceControl : IWorkspaceCloseParticipan
             ViewModel.EditorIdentity != editor || ViewModel.EditorRevision != revision) return false;
         return await ViewModel.ResolveDraftAsync(resolution.Value, CancellationToken.None);
     }
-    internal async Task ReloadAfterRecoveryAsync()
+    internal async Task ReloadAfterRecoveryAsync(bool certifiedConflict)
     {
         if (ViewModel.RequiresRecovery)
         {
-            if (await ViewModel.ReloadForComparisonAsync(CancellationToken.None) && !IsDisposed)
+            if (await ViewModel.ReloadForComparisonAsync(CancellationToken.None) && !IsDisposed && !certifiedConflict)
                 ViewModel.ReviewRecoveryAndRebase();
         }
         else if (ViewModel.CanNavigate)

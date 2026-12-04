@@ -1351,6 +1351,17 @@ jobs:
           c2storage=$?
           set -e
           test "$c2" = 0 && test "$c3" = 0 && test "$c3benchmark" = 0 && test "$c2diagnostics" = 0 && test "$c2storage" = 0
+      - name: Qualify schema23 Security conflict migration and restricted Host
+        if: ${{ !cancelled() && steps.customer_ready.outcome == 'success' && steps.customer_build.outcome == 'success' }}
+        run: bash scripts/test-security-revision-ci.sh
+      - name: Preserve schema23 migration and test evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: security-revision-schema23
+          path: |
+            resilience23-*.txt
+            resilience23.trx
       - name: Validate CACHE02C.2 schema22 raw receipts and writer tolerance
         if: always()
         env:

@@ -1,4 +1,5 @@
 using System;
+using MyDmsVn.Contracts;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -104,7 +105,12 @@ public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStor
         }
         catch (SqlException exception) when (TryMap(exception, out var error))
         {
-            unitOfWork.Rollback();
+            if (IsRevisionFailure(exception, "ApplySecurityAdministration"))
+                await CertifyAfterRollbackAsync(unitOfWork, mutation.JournalIntent, mutation.ActorUserId,
+                    SecurityWriteProtocol.MutationKind((int)mutation.Target, (int)mutation.Operation), mutation.TargetId,
+                    mutation.ExpectedRevision, mutation.Operation == SecurityAdministrationOperation.SetMembership ? mutation.RelatedId : null,
+                    mutation.ExpectedRelatedRevision, cancellationToken).ConfigureAwait(false);
+            else unitOfWork.Rollback();
             return error;
         }
         catch
@@ -172,7 +178,10 @@ public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStor
         }
         catch (SqlException exception) when (TryMapImport(exception, out var error))
         {
-            unitOfWork.Rollback();
+            if (IsRevisionFailure(exception, "ApplySecurityPermissionImport"))
+                await CertifyAfterRollbackAsync(unitOfWork, journalIntent, actorUserId, SecurityWriteProtocol.ImportKind((int)import.TargetType),
+                    import.TargetId, expectedTargetRevision, null, null, cancellationToken).ConfigureAwait(false);
+            else unitOfWork.Rollback();
             return error;
         }
         catch
@@ -184,6 +193,23 @@ public sealed class SqlSecurityAdministrationStore : ISecurityAdministrationStor
 
             throw;
         }
+    }
+
+    private static bool IsRevisionFailure(SqlException exception, string procedure) =>
+        exception.Number == 51030 && (exception.Procedure == procedure || exception.Procedure == "dbo." + procedure);
+
+    private async Task CertifyAfterRollbackAsync(IUnitOfWork original, MasterWriteIntent? intent, int actor,
+        string? kind, int target, long? expected, int? related, long? relatedExpected, CancellationToken token)
+    {
+        if (original is SqlUnitOfWork sql) await sql.ConfirmRevisionRollbackAsync(token).ConfigureAwait(false);
+        else original.Rollback();
+        if (intent == null || !expected.HasValue || intent.Identity.Kind != kind ||
+            intent.Identity.TargetId != target || !SecurityWriteProtocol.IsVersionedMutation(intent.Identity.Kind)) return;
+        using var fresh = await _unitOfWorkFactory.CreateAsync(token).ConfigureAwait(false);
+        fresh.BeginTransaction();
+        if (fresh.Repository<IMasterWriteJournal>() is ISecurityConflictJournal journal &&
+            await journal.TryRecordConflictAsync(intent, actor, expected.Value, related, relatedExpected, token).ConfigureAwait(false))
+            fresh.Commit();
     }
 
     private static bool TryMapImport(SqlException exception, out Error error)
