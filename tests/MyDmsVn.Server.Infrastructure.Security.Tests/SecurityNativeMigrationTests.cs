@@ -37,7 +37,13 @@ public sealed class SecurityNativeMigrationTests
             var absent = await permissions.GetSnapshotAsync(int.MaxValue, "Catalog.Products.Read", CancellationToken.None);
             Assert.False(absent.IsAccountActive); Assert.Null(absent.DatabaseUsername);
             var stamp = new DateTime(2026, 10, 18, 1, 2, 3, DateTimeKind.Utc).AddTicks(1234567);
-            var replacement = new PasswordReplacement(id, "old-hash", "Legacy", "new-hash", "", "BCrypt", stamp);
+            foreach (var stale in new[] {
+                new PasswordReplacement(id, "OLD-HASH", "legacy-salt", "Legacy", "new-hash", "", "BCrypt", stamp),
+                new PasswordReplacement(id, "old-hash", "legacy-salt ", "Legacy", "new-hash", "", "BCrypt", stamp),
+                new PasswordReplacement(id, "old-hash", "legacy-salt", "legacy", "new-hash", "", "BCrypt", stamp)
+            })
+                Assert.False(await users.TryReplacePasswordAsync(stale, CancellationToken.None));
+            var replacement = new PasswordReplacement(id, "old-hash", "legacy-salt", "Legacy", "new-hash", "", "BCrypt", stamp);
             Assert.True(await users.TryReplacePasswordAsync(replacement, CancellationToken.None)); Assert.False(await users.TryReplacePasswordAsync(replacement, CancellationToken.None));
             Assert.Equal(stamp, await NativeSql.Scalar<DateTime>(oracle, null, "SELECT UpdatedAtUtc FROM dbo.Users"));
             account = await users.FindByNormalizedUsernameAsync("NGƯỜI", CancellationToken.None); Assert.Equal("new-hash", account!.PasswordHash); Assert.Equal("", account.PasswordSalt); Assert.Equal("BCrypt", account.PasswordAlgorithm);

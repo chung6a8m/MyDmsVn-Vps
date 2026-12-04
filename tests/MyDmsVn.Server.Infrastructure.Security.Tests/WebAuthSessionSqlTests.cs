@@ -27,7 +27,7 @@ public sealed class WebAuthSessionSqlTests
     {
         var issuedAt = test.Clock.UtcNow;
         var store = new SqlWebAuthSessionStore(test.Factory, test.Clock, options: new WebAuthSessionOptions(2, 5));
-        var token = (await store.IssueAsync(test.UserId, None))!;
+        var token = (await store.IssueAsync(test.Credential, None))!;
         Assert.Equal(issuedAt.AddDays(2), token.ExpiresAtUtc);
         Assert.Equal(issuedAt.AddDays(5), token.AbsoluteExpiresAtUtc);
         foreach (var day in new[] { 1d, 2.5d, 4d })
@@ -45,7 +45,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Issue_persists_only_hash_and_authoritative_session_actor() => Owned(async test =>
     {
-        var issued = (await test.Store.IssueAsync(test.UserId, None))!;
+        var issued = (await test.Store.IssueAsync(test.Credential, None))!;
         Assert.NotNull(issued);
         Assert.Equal(36, issued.RefreshToken.Length);
         Assert.Equal('4', issued.RefreshToken[14]);
@@ -65,7 +65,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Rotation_consumes_parent_and_replay_revokes_even_issued_child() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         test.Clock.UtcNow = test.Clock.UtcNow.AddDays(3);
         var child = (await test.Store.RotateAsync(parent.RefreshToken, None))!;
         Assert.NotNull(child);
@@ -83,7 +83,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Consumed_ancestor_replay_revokes_active_family_even_after_ancestor_expiry() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         test.Clock.UtcNow = test.Clock.UtcNow.AddDays(6);
         var child = (await test.Store.RotateAsync(parent.RefreshToken, None))!;
         test.Clock.UtcNow = test.Clock.UtcNow.AddDays(2);
@@ -96,7 +96,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SqlConcurrency)]
     public Task Concurrent_refresh_grants_at_most_one_child_and_replay_revokes_family() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         var factory = test.Own(new RecordingFactory(test.ConnectionString));
         var store = new SqlWebAuthSessionStore(factory, test.Clock);
         var blocker = await test.BlockSessionAsync(parent.SessionId);
@@ -117,7 +117,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SqlConcurrency)]
     public Task Logout_racing_refresh_leaves_no_active_session_and_is_idempotent() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         var factory = test.Own(new RecordingFactory(test.ConnectionString));
         var store = new SqlWebAuthSessionStore(factory, test.Clock);
         var blocker = await test.BlockSessionAsync(parent.SessionId);
@@ -138,9 +138,9 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Disabled_user_fails_closed_and_refresh_permanently_revokes_family() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         await test.Connection.ExecuteAsync("UPDATE dbo.Users SET IsActive=0 WHERE UserId=@id;", new { id = test.UserId });
-        Assert.Null(await test.Store.IssueAsync(test.UserId, None));
+        Assert.Null(await test.Store.IssueAsync(test.Credential, None));
         Assert.Null(await test.Store.GetActiveUserAsync(parent.SessionId, test.UserId, None));
         Assert.Null(await test.Store.RotateAsync(parent.RefreshToken, None));
         await test.Connection.ExecuteAsync("UPDATE dbo.Users SET IsActive=1 WHERE UserId=@id;", new { id = test.UserId });
@@ -150,8 +150,8 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Disable_then_reenable_without_auth_request_cannot_restore_old_session() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
-        var otherDevice = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
+        var otherDevice = (await test.Store.IssueAsync(test.Credential, None))!;
         await test.Connection.ExecuteAsync("UPDATE dbo.Users SET IsActive=0 WHERE UserId=@id; UPDATE dbo.Users SET IsActive=1 WHERE UserId=@id;", new { id = test.UserId });
         Assert.Null(await test.Store.GetActiveUserAsync(parent.SessionId, test.UserId, None));
         Assert.Null(await test.Store.GetActiveUserAsync(otherDevice.SessionId, test.UserId, None));
@@ -161,7 +161,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Idle_expiry_denies_token_and_access_at_exact_boundary() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         test.Clock.UtcNow = parent.ExpiresAtUtc;
         Assert.Null(await test.Store.GetActiveUserAsync(parent.SessionId, test.UserId, None));
         Assert.Null(await test.Store.RotateAsync(parent.RefreshToken, None));
@@ -170,7 +170,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Repeated_refresh_never_extends_absolute_lifetime() => Owned(async test =>
     {
-        var token = (await test.Store.IssueAsync(test.UserId, None))!;
+        var token = (await test.Store.IssueAsync(test.Credential, None))!;
         var absolute = token.AbsoluteExpiresAtUtc;
         for (var day = 0; day < 4; day++)
         {
@@ -187,7 +187,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Unknown_token_never_revokes_another_session() => Owned(async test =>
     {
-        var token = (await test.Store.IssueAsync(test.UserId, None))!;
+        var token = (await test.Store.IssueAsync(test.Credential, None))!;
         var unknown = Guid.NewGuid().ToString("D");
         Assert.Null(await test.Store.RotateAsync(unknown, None));
         await test.Store.RevokeAsync(unknown, None);
@@ -197,8 +197,8 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Logout_and_replay_revoke_only_the_proven_family() => Owned(async test =>
     {
-        var first = (await test.Store.IssueAsync(test.UserId, None))!;
-        var second = (await test.Store.IssueAsync(test.UserId, None))!;
+        var first = (await test.Store.IssueAsync(test.Credential, None))!;
+        var second = (await test.Store.IssueAsync(test.Credential, None))!;
         Assert.NotNull(await test.Store.RotateAsync(first.RefreshToken, None));
         Assert.Null(await test.Store.RotateAsync(first.RefreshToken, None));
         await test.Store.RevokeAsync(first.RefreshToken, None);
@@ -210,7 +210,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Failed_child_insert_rolls_back_parent_consumption() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         await test.Connection.ExecuteAsync("CREATE TRIGGER dbo.WebAuthTestRejectChild ON dbo.WebRefreshTokens AFTER INSERT AS BEGIN THROW 51991, 'Injected insert failure.', 1; END;");
         await Assert.ThrowsAsync<SqlException>(() => test.Store.RotateAsync(parent.RefreshToken, None));
         Assert.Equal(1, await test.Connection.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.WebRefreshTokens;"));
@@ -223,7 +223,7 @@ public sealed class WebAuthSessionSqlTests
     public Task Failed_initial_token_insert_rolls_back_new_session() => Owned(async test =>
     {
         await test.Connection.ExecuteAsync("CREATE TRIGGER dbo.WebAuthTestRejectIssue ON dbo.WebRefreshTokens AFTER INSERT AS BEGIN THROW 51992, 'Injected initial insert failure.', 1; END;");
-        await Assert.ThrowsAsync<SqlException>(() => test.Store.IssueAsync(test.UserId, None));
+        await Assert.ThrowsAsync<SqlException>(() => test.Store.IssueAsync(test.Credential, None));
         Assert.Equal(0, await test.Connection.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.WebRefreshTokens;"));
         Assert.Equal(0, await test.Connection.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.WebAuthSessions;"));
     });
@@ -231,7 +231,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SecurityProvisioning)]
     public Task Maintenance_keeps_replay_evidence_through_absolute_expiry_plus_retention() => Owned(async test =>
     {
-        var parent = (await test.Store.IssueAsync(test.UserId, None))!;
+        var parent = (await test.Store.IssueAsync(test.Credential, None))!;
         Assert.NotNull(await test.Store.RotateAsync(parent.RefreshToken, None));
         var maintenance = new SqlWebAuthSessionMaintenance(test.Factory, test.Clock);
         test.Clock.UtcNow = parent.AbsoluteExpiresAtUtc.AddDays(7).AddTicks(-1);
@@ -248,7 +248,7 @@ public sealed class WebAuthSessionSqlTests
     {
         var audit = new FailingAuditWriter();
         var store = new SqlWebAuthSessionStore(test.Factory, test.Clock, audit);
-        var parent = (await store.IssueAsync(test.UserId, None))!;
+        var parent = (await store.IssueAsync(test.Credential, None))!;
         Assert.NotNull(await store.RotateAsync(parent.RefreshToken, None));
         Assert.Null(await store.RotateAsync(parent.RefreshToken, None));
         Assert.Null(await store.GetActiveUserAsync(parent.SessionId, test.UserId, None));
@@ -262,7 +262,7 @@ public sealed class WebAuthSessionSqlTests
     [SqlServerFact(SqlTestCategory.SqlConcurrency)]
     public Task Waiting_session_lookup_checks_clock_after_session_lock_is_acquired() => Owned(async test =>
     {
-        var token = (await test.Store.IssueAsync(test.UserId, None))!;
+        var token = (await test.Store.IssueAsync(test.Credential, None))!;
         var factory = test.Own(new RecordingFactory(test.ConnectionString));
         var store = new SqlWebAuthSessionStore(factory, test.Clock);
         var blocker = await test.BlockSessionAsync(token.SessionId);
@@ -327,6 +327,7 @@ public sealed class WebAuthSessionSqlTests
         { Connection = connection; UserId = userId; Clock = clock; Factory = factory; Store = store; ConnectionString = connectionString; }
         public SqlConnection Connection { get; }
         public int UserId { get; }
+        public VerifiedCredential Credential => new VerifiedCredential(UserId, "hash", "", "BCrypt");
         public MutableClock Clock { get; }
         public IDbConnectionFactory Factory { get; }
         public SqlWebAuthSessionStore Store { get; }

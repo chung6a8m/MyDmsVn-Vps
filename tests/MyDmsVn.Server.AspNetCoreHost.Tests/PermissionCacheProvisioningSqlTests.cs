@@ -24,7 +24,7 @@ namespace MyDmsVn.Server.AspNetCoreHost.Tests;
 [Collection("MasterWriteSql")]
 public sealed class PermissionCacheProvisioningSqlTests
 {
-    private static string Connection(string variable)
+    internal static string Connection(string variable)
     {
         var source = Environment.GetEnvironmentVariable(variable);
         Assert.False(string.IsNullOrEmpty(source), "Dedicated provisioning SQL fixture is required.");

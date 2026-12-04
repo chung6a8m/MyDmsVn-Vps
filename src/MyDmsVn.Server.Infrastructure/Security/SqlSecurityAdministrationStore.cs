@@ -17,6 +17,7 @@ using MyDmsVn.Server.Application.Persistence;
 using MyDmsVn.Server.Application.Operations;
 using MyDmsVn.Server.Application.Security;
 using MyDmsVn.Server.Infrastructure.Persistence;
+using MyDmsVn.Server.Infrastructure.Identity;
 
 namespace MyDmsVn.Server.Infrastructure.Security;
 
@@ -372,8 +373,15 @@ public sealed class SqlSecurityAdministrationRepository : ISecurityAdministratio
             SqlRead.P("@ExpectedRevision", SqlDbType.BigInt, mutation.ExpectedRevision), SqlRead.P("@ExpectedRelatedRevision", SqlDbType.BigInt, mutation.ExpectedRelatedRevision),
             SqlRead.P("@CorrelationId", SqlDbType.UniqueIdentifier, mutation.CorrelationId));
         command.CommandType = CommandType.StoredProcedure;
-        return await SqlRead.SingleAsync(command, reader => new SecurityAdministrationResultDto(
+        var result = await SqlRead.SingleAsync(command, reader => new SecurityAdministrationResultDto(
             reader.GetInt64(0), reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetInt64(2)), cancellationToken).ConfigureAwait(false);
+        if (result.Changed && mutation.Target == SecurityAdministrationTarget.User &&
+            mutation.Operation == SecurityAdministrationOperation.SetPassword)
+        {
+            await SqlWebAuthSessionStore.RevokeUserSessionsAsync(_context.Connection, _context.Transaction!,
+                mutation.TargetId, DateTime.UtcNow, cancellationToken).ConfigureAwait(false);
+        }
+        return result;
     }
 
     public async Task<PermissionAssignmentImportTargetState> ReadTargetAsync(

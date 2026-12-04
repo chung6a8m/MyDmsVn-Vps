@@ -39,6 +39,7 @@ namespace MyDmsVn.Server.Application.Identity
         public PasswordReplacement(
             int userId,
             string expectedPasswordHash,
+            string expectedPasswordSalt,
             string expectedPasswordAlgorithm,
             string passwordHash,
             string passwordSalt,
@@ -47,6 +48,7 @@ namespace MyDmsVn.Server.Application.Identity
         {
             UserId = userId;
             ExpectedPasswordHash = expectedPasswordHash;
+            ExpectedPasswordSalt = expectedPasswordSalt;
             ExpectedPasswordAlgorithm = expectedPasswordAlgorithm;
             PasswordHash = passwordHash;
             PasswordSalt = passwordSalt;
@@ -55,6 +57,7 @@ namespace MyDmsVn.Server.Application.Identity
         }
 
         public int UserId { get; }
+        public string ExpectedPasswordSalt { get; }
         public string ExpectedPasswordHash { get; }
         public string ExpectedPasswordAlgorithm { get; }
         public string PasswordHash { get; }

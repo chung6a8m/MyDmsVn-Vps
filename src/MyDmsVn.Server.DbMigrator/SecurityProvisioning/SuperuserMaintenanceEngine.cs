@@ -65,6 +65,8 @@ public sealed class SuperuserMaintenanceEngine
                 throw new InvalidOperationException("The bound superuser could not be recovered.");
             }
 
+            await SqlWebAuthSessionStore.RevokeUserSessionsAsync(connection, transaction, expectedUserId,
+                utcNow, cancellationToken).ConfigureAwait(false);
             transaction.Commit();
         }
         catch

@@ -75,11 +75,13 @@ namespace MyDmsVn.Server.Application.Identity
                 return InvalidCredentials();
             }
 
+            var credential = new VerifiedCredential(user.UserId, user.PasswordHash, user.PasswordSalt, user.PasswordAlgorithm);
             if (!isCurrentAlgorithm || _passwordHasher.NeedsRehash(user.PasswordHash))
             {
                 var replacement = new PasswordReplacement(
                     user.UserId,
                     user.PasswordHash,
+                    user.PasswordSalt,
                     user.PasswordAlgorithm,
                     _passwordHasher.Hash(request.Password),
                     string.Empty,
@@ -107,11 +109,17 @@ namespace MyDmsVn.Server.Application.Identity
                     }
 
                     user = refreshedUser;
+                    credential = new VerifiedCredential(user.UserId, user.PasswordHash, user.PasswordSalt, user.PasswordAlgorithm);
+                }
+                else
+                {
+                    credential = new VerifiedCredential(user.UserId, replacement.PasswordHash, replacement.PasswordSalt, replacement.PasswordAlgorithm);
                 }
             }
 
             await AuditAsync(user.UserId, SecurityAuditOutcome.Succeeded, cancellationToken)
                 .ConfigureAwait(false);
+            request.SetVerifiedCredential(credential);
             return new CurrentUserDto(user.UserId, user.Username, user.DisplayName);
         }
 

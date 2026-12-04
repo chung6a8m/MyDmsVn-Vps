@@ -14,6 +14,12 @@ The legacy `src/MyDmsVn.Server.DbMigrator/Program.cs` dispatches:
 
 The implementation resides under `src/MyDmsVn.Server.DbMigrator/SecurityProvisioning/`. Exact parameters, safe input restrictions, audit and database privileges are enforced in the code. Before any privileged invocation, inspect corresponding `*Command.cs`, understand required authenticated database context, and use a controlled non-production environment. Do not transmit secrets in command-line arguments, logs, PRs or chat.
 
+## Password changes and web sessions
+
+After a successful administrative **Set password** or **recover-superuser**, every web session for that account requires a new sign-in, including other devices and browser profiles. Previously issued access and refresh tokens stop working when the credential transaction commits. If the transaction rolls back, the previous credential and sessions retain their prior state. Other accounts keep their sessions. An automatic password-hash upgrade during sign-in preserves existing sessions.
+
+A sign-in already in progress during a reset may return an authentication error or an immediately expired session. Sign in again using the new password. Local Desktop schema10 has no web session families. The web path uses the existing session tables on schema11 and later.
+
 ## Restrictions
 
 - Do not assume the baseline admin CLI is Linux-compatible; the current DbMigrator is `net48` and not yet migrated to FluentMigrator.

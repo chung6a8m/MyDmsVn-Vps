@@ -24,6 +24,10 @@
 
 **B: NOT REQUESTED.** The Windows package smoke is SQL-free; Linux SQL2022 CI does not establish Windows/SQL2017 or attended business acceptance. Issue #45 remains open: original incident cause, crash-persistent draft and broader upgrade/rollback and UNKNOWN recovery work are not established by these follow-ups. Next Owner-requested A work may address versioned Windows/Linux binary handoff and then lifecycle upgrades; these are not started or approved for deployment by this record.
 
+## Credential and session lifecycle
+
+**VPS-RESILIENCE-01 — A implementation under review.** Administrative password reset and bound-superuser recovery revoke the target’s web sessions in the credential transaction. Web login verifies the credential tuple again under the account lock before creating a family. The retained Local schema10 has no web sessions. See the [Security administration runbook](../SECURITY_ADMINISTRATION_RUNBOOK.md#password-changes-and-web-sessions). Final-HEAD CI is pending. B is NOT REQUESTED.
+
 ## Catalog and Security UNKNOWN recovery
 
 A increment under review. The [Product Update pilot](https://github.com/chung6a8m/MyDmsVn-Vps/pull/57) adds the schema14 journal. [Catalog coverage](https://github.com/chung6a8m/MyDmsVn-Vps/pull/58) adds all twelve Catalog mutations. [Typed Security writes](https://github.com/chung6a8m/MyDmsVn-Vps/pull/59) add schema15. The [final stacked change](https://github.com/chung6a8m/MyDmsVn-Vps/pull/60) adds schema16, operator-certified negative outcomes and the coordinated Windows package. See the [recovery runbook](../runbooks/master-write-recovery.md). B: NOT REQUESTED.
