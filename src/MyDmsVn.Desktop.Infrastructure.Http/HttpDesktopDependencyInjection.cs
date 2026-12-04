@@ -32,6 +32,7 @@ namespace MyDmsVn.Desktop.Infrastructure.Http
                 provider.GetRequiredService<HttpDesktopSession>());
             services.TryAddSingleton<HttpDesktopTransport>();
             services.TryAddSingleton<IHttpPendingWriteStore, WindowsHttpPendingWriteStore>();
+            services.TryAddSingleton<ISalesEditorCheckpointStore, WindowsSalesEditorCheckpointStore>();
             services.TryAddSingleton<HttpDesktopOperations>();
             services.TryAddSingleton<IDesktopWriteRecovery>(provider =>
                 provider.GetRequiredService<HttpDesktopOperations>());

@@ -16,7 +16,7 @@ public sealed class SalesReceiptLineViewModel : ObservableObject
     private bool _isGift;
     internal SalesReceiptLineViewModel(Func<bool> canEdit, Action beforeChanged, Action<string> changed, ISalesReceiptPreviewCalculator calculator)
     { _canEdit = canEdit; _beforeChanged = beforeChanged; _changed = changed; _calculator = calculator; }
-    public Guid ClientKey { get; } = Guid.NewGuid();
+    public Guid ClientKey { get; private set; } = Guid.NewGuid();
     public long SaleLineId { get; private set; }
     public int ProductId
     {
@@ -63,6 +63,18 @@ public sealed class SalesReceiptLineViewModel : ObservableObject
         if (quantityChanged) OnPropertyChanged(nameof(Quantity));
         if (priceChanged) OnPropertyChanged(nameof(UnitPrice));
         if (quantityChanged || priceChanged) OnPropertyChanged(nameof(LineAmount));
+    }
+    internal void Restore(SalesDraftLine line)
+    {
+        ClientKey = line.ClientKey;
+        SaleLineId = line.SaleLineId;
+        _productId = line.Product.Id;
+        ProductDisplayName = line.Product.DisplayName;
+        ProductIsActive = line.Product.IsActive;
+        Unit = line.Unit;
+        _quantity = line.Quantity;
+        _unitPrice = line.UnitPrice;
+        _isGift = line.IsGift;
     }
     internal void Apply(SalesReceiptLineDto line)
     {

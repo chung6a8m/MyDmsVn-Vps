@@ -118,6 +118,22 @@ jobs:
             }
             Write-Host "VPS-10.3 $group tests executed=$($counts.executed), passed=$($counts.passed); not attended physical GUI acceptance"
           }
+      - name: Verify Sales native checkpoint restore and Local adapter composition
+        if: matrix.id == 'desktop'
+        shell: pwsh
+        env:
+          TEST_PROJECT: ${{ matrix.project }}
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'vps10-desktop-culture'
+          dotnet test $env:TEST_PROJECT -c Release -f net48 --no-build --no-restore `
+            --filter 'FullyQualifiedName~SalesCheckpointControlTests|FullyQualifiedName~WinForms_composition_resolves_sales_factory_and_shell_navigation_without_sql' `
+            --logger "trx;LogFileName=sales-draft-controls.trx" --results-directory $results
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Sales draft tests failed' }
+          [xml]$trx = Get-Content -LiteralPath (Join-Path $results 'sales-draft-controls.trx') -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.total -ne 11 -or [int]$counts.executed -ne 11 -or [int]$counts.passed -ne 11) {
+            throw "Unexpected Windows Sales draft test counts: $($counts.OuterXml)"
+          }
       - name: Preserve VPS-10.3 Desktop culture TRX
         if: always() && matrix.id == 'desktop'
         uses: actions/upload-artifact@v6

@@ -11,7 +11,7 @@ using MyDmsVn.Contracts;
 
 namespace MyDmsVn.Desktop.Application;
 
-public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
+public sealed partial class SalesReceiptEditorViewModel : ObservableObject, IDisposable
 {
     private readonly object _sync = new object();
     private readonly ISalesReceiptApiClient _api;
@@ -55,6 +55,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _sessionVersion = session.Version;
+        _checkpointOwner = session.CurrentUser;
         _api = (api ?? throw new ArgumentNullException(nameof(api))).ForSession(_sessionVersion);
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _calculator = calculator ?? throw new ArgumentNullException(nameof(calculator));
@@ -90,7 +91,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
     public bool RequiresCreateOutcomeReview { get; private set; }
     public bool RequiresPostOutcomeReload { get; private set; }
     private bool CanUseDraft => SessionCurrent && _read && !_denied && !IsBusy && Status == "Draft" &&
-        !RequiresCreateOutcomeReview && !RequiresPostOutcomeReload;
+        !RequiresCreateOutcomeReview && !RequiresPostOutcomeReload && !HasSubmittedCheckpoint;
     public bool CanEdit => CanUseDraft && _write && !_mutatingDraft;
     private bool CanCommand(SalesCommandIntent intent) => CanUseDraft && (intent == SalesCommandIntent.Save ? _write : _post);
     public decimal? TotalAmount
@@ -137,7 +138,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         {
             if (!SessionCurrent) return;
             _read = read; _write = write; _post = post; _denied = !read;
-            if (!read) { Invalidate(); Scrub(); }
+            if (!read) { FlushCheckpoint(); Invalidate(); Scrub(); }
             Notify();
         }
     }
@@ -279,6 +280,15 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
                     { Error = new ApiError(ApiStatusCode.Conflict, "SalesReceipt.SaveRequired", "Save pending changes before posting."); PublishFailure(feedback, Error); Notify(); return; }
                     if (intent == SalesCommandIntent.Save && SaleId > 0 && !IsDirty) return;
                     if (!ValidDraft()) { if (intent == SalesCommandIntent.Save) _lastSaveStatus = WorkspaceSaveStatus.Rejected; Error = new ApiError(ApiStatusCode.BadRequest, "SalesReceipt.InvalidDraft", "Resolve the sales header and line validation errors."); PublishFailure(feedback, Error); Notify(); return; }
+                    if (DurableDraftsEnabled && intent == SalesCommandIntent.Save)
+                    {
+                        StageCheckpoint(_pending?.BufferRevision ?? _written?.BufferRevision ?? 0, false, _ => { });
+                        if (!FlushCheckpoint() || _written == null || _written.SubmittedOperationId.HasValue)
+                        {
+                            Error = new ApiError(ApiStatusCode.Conflict, "Sales.DraftProtection", "Review the retained draft before submitting.");
+                            PublishFailure(feedback, Error); Notify(); return;
+                        }
+                    }
                     operation = Begin(token, 2);
                     work = intent == SalesCommandIntent.Save ? SaveCore(operation, feedback) : PostCore(operation, feedback);
                 }
@@ -319,7 +329,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         _lastSaveStatus = WorkspaceSaveStatus.Unknown;
         Notify();
         var request = new SaveSalesReceiptRequest(SaleDate, CustomerId, WarehouseId, EmployeeId, Note, requestLines);
-        var result = await SaveDraftRequest(request, rows, operation.Cancellation.Token).ConfigureAwait(false);
+        var result = await SaveDraftRequest(request, rows, operation.Cancellation.Token, out var submittedStamp).ConfigureAwait(false);
         await Publish(operation, () =>
         {
             if (result.IsSuccess)
@@ -327,6 +337,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
                 var dto = result.Data!;
                 if (dto.Status != "Draft" || (!create && dto.SaleId != SaleId) || !Matches(dto, requestLines))
                 { Error = InvalidResponse(); PublishFailure(feedback, Error); return; }
+                if (submittedStamp != null) RetireWritten(submittedStamp(), acknowledged: true);
                 Apply(dto, rows); RequiresCreateOutcomeReview = false; Error = null;
                 _lastSaveStatus = WorkspaceSaveStatus.Saved;
                 feedback?.Publish(new DesktopNotification(DesktopNotificationKind.Success, create ? "Sale created." : "Sale saved."));
@@ -334,8 +345,8 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
             else
             {
                 _lastSaveStatus = KnownRejection(result.Error!) ? WorkspaceSaveStatus.Rejected : WorkspaceSaveStatus.Unknown;
-                if (create && KnownRejection(result.Error!)) RequiresCreateOutcomeReview = false;
-                if (!create && result.Error!.Status == ApiStatusCode.Conflict) BeginPostRecovery(SaleId);
+                if (create && !HasSubmittedCheckpoint && (KnownRejection(result.Error!) || DurableDraftsEnabled)) RequiresCreateOutcomeReview = false;
+                if (!create && (HasSubmittedCheckpoint || result.Error!.Status == ApiStatusCode.Conflict)) BeginPostRecovery(SaleId);
                 ErrorResult(result.Error!, rows);
                 PublishFailure(feedback, Error);
             }
@@ -356,7 +367,12 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         var version = Version;
         var rows = _lines.ToArray();
         BeginPostRecovery(id); Notify();
-        var result = await _api.PostAsync(new PostSalesReceiptRequest(id, version), operation.Cancellation.Token).ConfigureAwait(false);
+        var postRequest = new PostSalesReceiptRequest(id, version);
+        var postCheckpoint = DurableDraftsEnabled ? Capture(0) : null;
+        Func<Guid?>? submittedStamp = null;
+        var result = postCheckpoint == null
+            ? await _api.PostAsync(postRequest, operation.Cancellation.Token).ConfigureAwait(false)
+            : await ((ISalesDraftSaveRecovery)_api).PostAsync(postRequest, Barrier(postCheckpoint, out submittedStamp, true), operation.Cancellation.Token).ConfigureAwait(false);
         var knownPosted = false;
         await Publish(operation, () =>
         {
@@ -364,6 +380,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
             {
                 var dto = result.Data!;
                 if (dto.SaleId != id || dto.Status != "Posted" || string.IsNullOrWhiteSpace(dto.Version)) { Error = InvalidResponse(); PublishFailure(feedback, Error); return; }
+                if (submittedStamp != null) RetireWritten(submittedStamp(), acknowledged: true);
                 Status = dto.Status; Version = dto.Version; PostedAtUtc = dto.PostedAtUtc;
                 _postRecovery!.KnownPosted = dto;
                 IsDirty = false; TotalCost = null; GrossProfit = null; _postedAmount = _calculator.SumAmounts(_lines.Select(row => row.LineAmount!.Value));
@@ -430,8 +447,15 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ValidationIssues));
     }
     private Task<ApiResponse<SalesReceiptDto>> SaveDraftRequest(SaveSalesReceiptRequest request,
-        SalesReceiptLineViewModel[] rows, CancellationToken token)
+        SalesReceiptLineViewModel[] rows, CancellationToken token, out Func<Guid?>? submittedStamp)
     {
+        submittedStamp = null;
+        if (DurableDraftsEnabled)
+        {
+            if (_written == null || !(_api is ISalesDraftSaveRecovery transport))
+                throw new InvalidOperationException("Sales.DraftBarrierUnavailable");
+            return transport.SaveDraftAsync(SaleId, Version, request, Barrier(_written, out submittedStamp), token);
+        }
         if (_draftRecovery is { } store && _api is ISalesDraftSaveRecovery recovery && _session.CurrentUser is { } owner)
         {
             var lines = rows.Select((row, index) => new SalesReceiptLineDto(row.SaleLineId, index + 1,
@@ -454,8 +478,9 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
     {
         lock (_sync)
         {
-            if (!CanEdit || IsDirty || SaleId != 0 || _draftRecovery?.Take(_sessionVersion) is not { } draft)
+            if (!CanReplaceCleanDocument || _draftRecovery?.Take(_sessionVersion) is not { } draft)
                 return false;
+            StartRestoredDocument(Guid.NewGuid());
             Apply(draft, null);
             AdvanceDraftRevision();
             Notify();
@@ -608,7 +633,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
     private void Invalidate() { ++_operation; _active?.Cancel(); _active = null; _busy = 0; }
     private void SessionChanged(object? sender, EventArgs args)
     {
-        lock (_sync) { Invalidate(); ++_document; _editorIdentity = Guid.NewGuid(); ++_editRevision; _denied = true; _postRecovery = null;
+        lock (_sync) { CompleteSessionBoundary(); Invalidate(); ++_document; _editorIdentity = Guid.NewGuid(); ++_editRevision; _denied = true; _postRecovery = null;
             SetValidationIssues(Array.Empty<SalesReceiptValidationIssue>()); }
         _ = _ui.InvokeAsync(() => { lock (_sync) { Scrub(); Notify(); } }, CancellationToken.None);
     }
@@ -626,6 +651,7 @@ public sealed class SalesReceiptEditorViewModel : ObservableObject, IDisposable
         lock (_sync)
         {
             if (_disposed) return;
+            CompleteSessionBoundary();
             _disposed = true; Invalidate(); ++_document; _editorIdentity = Guid.NewGuid(); ++_editRevision; _postRecovery = null; _session.SessionChanged -= SessionChanged; Scrub(); Notify();
         }
     }

@@ -23,6 +23,22 @@ namespace MyDmsVn.Desktop.Application
         // Invoked on refresh-driven reauthentication while the Sales save is still local.
         Task<ApiResponse<SalesReceiptDto>> SaveDraftAsync(long saleId, string version,
             SaveSalesReceiptRequest request, System.Action preserveDraft, CancellationToken cancellationToken);
+        Task<ApiResponse<SalesReceiptDto>> SaveDraftAsync(long saleId, string version,
+            SaveSalesReceiptRequest request, SalesSubmissionBarrier barrier, CancellationToken cancellationToken);
+        Task<ApiResponse<PostSalesReceiptResponse>> PostAsync(PostSalesReceiptRequest request,
+            SalesSubmissionBarrier barrier, CancellationToken cancellationToken);
+    }
+
+    public sealed class SalesSubmissionBarrier
+    {
+        public SalesSubmissionBarrier(System.Action<System.Guid> markSubmitted, System.Action<System.Guid> restoreUnsent)
+        {
+            MarkSubmitted = markSubmitted ?? throw new System.ArgumentNullException(nameof(markSubmitted));
+            RestoreUnsent = restoreUnsent ?? throw new System.ArgumentNullException(nameof(restoreUnsent));
+        }
+
+        public System.Action<System.Guid> MarkSubmitted { get; }
+        public System.Action<System.Guid> RestoreUnsent { get; }
     }
 
     public interface IVersionedCatalogApiClient<TDto, TSave>

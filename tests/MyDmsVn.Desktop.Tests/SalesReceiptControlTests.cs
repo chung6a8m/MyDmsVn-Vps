@@ -238,7 +238,8 @@ public sealed class SalesReceiptControlTests
             using var provider = services.BuildServiceProvider();
             using var control = provider.GetRequiredService<ISalesReceiptControlFactory>().Create();
             using var shell = provider.GetRequiredService<FoundationShellForm>();
-            Assert.IsType<SalesReceiptControl>(control); Assert.Contains(shell.Navigation.Items, item => Equals(item.Tag, "sales-receipts"));
+            Assert.False(Assert.IsType<SalesReceiptControl>(control).Editor.DurableDraftsEnabled);
+            Assert.Contains(shell.Navigation.Items, item => Equals(item.Tag, "sales-receipts"));
             Assert.Null(shell.OpenSalesReceipts()); Assert.Empty(shell.Workspace.TabPages);
         }, TimeSpan.FromSeconds(20));
     }

@@ -292,8 +292,31 @@ internal sealed class SalesReceiptLinesGridAdapter : IDisposable
     }
     internal bool HasPendingEdit => _session != null;
     internal bool HasPendingDataEdit => _session != null && (_session.Column == 1
-        ? !Equals(_product.BootstrapControl.SelectedValue, _session.OriginalValue)
+        ? _product.BootstrapControl.HasPendingText || !Equals(_product.BootstrapControl.SelectedValue, _session.OriginalValue)
         : !string.Equals(_session.RawCandidate, _session.OriginalRaw, StringComparison.Ordinal));
+
+    internal void CaptureRaw(SalesEditorCheckpoint checkpoint)
+    {
+        if (_session == null || !HasPendingDataEdit) return;
+        var line = checkpoint.Lines.FirstOrDefault(row => row.ClientKey == _session.Line.ClientKey);
+        if (line == null) return;
+        if (_session.Column == 1) line.Product.PendingText = _session.RawCandidate;
+        if (_session.Column == 3) line.QuantityText = _session.RawCandidate;
+        if (_session.Column == 4) line.UnitPriceText = _session.RawCandidate;
+    }
+
+    internal bool RestoreRaw(SalesDraftLine saved)
+    {
+        var column = saved.Product.PendingText != null ? 1 : saved.QuantityText != null ? 3 : 4;
+        var text = saved.Product.PendingText ?? saved.QuantityText ?? saved.UnitPriceText;
+        if (text == null) return true;
+        var row = _editor.Lines.FirstOrDefault(line => line.ClientKey == saved.ClientKey);
+        if (row == null) return false;
+        FocusCell(row, column);
+        if (_session == null || _session.Line != row || _session.Column != column) return false;
+        _session.Input.Control.Text = text;
+        return true;
+    }
 
     internal bool TryPasteNumeric(string tsv)
     {
@@ -361,6 +384,7 @@ internal sealed class SalesReceiptLinesGridAdapter : IDisposable
         if (session != null && !_grid.IsDisposed && session.Input.IsEditing)
             session.Input.EditCellContext.EndEdit(true);
         EditError = null;
+        if (session != null && !_disposed) EditStateChanged?.Invoke(this, EventArgs.Empty);
         if (session?.Column == 1 && !_disposed) SearchProducts(null);
         if (!_disposed && !_resetting)
         {
@@ -578,6 +602,7 @@ internal sealed class SalesReceiptLinesGridAdapter : IDisposable
                 RefreshValidationAppearance();
                 EditStateChanged?.Invoke(this, EventArgs.Empty);
             }
+            if (!_disposed) EditStateChanged?.Invoke(this, EventArgs.Empty);
             if (wasProduct && !_disposed) SearchProducts(null);
         }
         if (_disposed || _resetting) return;
@@ -717,7 +742,7 @@ internal sealed class SalesReceiptLinesGridAdapter : IDisposable
             _inline.InvalidateValidation(_session.Target);
             if (!_bindingOptions && _session.Column == 1 && _product.BootstrapControl.HasPendingText)
                 SearchProducts(_session.RawCandidate);
-            if (_session.Column != 1) EditStateChanged?.Invoke(this, EventArgs.Empty);
+            EditStateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
     private void OnEditException(object sender, ExceptionEventArgs e)

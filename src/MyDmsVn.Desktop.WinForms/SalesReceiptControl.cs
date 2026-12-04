@@ -18,7 +18,7 @@ namespace MyDmsVn.Desktop.WinForms;
 
 public interface ISalesReceiptControlFactory { Control Create(); }
 
-public sealed class SalesReceiptControl : UserControl, IActivatableDesktopControl, ISalesCommandBufferAdmission, IWorkspaceCloseParticipant
+public sealed partial class SalesReceiptControl : UserControl, IActivatableDesktopControl, ISalesCommandBufferAdmission, IWorkspaceCloseParticipant
 {
     private readonly IDesktopSession _session;
     private readonly long _sessionVersion;
@@ -55,7 +55,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     private long _boundary;
     private long _closeBufferRevision;
     private long _saveSubmittedBufferRevision;
-    private long _activation;
+    private long _permissionGeneration;
     private IReadOnlyList<SalesReceiptListRow>? _projectedItems;
     private IReadOnlyList<long> _saleIds = Array.Empty<long>();
 
@@ -115,6 +115,9 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
         _inline = new SalesReceiptLinesGridAdapter((SalesReceiptLinesGrid)LineGrid, Editor, _products, () => WorkspaceMode == ReceiptWorkspaceMode.Detail && !Busy);
         LineGrid.Selection.FocusRowEntered += (_, __) => { if (!_applying && Current) { Editor.SelectLine(_inline.SelectedLine); ApplyState(); } };
         _inline.EditStateChanged += InlineChanged; _inline.LookupOperationStarted += SetOperation; _inline.ProductCommitted += ProductCommitted;
+        _reviewDraft = Button("Retained draft", () => SetOperation(ReviewDraftAsync()));
+        _checkpointTimer.Tick += (_, __) => { StageBuffers(); if (!Editor.FlushCheckpoint()) ApplyState(); };
+        if (Editor.DurableDraftsEnabled) _checkpointTimer.Start();
         NewButton = Button("New", BeginNew);
         SaveButton = Button("Save", () => SetOperation(SaveAsync()));
         PostButton = Button("Post", () => SetOperation(PostAsync())); PostButton.Outline = false;
@@ -202,21 +205,17 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     {
         if (!Current || Busy) return;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        var generation = _boundary; var activation = ++_activation;
+        var boundary = _boundary; var permissionRequest = ++_permissionGeneration;
         var read = await _permissions.CheckAsync("Sales.Receipts.Read", linked.Token);
         var write = await _permissions.CheckAsync("Sales.Receipts.Write", linked.Token);
         var post = await _permissions.CheckAsync("Sales.Receipts.Post", linked.Token);
-        if (!Current || linked.IsCancellationRequested || generation != _boundary || activation != _activation) return;
+        if (!Current || linked.IsCancellationRequested || boundary != _boundary || permissionRequest != _permissionGeneration) return;
         _read = read.IsSuccess && read.Data!.IsAllowed; _write = write.IsSuccess && write.Data!.IsAllowed; _post = post.IsSuccess && post.Data!.IsAllowed;
         if (!_read) { DenyProtectedState(); return; }
+        if (!_write) { CloseDraftReview(); Editor.FlushCheckpoint(); }
         Editor.SetAccess(_read, _write, _post); _list.SetAccess(true);
-        if (!_hasDetail && Editor.TryRestoreDraft())
-        {
-            BeginSaleDateSession();
-            _hasDetail = true;
-            WorkspaceMode = ReceiptWorkspaceMode.Detail;
-            _message = "Draft restored. Review the details and click Save to submit.";
-        }
+        if (WorkspaceMode == ReceiptWorkspaceMode.List && _write && CanReviewHere)
+            _draftAvailable = Editor.DurableDraftsEnabled ? Editor.ReadRetainedDraft() != null : Editor.HasSessionDraft;
         ApplyState();
         // Existing Detail activation refreshes permissions without admitting a document/query boundary.
         if (WorkspaceMode == ReceiptWorkspaceMode.Detail) return;
@@ -243,6 +242,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     }
     internal WorkspaceCloseState CaptureCloseState()
     {
+        StageBuffers(); Editor.FlushCheckpoint();
         var pending = WorkspaceMode == ReceiptWorkspaceMode.Detail &&
             (_inline.HasPendingDataEdit || SaleDateEditor.HasPendingEdit ||
              _lookups.Any(binding => !binding.Filter && binding.Control.HasPendingText));
@@ -308,6 +308,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
             await _ui.InvokeAsync(() =>
             {
                 if (!Current || Busy || !_read || Editor.IsAccessDenied || WorkspaceMode != ReceiptWorkspaceMode.Detail || token.IsCancellationRequested) return;
+                if (_rawRestoreError != null) { ApplyState(); return; }
                 var pending = _lookups.FirstOrDefault(binding => !binding.Filter && binding.Control.HasPendingText);
                 if (pending != null) { _message = "Choose a current header lookup result or cancel the pending query."; pending.Control.Focus(); ApplyState(); return; }
                 if (SaleDateEditor.HasPendingEdit && !SaleDateEditor.TryCommitPending())
@@ -333,18 +334,25 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
             return result;
         }
     }
-    private bool CanLeaveDetail()
+    private bool CanLeaveDetail() => CanLeaveDetail(false);
+
+    private bool CanLeaveDetail(bool cancelLookupQuery)
     {
+        StageBuffers(); Editor.FlushCheckpoint();
         if (Busy || Editor.RequiresPostOutcomeReload || Editor.RequiresCreateOutcomeReview) return false;
         if (WorkspaceMode == ReceiptWorkspaceMode.List) return true;
-        if (Editor.IsDirty || _inline.HasPendingDataEdit || SaleDateEditor.HasPendingEdit)
+        if (Editor.IsDirty || SaleDateEditor.HasPendingEdit || _inline.HasPendingDataEdit ||
+            (!cancelLookupQuery && Editor.DurableDraftsEnabled && RawDirty))
         { _message = "Save or cancel changes before leaving the sale."; ApplyState(); if (SaleDateEditor.HasPendingEdit) SaleDateEditor.Focus(); return false; }
         return _inline.TryFinishEdit(ReceiptEditIntent.ReturnToList);
     }
     internal bool TryShowReceiptList()
     {
-        if (!CanLeaveDetail()) return false;
-        CancelBoundary(); WorkspaceMode = ReceiptWorkspaceMode.List; ApplyState(); return true;
+        if (!CanLeaveDetail(true)) return false;
+        CancelBoundary(); WorkspaceMode = ReceiptWorkspaceMode.List;
+        // Back completed: the header lookup canceled its query and the accepted document is clean.
+        Editor.StageCheckpoint(_closeBufferRevision, false, _ => { });
+        ApplyState(); return true;
     }
     internal bool TryShowReceiptDetail()
     {
@@ -410,7 +418,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
         var lookup = new AccessibleLookupBox { AccessibleName = name, DisplayMember = nameof(CatalogLookupOption.DisplayName), ValueMember = nameof(CatalogLookupOption.Id), Width = 220, Dock = DockStyle.Top, SearchDebounceMilliseconds = 0 };
         lookup.SearchMembers.Add(nameof(CatalogLookupOption.DisplayName));
         var binding = new LookupBinding(lookup, vm, filter); _lookups.Add(binding);
-        lookup.TextChanged += (_, __) => { if (!_applying && Current && !Busy && lookup.Enabled && (filter || CanEditHeader) && lookup.HasPendingText) { if (!filter) ++_closeBufferRevision; SetOperation(vm.SetSearch(lookup.Text)); } };
+        lookup.TextChanged += (_, __) => { if (!_applying && Current && !Busy && lookup.Enabled && (filter || CanEditHeader) && lookup.HasPendingText) { if (!filter) { ++_closeBufferRevision; StageBuffers(); } SetOperation(vm.SetSearch(lookup.Text)); } };
         lookup.SelectedValueChanged += (_, __) =>
         {
             if (_applying || !Current || Busy || !lookup.Enabled || lookup.HasPendingText) return;
@@ -440,6 +448,8 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
         try
         {
             var detail = WorkspaceMode == ReceiptWorkspaceMode.Detail;
+            if (detail && !_restoring) StageBuffers();
+            _reviewDraft.Visible = _read && _write && CanReviewHere && (_draftAvailable || Editor.HasSubmittedCheckpoint);
             _masterBusyHost.Visible = !detail; _detailBusyHost.Visible = detail; _state.Visible = detail;
             var owner = _masterBusyBinder.CaptureOwner();
             _masterBusyBinder.Project(owner, Current && Busy && !detail, "Loading sales receipts…");
@@ -481,7 +491,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
             StockLabel.Text = "Stock availability is checked at Post.";
             OutcomeSaleIdEditor.Visible = ReviewCreateButton.Visible = Editor.RequiresCreateOutcomeReview;
             ReviewCreateButton.Enabled = _read && !Busy;
-            OperationStatusLabel.Text = _inline.EditError ?? _filterDateError ?? Editor.Error?.Message ?? _list.Error?.Message ?? _message ?? "Ready";
+            OperationStatusLabel.Text = _rawRestoreError ?? Editor.CheckpointWarning ?? _inline.EditError ?? _filterDateError ?? Editor.Error?.Message ?? _list.Error?.Message ?? _message ?? "Ready";
             OperationStatusLabel.AccessibleRole = _inline.EditError != null || _filterDateError != null || Editor.Error != null || _list.Error != null || _message != null
                 ? AccessibleRole.Alert : AccessibleRole.StaticText;
             ((BootstrapLabel)OperationStatusLabel).TextRole = OperationStatusLabel.AccessibleRole == AccessibleRole.Alert
@@ -553,7 +563,7 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     private void CreateLayout()
     {
         var commands = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
-        commands.Controls.AddRange(new Control[] { BackToReceiptsButton, OpenCurrentReceiptButton, _title, NewButton, RefreshButton, SaveButton, PostButton, ReloadButton, _state, OutcomeSaleIdEditor, ReviewCreateButton });
+        commands.Controls.AddRange(new Control[] { BackToReceiptsButton, OpenCurrentReceiptButton, _reviewDraft, _title, NewButton, RefreshButton, SaveButton, PostButton, ReloadButton, _state, OutcomeSaleIdEditor, ReviewCreateButton });
         var filters = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
         foreach (var field in new[] { Field("Search", SearchBox), Field("Customer", CustomerFilterLookup), Field("Warehouse", WarehouseFilterLookup), Field("Employee", EmployeeFilterLookup), Field("Product", ProductFilterLookup), Field("From", FromDateEditor), Field("To", ToDateEditor), Field("Status", StatusFilter), Field("Page size", PageSizeEditor) }) filters.Controls.Add(field);
         filters.Controls.Add(ApplyFiltersButton);
@@ -638,7 +648,9 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     {
         // Flip admission before notifications to avoid recursive denial propagation.
         _read = _write = _post = false;
-        CancelBoundary(); _hasDetail = false;
+        CloseDraftReview();
+        Editor.FlushCheckpoint();
+        CancelBoundary(); _hasDetail = false; _draftAvailable = false; _rawRestoreError = null; WorkspaceMode = ReceiptWorkspaceMode.List;
         Editor.SetAccess(false, false, false); _list.SetAccess(false); SaleDateEditor.ProjectAcceptedValue(null); ClearFilterDates(); ApplyState();
         if (Current)
         {
@@ -656,10 +668,13 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     private void SessionChanged(object? sender, EventArgs e) => Dispatch(() =>
     {
         // The shell can dispose this workspace earlier in the same notification.
+        _read = _write = _post = false;
+        CloseDraftReview();
+        Editor.FlushCheckpoint();
         FeedbackScope.Invalidate();
         _lifetime.Cancel();
         CancelBoundary();
-        _read = _write = _post = false;
+        _draftAvailable = false; _rawRestoreError = null;
         SaleDateEditor.ProjectAcceptedValue(null);
         ClearFilterDates();
         ApplyState();
@@ -693,6 +708,8 @@ public sealed class SalesReceiptControl : UserControl, IActivatableDesktopContro
     {
         if (disposing && !_disposed)
         {
+            _read = _write = _post = false;
+            CloseDraftReview(); Editor.FlushCheckpoint(); _checkpointTimer.Dispose();
             _disposed = true; _lifetime.Cancel(); _documentCancellation.Cancel(); ++_boundary;
             _masterBusyBinder.Dispose(); _detailBusyBinder.Dispose();
             FeedbackScope.Dispose();

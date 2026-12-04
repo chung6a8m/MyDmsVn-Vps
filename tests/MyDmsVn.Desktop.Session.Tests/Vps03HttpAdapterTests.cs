@@ -19,7 +19,7 @@ using Xunit;
 
 namespace MyDmsVn.Desktop.Session.Tests
 {
-    public sealed class Vps03HttpAdapterTests
+    public sealed partial class Vps03HttpAdapterTests
     {
         private const string Origin = "https://desktop-api.test";
         private const string LoginJson = "{\"data\":{\"accessToken\":\"example.jwt.value\","
