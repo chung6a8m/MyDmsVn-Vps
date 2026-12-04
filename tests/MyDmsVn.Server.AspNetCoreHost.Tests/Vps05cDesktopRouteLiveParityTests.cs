@@ -787,7 +787,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             Action<IServiceCollection>? configureRealSql = null,
             string? abortAfterCorrelation = null,
             Action<IServiceCollection>? configureCatalogCache = null,
-            bool useNativeWarehouseReads = false)
+            bool useNativeWarehouseReads = false, bool useNativeCustomerReads = false)
         {
             IUtcClock clock = realSql.HasValue ? new LiveSqlClock() : new FrozenClock();
             var options = new WebHostOptions("https://web2.mydmsvn.test", "https://web2.mydmsvn.test", "auth-tests",
@@ -848,7 +848,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
                 builder.Services.AddSingleton<IUnitOfWorkFactory>(state);
                 builder.Services.AddSingleton<IPasswordHasher, TestPasswords>();
                 builder.Services.AddSingleton<ILegacyPasswordVerifier, TestPasswords>();
-                AddHandlers(builder.Services, state, configureCatalogCache == null, !useNativeWarehouseReads);
+                AddHandlers(builder.Services, state, configureCatalogCache == null, !useNativeWarehouseReads, !useNativeCustomerReads);
                 configureCatalogCache?.Invoke(builder.Services);
             }
             builder.Services.AddVps10NativeApi();
@@ -1075,7 +1075,7 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             await _app.DisposeAsync();
         }
 
-        private static void AddHandlers(IServiceCollection services, DesktopState state, bool fakeProductReads, bool fakeWarehouseReads)
+        private static void AddHandlers(IServiceCollection services, DesktopState state, bool fakeProductReads, bool fakeWarehouseReads, bool fakeCustomerReads)
         {
             if (fakeProductReads)
             {
@@ -1098,8 +1098,11 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             Add<CreateEmployeeCommand, EmployeeDto>(services, state, _ => Employee());
             Add<UpdateEmployeeCommand, EmployeeDto>(services, state, _ => Employee());
             Add<SetEmployeeActiveCommand, UnitResponse>(services, state, _ => UnitResponse.Value);
-            Add<ListCustomersQuery, PagedResult<CustomerDto>>(services, state, r => new(new[] { Customer() }, r.Request.PageNumber, r.Request.PageSize, 1));
-            Add<GetCustomerByIdQuery, CustomerDto>(services, state, _ => Customer());
+            if (fakeCustomerReads)
+            {
+                Add<ListCustomersQuery, PagedResult<CustomerDto>>(services, state, r => new(new[] { Customer() }, r.Request.PageNumber, r.Request.PageSize, 1));
+                Add<GetCustomerByIdQuery, CustomerDto>(services, state, _ => Customer());
+            }
             Add<CreateCustomerCommand, CustomerDto>(services, state, _ => Customer());
             Add<UpdateCustomerCommand, CustomerDto>(services, state, _ => Customer());
             Add<SetCustomerActiveCommand, UnitResponse>(services, state, _ => UnitResponse.Value);
@@ -1124,7 +1127,8 @@ public sealed class Vps05cDesktopRouteLiveParityTests
             Add<PostSalesReceiptCommand, PostSalesReceiptResponse>(services, state, _ => CorpusData<PostSalesReceiptResponse>("web2-v1/sales-post-response.json"));
             if (fakeProductReads)
                 Add<LookupProductsQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-products-response.json"));
-            Add<LookupCustomersQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-customers-response.json"));
+            if (fakeCustomerReads)
+                Add<LookupCustomersQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-customers-response.json"));
             if (fakeWarehouseReads)
                 Add<LookupWarehousesQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-warehouses-response.json"));
             Add<LookupEmployeesQuery, IReadOnlyList<CatalogLookupDto>>(services, state, _ => CorpusData<IReadOnlyList<CatalogLookupDto>>("web2-v1/catalog-employees-response.json"));

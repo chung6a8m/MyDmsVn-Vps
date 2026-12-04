@@ -36,6 +36,16 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02b1.py' -v
       - name: Test CACHE02C.1 screening evidence verifier
         run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c1.py' -v
+      - name: Test F75 fail-closed evidence and SQL job topology
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02_f75.py' -v
+      - name: Test F75 primary timing evidence fail-closed behavior
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02b2_primary.py' -v
+      - name: Test F75-04 Customer primary timing evidence fail-closed behavior
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_primary.py' -v
+      - name: Test F75-04 committed Customer writer evidence fail-closed behavior
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_writer_diagnostics.py' -v
+      - name: Test F75-04 fixed storage and low-rate writer review evidence
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cache02c2_storage.py' -v
       - name: Compile standalone net10 Runner and verify dependency tree
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
@@ -52,8 +62,8 @@ jobs:
           path: src/MyDmsVn.Server.FluentMigrator.Cli/packages.lock.json
           if-no-files-found: warn
 
-  ephemeral-sql:
-    name: Real SQL2022 TLS / independent fresh and DbUp9-13 source oracle
+  retained-sql:
+    name: Real SQL2022 TLS / retained journal, permission, Product and Warehouse gates
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -710,8 +720,102 @@ jobs:
             cache02b1.trx
             cache02b1-migration.txt
           if-no-files-found: warn
+      - name: Remove disposable SQL container, no persisted data
+        if: always()
+        shell: bash
+        run: docker rm -f vps07b-ci-sql >/dev/null 2>&1 || true
+
+  warehouse-sql:
+    name: Real SQL2022 TLS / independent Warehouse B2-B3 qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      DOTNET_NOLOGO: '1'
+      VPS07B_CI_EPHEMERAL_SQL: approved-container-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.404'
+      - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          sa="CiVps07B@9$(openssl rand -hex 24)"
+          echo "::add-mask::$sa"
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout "$work/sql.key" -out "$work/sql.crt" \
+            -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+          sudo cp "$work/sql.crt" /usr/local/share/ca-certificates/vps07b-sql.crt
+          sudo update-ca-certificates >/dev/null 2>&1
+          cat > "$work/mssql.conf" <<'CONF'
+          [network]
+          tlscert = /tmp/vps07b-sql.pem
+          tlskey = /tmp/vps07b-sql.key
+          tlsprotocols = 1.2
+          forceencryption = 1
+          CONF
+          sudo chown 10001:0 "$work/sql.key"
+          sudo chmod 0400 "$work/sql.key"
+          chmod 0444 "$work/sql.crt" "$work/mssql.conf"
+          {
+            echo "VPS07B_CI_TLS_DIR=$work"
+            echo "MSSQL_SA_PASSWORD=$sa"
+            echo "VPS07B_CI_SQL_ADMIN_CONNECTION_STRING=Server=localhost,1433;Initial Catalog=master;User ID=sa;Password=$sa;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+            echo "VPS07B_CLI_DLL=$GITHUB_WORKSPACE/src/MyDmsVn.Server.FluentMigrator.Cli/bin/Release/net10.0/MyDmsVn.Server.FluentMigrator.Cli.dll"
+          } >> "$GITHUB_ENV"
+      - name: Start private throwaway SQL2022 with no persistent volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name vps07b-ci-sql --hostname vps07b-ci-sql \
+            --pull=always -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            -p 127.0.0.1:1433:1433 \
+            -v "$VPS07B_CI_TLS_DIR/mssql.conf:/var/opt/mssql/mssql.conf:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.crt:/tmp/vps07b-sql.pem:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.key:/tmp/vps07b-sql.key:ro" \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          test "$(docker inspect -f '{{.State.Running}}' vps07b-ci-sql)" = "true"
+          docker exec -u 10001 vps07b-ci-sql test -r /tmp/vps07b-sql.key
+      - name: Strict locked restore and compile write-capable FluentMigrator CLI
+        working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
+          dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
+      - name: Wait for disposable SQL process before Warehouse migrations
+        id: warehouse_ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Startup only. The migrations and tests still connect with verified TLS.
+          for attempt in $(seq 1 60); do
+            if timeout 6s docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -l 3 -b -Q "SET NOCOUNT ON; SELECT 1;" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Disposable Warehouse SQL container did not become ready"
+          exit 1
+      - name: Locked restore and compile Warehouse SQL test graph
+        id: warehouse_build
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
+          dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02B.2 guarded exact schema21 and Warehouse writer qualification
         shell: bash
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           fresh=MyDmsVnVps07bCiCache02B2Fresh
@@ -721,7 +825,33 @@ jobs:
           sql() {
             docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "$1"
           }
-          for db in "$fresh" "$existing" "$baseline" "$perf21"; do sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"; done
+          for db in "$fresh" "$existing" "$baseline" "$perf21"; do
+            sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+            # F75-01: prespecified storage control for the two direct-writer
+            # qualification fixtures only. Keep durable commit and growth enabled.
+            if test "$db" = "$baseline" || test "$db" = "$perf21"; then
+              sql "USE [$db]; SET NOCOUNT ON;
+                IF DB_NAME() NOT IN (N'MyDmsVnVps07bCiCache02B2Baseline',N'MyDmsVnVps07bCiCache02B2Perf21')
+                  THROW 51823,'Unexpected storage qualification database',1;
+                IF (SELECT COUNT(*) FROM sys.database_files)<>2
+                  THROW 51823,'Unexpected storage qualification files',1;
+                DECLARE @data sysname=(SELECT name FROM sys.database_files WHERE type=0),
+                        @log sysname=(SELECT name FROM sys.database_files WHERE type=1);
+                IF @data IS NULL OR @log IS NULL THROW 51823,'Missing data/log file',1;
+                DECLARE @cmd nvarchar(1000)=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@data,CHAR(39))+N', SIZE=64MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                SET @cmd=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@log,CHAR(39))+N', SIZE=128MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                IF EXISTS(SELECT 1 FROM sys.database_files WHERE
+                    size<>CASE type WHEN 0 THEN 8192 WHEN 1 THEN 16384 ELSE -1 END
+                    OR growth<>8192 OR is_percent_growth<>0)
+                  THROW 51823,'Storage provisioning mismatch',1;
+                IF EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND delayed_durability_desc<>N'DISABLED')
+                  THROW 51823,'Durable commit required',1;"
+            fi
+          done
           export VPS07B_OPERATOR_APPROVAL=approved-maintenance-and-verified-backup
           export MYDMSVN_CACHE02B2_FRESH_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$fresh}"
           export MYDMSVN_CACHE02B2_UPGRADE_SQL="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$existing}"
@@ -770,19 +900,24 @@ jobs:
           export MYDMSVN_CACHE02B2_BASELINE_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$baseline;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
           export MYDMSVN_CACHE02B2_PERF21_RUNTIME_SQL="Server=localhost,1433;Initial Catalog=$perf21;User ID=cache02b2_runtime;Password=$password;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=True"
           cd src/MyDmsVn.Server.AspNetCoreHost
-          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
-          # Keep each test gate fatal, but preserve evidence from the other
-          # B3 groups even when a correctness assertion or benchmark fails.
+          # Every test remains fatal at the end of the step. After successful
+          # fixture preparation, collect B2/B3 and diagnostic receipts independently.
           set +e
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2SqlTests' --logger 'trx;LogFileName=cache02b2.trx' --results-directory "$GITHUB_WORKSPACE"
+          b2=$?
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3SqlTests' --logger 'trx;LogFileName=cache02b3.trx' --results-directory "$GITHUB_WORKSPACE"
           correctness=$?
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3BenchmarkSqlTests.ThreeRotatedRoundsAndNativeSqlReceipts' --logger 'trx;LogFileName=cache02b3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
           benchmark=$?
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB3BenchmarkSqlTests.WorkloadQualificationAndIncrementalWarehouseBenefit' --logger 'trx;LogFileName=cache02b3-workload.trx' --results-directory "$GITHUB_WORKSPACE"
           workload=$?
+          # F75-01: run attribution AFTER all untraced timing blocks, even if a test failed.
+          # The separate trace never replaces or influences the original 2,400 samples.
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheB2WriterDiagnosticsSqlTests' --logger 'trx;LogFileName=cache02b2-writer-diagnostics.trx' --results-directory "$GITHUB_WORKSPACE"
+          diagnostics=$?
           set -e
-          printf 'B3 exits: correctness=%s original benchmark=%s workload=%s\n' "$correctness" "$benchmark" "$workload"
-          test "$correctness" -eq 0 && test "$benchmark" -eq 0 && test "$workload" -eq 0
+          printf 'B2/B3 exits: B2=%s correctness=%s original benchmark=%s workload=%s diagnostics=%s\n' "$b2" "$correctness" "$benchmark" "$workload" "$diagnostics"
+          test "$b2" -eq 0 && test "$correctness" -eq 0 && test "$benchmark" -eq 0 && test "$workload" -eq 0 && test "$diagnostics" -eq 0
       - name: Validate CACHE02B.3 raw SQL correctness receipts
         if: always()
         run: |
@@ -819,6 +954,23 @@ jobs:
             cache02b3-workload/**
             cache02b3-recovery.jsonl
           if-no-files-found: warn
+      - name: Validate F75-01 committed Warehouse writer attribution
+        if: always()
+        run: python3 scripts/verify-cache02b2-writer-diagnostics.py
+      - name: Preserve F75-01 committed Warehouse writer attribution
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02b2-committed-writer-diagnostics
+          path: |
+            cache02b2-writer-diagnostics/**
+            cache02b2-writer-diagnostics.trx
+          if-no-files-found: warn
+      - name: Validate F75-01 primary untraced timing attribution
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02b2-primary.py
       - name: Validate CACHE02B.2 raw writer qualification
         if: always()
         run: python3 scripts/verify-cache02b2.py
@@ -832,6 +984,98 @@ jobs:
             cache02b2-*.txt
             cache02b2.trx
           if-no-files-found: warn
+      - name: Remove disposable SQL container, no persisted data
+        if: always()
+        shell: bash
+        run: docker rm -f vps07b-ci-sql >/dev/null 2>&1 || true
+
+  customer-screening-sql:
+    name: Real SQL2022 TLS / independent Customer and Employee C1 screening
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      DOTNET_NOLOGO: '1'
+      VPS07B_CI_EPHEMERAL_SQL: approved-container-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.404'
+      - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          sa="CiVps07B@9$(openssl rand -hex 24)"
+          echo "::add-mask::$sa"
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout "$work/sql.key" -out "$work/sql.crt" \
+            -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+          sudo cp "$work/sql.crt" /usr/local/share/ca-certificates/vps07b-sql.crt
+          sudo update-ca-certificates >/dev/null 2>&1
+          cat > "$work/mssql.conf" <<'CONF'
+          [network]
+          tlscert = /tmp/vps07b-sql.pem
+          tlskey = /tmp/vps07b-sql.key
+          tlsprotocols = 1.2
+          forceencryption = 1
+          CONF
+          sudo chown 10001:0 "$work/sql.key"
+          sudo chmod 0400 "$work/sql.key"
+          chmod 0444 "$work/sql.crt" "$work/mssql.conf"
+          {
+            echo "VPS07B_CI_TLS_DIR=$work"
+            echo "MSSQL_SA_PASSWORD=$sa"
+            echo "VPS07B_CI_SQL_ADMIN_CONNECTION_STRING=Server=localhost,1433;Initial Catalog=master;User ID=sa;Password=$sa;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+            echo "VPS07B_CLI_DLL=$GITHUB_WORKSPACE/src/MyDmsVn.Server.FluentMigrator.Cli/bin/Release/net10.0/MyDmsVn.Server.FluentMigrator.Cli.dll"
+          } >> "$GITHUB_ENV"
+      - name: Start private throwaway SQL2022 with no persistent volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name vps07b-ci-sql --hostname vps07b-ci-sql \
+            --pull=always -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            -p 127.0.0.1:1433:1433 \
+            -v "$VPS07B_CI_TLS_DIR/mssql.conf:/var/opt/mssql/mssql.conf:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.crt:/tmp/vps07b-sql.pem:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.key:/tmp/vps07b-sql.key:ro" \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          test "$(docker inspect -f '{{.State.Running}}' vps07b-ci-sql)" = "true"
+          docker exec -u 10001 vps07b-ci-sql test -r /tmp/vps07b-sql.key
+      - name: Strict locked restore and compile write-capable FluentMigrator CLI
+        working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
+          dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
+      - name: Wait for disposable SQL process before Customer migrations
+        id: customer_ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Startup only. The migrations and tests still connect with verified TLS.
+          for attempt in $(seq 1 60); do
+            if timeout 6s docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -l 3 -b -Q "SET NOCOUNT ON; SELECT 1;" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Disposable Customer SQL container did not become ready"
+          exit 1
+      - name: Locked restore and compile Customer SQL test graph
+        id: customer_build
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
+          dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02C.1 disposable Customer and Employee lookup screening
         shell: bash
         run: |
@@ -883,7 +1127,103 @@ jobs:
             cache02c1.trx
             cache02c1-migration.txt
           if-no-files-found: warn
+      - name: Remove disposable SQL container, no persisted data
+        if: always()
+        shell: bash
+        run: docker rm -f vps07b-ci-sql >/dev/null 2>&1 || true
+
+  customer-sql:
+    name: Real SQL2022 TLS / independent Customer C2-C3 qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      DOTNET_NOLOGO: '1'
+      VPS07B_CI_EPHEMERAL_SQL: approved-container-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.404'
+      - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          sa="CiVps07B@9$(openssl rand -hex 24)"
+          echo "::add-mask::$sa"
+          openssl req -x509 -newkey rsa:3072 -nodes -keyout "$work/sql.key" -out "$work/sql.crt" \
+            -days 1 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+          sudo cp "$work/sql.crt" /usr/local/share/ca-certificates/vps07b-sql.crt
+          sudo update-ca-certificates >/dev/null 2>&1
+          cat > "$work/mssql.conf" <<'CONF'
+          [network]
+          tlscert = /tmp/vps07b-sql.pem
+          tlskey = /tmp/vps07b-sql.key
+          tlsprotocols = 1.2
+          forceencryption = 1
+          CONF
+          sudo chown 10001:0 "$work/sql.key"
+          sudo chmod 0400 "$work/sql.key"
+          chmod 0444 "$work/sql.crt" "$work/mssql.conf"
+          {
+            echo "VPS07B_CI_TLS_DIR=$work"
+            echo "MSSQL_SA_PASSWORD=$sa"
+            echo "VPS07B_CI_SQL_ADMIN_CONNECTION_STRING=Server=localhost,1433;Initial Catalog=master;User ID=sa;Password=$sa;Encrypt=True;TrustServerCertificate=False;Connection Timeout=6;Pooling=False"
+            echo "VPS07B_CLI_DLL=$GITHUB_WORKSPACE/src/MyDmsVn.Server.FluentMigrator.Cli/bin/Release/net10.0/MyDmsVn.Server.FluentMigrator.Cli.dll"
+          } >> "$GITHUB_ENV"
+      - name: Start private throwaway SQL2022 with no persistent volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name vps07b-ci-sql --hostname vps07b-ci-sql \
+            --pull=always -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            -p 127.0.0.1:1433:1433 \
+            -v "$VPS07B_CI_TLS_DIR/mssql.conf:/var/opt/mssql/mssql.conf:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.crt:/tmp/vps07b-sql.pem:ro" \
+            -v "$VPS07B_CI_TLS_DIR/sql.key:/tmp/vps07b-sql.key:ro" \
+            mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+          test "$(docker inspect -f '{{.State.Running}}' vps07b-ci-sql)" = "true"
+          docker exec -u 10001 vps07b-ci-sql test -r /tmp/vps07b-sql.key
+      - name: Strict locked restore and compile write-capable FluentMigrator CLI
+        working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
+          dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
+      - name: Wait for disposable SQL process before Customer migrations
+        id: customer_ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Startup only. The migrations and tests still connect with verified TLS.
+          for attempt in $(seq 1 60); do
+            if timeout 6s docker exec -e SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" vps07b-ci-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -l 3 -b -Q "SET NOCOUNT ON; SELECT 1;" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Disposable Customer SQL container did not become ready"
+          exit 1
+      - name: Locked restore and compile Customer SQL test graph
+        id: customer_build
+        working-directory: src/MyDmsVn.Server.AspNetCoreHost
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
+          test "$(dotnet --version)" = "10.0.404"
+          dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
+          dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02C.2 guarded schema22 migration and Customer writer qualification
+        # C1 now runs on a separate runner/container. C2 retains its exact Upgrade fixture for C3.
+        if: ${{ !cancelled() && steps.customer_ready.outcome == 'success' && steps.customer_build.outcome == 'success' }}
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -899,6 +1239,31 @@ jobs:
           for mode in Baseline Candidate Upgrade Fresh; do
             db="MyDmsVnVps07bCiCache02C2$mode"
             sql "CREATE DATABASE [$db] COLLATE SQL_Latin1_General_CP1_CI_AS;"
+            # Prespecified CI-only storage control, before either schema is
+            # migrated or seeded. Keep durable commit and autogrowth enabled.
+            # Upgrade/Fresh and all other qualification jobs are unchanged.
+            if test "$mode" = Baseline || test "$mode" = Candidate; then
+              sql "USE [$db]; SET NOCOUNT ON;
+                IF DB_NAME() NOT IN (N'MyDmsVnVps07bCiCache02C2Baseline',N'MyDmsVnVps07bCiCache02C2Candidate')
+                  THROW 51823,'Unexpected storage qualification database',1;
+                IF (SELECT COUNT(*) FROM sys.database_files)<>2
+                  THROW 51823,'Unexpected storage qualification files',1;
+                DECLARE @data sysname=(SELECT name FROM sys.database_files WHERE type=0),
+                        @log sysname=(SELECT name FROM sys.database_files WHERE type=1);
+                IF @data IS NULL OR @log IS NULL THROW 51823,'Missing data/log file',1;
+                DECLARE @cmd nvarchar(1000)=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@data,CHAR(39))+N', SIZE=64MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                SET @cmd=N'ALTER DATABASE '+QUOTENAME(DB_NAME())+
+                    N' MODIFY FILE (NAME='+QUOTENAME(@log,CHAR(39))+N', SIZE=128MB, FILEGROWTH=64MB);';
+                EXEC(@cmd);
+                IF EXISTS(SELECT 1 FROM sys.database_files WHERE
+                    size<>CASE type WHEN 0 THEN 8192 WHEN 1 THEN 16384 ELSE -1 END
+                    OR growth<>8192 OR is_percent_growth<>0)
+                  THROW 51823,'Storage provisioning mismatch',1;
+                IF EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND delayed_durability_desc<>N'DISABLED')
+                  THROW 51823,'Durable commit required',1;"
+            fi
             admin="${VPS07B_CI_SQL_ADMIN_CONNECTION_STRING/Initial Catalog=master/Initial Catalog=$db}"
             export VPS07B_SQL_CONNECTION_STRING="$admin"
             if test "$mode" = Fresh; then
@@ -966,12 +1331,31 @@ jobs:
             esac
           done
           cd src/MyDmsVn.Server.AspNetCoreHost
+          set +e
           dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2SqlTests' --logger 'trx;LogFileName=cache02c2.trx' --results-directory "$GITHUB_WORKSPACE"
+          c2=$?
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC3SqlTests' --logger 'trx;LogFileName=cache02c3.trx' --results-directory "$GITHUB_WORKSPACE"
+          c3=$?
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC3BenchmarkSqlTests' --logger 'trx;LogFileName=cache02c3-benchmark.trx' --results-directory "$GITHUB_WORKSPACE"
+          c3benchmark=$?
+          # Separate attribution only after primary C2 and C3 timing, including red test runs.
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2WriterDiagnosticsSqlTests.AttributeCommittedCustomerUpdatesWithoutReplacingPrimaryGate' --logger 'trx;LogFileName=cache02c2-writer-diagnostics.trx' --results-directory "$GITHUB_WORKSPACE"
+          c2diagnostics=$?
+          # Prespecified separate untraced storage windows; never retry primary.
+          dotnet test ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-build --filter 'FullyQualifiedName~CatalogLookupCacheC2WriterDiagnosticsSqlTests.AttributeCustomerCommitStorageWindows' --logger 'trx;LogFileName=cache02c2-storage-attribution.trx' --results-directory "$GITHUB_WORKSPACE"
+          c2storage=$?
+          set -e
+          test "$c2" = 0 && test "$c3" = 0 && test "$c3benchmark" = 0 && test "$c2diagnostics" = 0 && test "$c2storage" = 0
       - name: Validate CACHE02C.2 schema22 raw receipts and writer tolerance
         if: always()
         env:
           CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/verify-cache02c2-candidate.py
+      - name: Validate F75-04 Customer primary untraced timing attribution
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-primary.py
       - name: Preserve CACHE02C.2 schema22 raw receipts
         if: always()
         uses: actions/upload-artifact@v6
@@ -982,7 +1366,80 @@ jobs:
             cache02c2.trx
             cache02c2-*.txt
           if-no-files-found: warn
+      - name: Validate F75-04 committed Customer writer attribution
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-writer-diagnostics.py
+      - name: Preserve F75-04 committed Customer writer attribution
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02c2-committed-writer-diagnostics
+          path: |
+            cache02c2-writer-diagnostics/**
+            cache02c2-writer-diagnostics.trx
+          if-no-files-found: warn
+      - name: Validate F75-04 fixed primary storage and separate COMMIT windows
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-storage.py storage
+      - name: Preserve F75-04 raw storage attribution
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02c2-storage-attribution
+          path: |
+            cache02c2-storage-attribution/**
+            cache02c2-storage-attribution.trx
+          if-no-files-found: warn
+      - name: Validate CACHE02C.3 cache-on SQL correctness and recovery receipts
+        if: always()
+        run: python3 scripts/verify-cache02c3-candidate.py
+      - name: Validate CACHE02C.3 raw Customer benchmark and XE receipts
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c3-benchmark.py
+      - name: Export F75 Customer low-rate writer review without expanding Owner scope
+        if: always()
+        env:
+          CACHE02_REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/verify-cache02c2-storage.py c3
+      - name: Preserve CACHE02C.3 Customer raw receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cache02c3-native-customer-candidate
+          path: |
+            cache02c3/**
+            cache02c3.trx
+            cache02c3-benchmark.trx
+          if-no-files-found: warn
       - name: Remove disposable SQL container, no persisted data
         if: always()
         shell: bash
         run: docker rm -f vps07b-ci-sql >/dev/null 2>&1 || true
+
+  # Preserve the original mandatory job name/key; only SUCCESS of every
+  # independent job is accepted. Failure, skip, cancel or missing is fatal.
+  ephemeral-sql:
+    name: Real SQL2022 TLS / independent fresh and DbUp9-13 source oracle
+    needs: [runner-compile, retained-sql, warehouse-sql, customer-screening-sql, customer-sql]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all independent SQL and compile jobs
+        env:
+          RUNNER_COMPILE_RESULT: ${{ needs.runner-compile.result }}
+          RETAINED_SQL_RESULT: ${{ needs.retained-sql.result }}
+          WAREHOUSE_SQL_RESULT: ${{ needs.warehouse-sql.result }}
+          CUSTOMER_SCREENING_SQL_RESULT: ${{ needs.customer-screening-sql.result }}
+          CUSTOMER_SQL_RESULT: ${{ needs.customer-sql.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Required results: compile=%s retained=%s warehouse=%s customer-screening=%s customer=%s\n' "$RUNNER_COMPILE_RESULT" "$RETAINED_SQL_RESULT" "$WAREHOUSE_SQL_RESULT" "$CUSTOMER_SCREENING_SQL_RESULT" "$CUSTOMER_SQL_RESULT"
+          test "$RUNNER_COMPILE_RESULT" = success && test "$RETAINED_SQL_RESULT" = success && test "$WAREHOUSE_SQL_RESULT" = success && test "$CUSTOMER_SCREENING_SQL_RESULT" = success && test "$CUSTOMER_SQL_RESULT" = success
