@@ -26,14 +26,14 @@
 
 ## VPS-DEV-01 — Native laptop development
 
-**Owner policy APPROVED. Implementation in draft review. Real native SQL qualification NOT_RUN.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) is effective for A work on the Owner laptop. [PR #80](https://github.com/chung6a8m/MyDmsVn-Vps/pull/80) contains the wrappers, guarded native provider, focused tests and operational contract.
+**Owner policy APPROVED. Implementation in draft review.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) governs native laptop A. [OWN-VPS-14](../decisions/OWN-VPS-14.md) adds the opt-in encrypted SQL loopback policy for Integration. [PR #80](https://github.com/chung6a8m/MyDmsVn-Vps/pull/80) records the implementation and live scenario results by exact source and tooling commit.
 
 | Deliverable | Disposition / next evidence |
 | --- | --- |
 | Explicit LaptopNative policy and cross-repository contract | Recorded in root instructions and [design/runbook](../development/laptop-native.md); all laptop Host Release publications select LaptopWinX64; no Docker/Compose/WSL/Testcontainers/fallback |
 | Preflight and Host publish wrapper | SQL-free preflight and real Windows publication exercised. Publication of the client backend pin with an independent tooling commit produced a hashed x64/FDD Host. |
-| Native SQL provider and compatible synthetic fixtures | Provider and four versioned manifests in PR review. Build, config admission and product API loading were exercised. Live SQL TLS, grants, backup, migrations and fixture compatibility remain NOT_RUN pending the owner-protected instance and fixture configuration. |
-| Native Start/Stop and process/state protections | Implemented with process identity and receipt refusals exercised. SQL-backed start/readiness and data retention remain NOT_RUN. |
+| Native SQL provider and compatible synthetic fixtures | Native SQL Server 2017 Developer `14.0.2160.6` observed over encrypted TCP loopback. Create, backup, exact migration, seed and Verify exercised for schema18 and schema23. See the PR for the evidence per commit and profile. |
+| Native Start/Stop and process/state protections | Process identity and receipt refusals exercised. The first live startup exposed the dependency between protected audit and WEB6. The current Host supports a private Windows Native audit root with the fixture's WEB6 setting disabled. |
 | Guard tests and real Windows/native SQL smoke | [Acceptance matrix](../testing/vps-dev-01-acceptance.md) documents the checks. PR evidence records actual SQL-free runs and outstanding native/client scenarios. |
 | Implementation handoff | [Execution plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [Vietnamese prompt](../development/prompts/vps-dev-01-laptop-implementation.vi.md); laptop Codex continues the open PR branch or starts a fresh implementation branch if documentation has merged |
 

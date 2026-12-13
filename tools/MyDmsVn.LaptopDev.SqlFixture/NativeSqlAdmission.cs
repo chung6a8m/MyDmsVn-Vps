@@ -103,7 +103,7 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
             settings.InitialCatalog == (admin ? "master" : config.ExpectedSqlDatabaseName),
             "VerifiedSqlTlsAndCatalogRequired");
         Check.That(config.TlsMode == "EncryptedLoopback"
-            ? settings.TrustServerCertificate && IsLoopbackEndpoint(settings.DataSource)
+            ? settings.TrustServerCertificate && LoopbackEndpointPort(settings.DataSource) > 0
             : !settings.TrustServerCertificate,
             "SqlTlsPolicyScopeRefused");
         if (!admin)
@@ -132,7 +132,9 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
                     CONVERT(int,DB_ID()), CONVERT(varchar(33),d.create_date,126), d.collation_name, d.compatibility_level, ORIGINAL_LOGIN(),
                     CONVERT(nvarchar(40),CONNECTIONPROPERTY('net_transport')), CONVERT(int,SERVERPROPERTY('ProductMajorVersion')),
                     CONVERT(int,SERVERPROPERTY('EngineEdition')), d.is_read_only, d.state,
-                    CONVERT(nvarchar(48),CONNECTIONPROPERTY('client_net_address'))
+                    CONVERT(nvarchar(48),CONNECTIONPROPERTY('client_net_address')),
+                    CONVERT(nvarchar(48),CONNECTIONPROPERTY('local_net_address')),
+                    CONVERT(int,CONNECTIONPROPERTY('local_tcp_port'))
                 FROM sys.databases d WHERE d.database_id=DB_ID();
                 """);
             using var row = command.ExecuteReader();
@@ -141,7 +143,9 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
                 row.GetInt32(4), row.GetString(5), row.GetString(6), row.GetByte(7), row.GetString(8));
             Check.That(string.Equals(info.Server, config.ExpectedSqlServerName, StringComparison.OrdinalIgnoreCase) &&
                 info.Database == settings.InitialCatalog && row.GetString(9) == "TCP" &&
-                (!settings.TrustServerCertificate || (!row.IsDBNull(14) && row.GetString(14) is "127.0.0.1" or "::1")) &&
+                (!settings.TrustServerCertificate ||
+                    (LoopbackAddress(row, 14) && LoopbackAddress(row, 15) && !row.IsDBNull(16) &&
+                     row.GetInt32(16) == LoopbackEndpointPort(settings.DataSource))) &&
                 (settings.UserID.Length == 0 || info.Login.Equals(settings.UserID, StringComparison.OrdinalIgnoreCase)) &&
                 row.GetInt32(10) == config.ExpectedSqlProductMajorVersion && row.GetInt32(11) == 3 &&
                 info.Edition.StartsWith(config.ExpectedSqlEdition + " Edition", StringComparison.Ordinal) &&
@@ -176,11 +180,15 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
         return marker!;
     }
 
-    private static bool IsLoopbackEndpoint(string dataSource)
+    private static bool LoopbackAddress(SqlDataReader row, int column) =>
+        !row.IsDBNull(column) && row.GetString(column) is "127.0.0.1" or "::1";
+
+    private static int LoopbackEndpointPort(string dataSource)
     {
         var match = Regex.Match(dataSource, @"\Atcp:(?:127\.0\.0\.1|\[::1\]),([1-9][0-9]{0,4})\z",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-        return match.Success && ushort.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+        return match.Success && ushort.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            ? port : 0;
     }
 
     internal static void AssertMigration(SqlConnection connection, bool maintenance = false)

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -12,6 +12,14 @@ internal static class Program
 {
     public static async Task Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--describe-laptop-native-audit")
+        {
+            if (OperatingSystem.IsWindows())
+                Console.WriteLine("LaptopNative.WindowsProtectedAudit.v1");
+            else
+                Environment.ExitCode = 2;
+            return;
+        }
         if (args.Length == 1 && args[0] == "--list-routes")
         {
             Console.WriteLine(NativeEndpointRoutes.ToInventoryJson());

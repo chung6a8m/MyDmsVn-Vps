@@ -14,7 +14,8 @@ public sealed class WebHostOptions
         IReadOnlyDictionary<string, byte[]> validationKeys, int clockSkewSeconds = 30,
         int maximumRequestBytes = 1048576, int accessLifetimeMinutes = 10, bool web4Enabled = false, bool web5Enabled = false,
         bool web6ResendEligibilityEnabled = false, string? web6CandidateId = null,
-        string? web6CandidateRoot = null, string? securityAuditPath = null, bool desktopApiEnabled = false)
+        string? web6CandidateRoot = null, string? securityAuditPath = null, bool desktopApiEnabled = false,
+        string? laptopNativeAuditRoot = null)
     {
         if (!Uri.TryCreate(publicOrigin, UriKind.Absolute, out var origin) || origin.Scheme != "https" ||
             origin.UserInfo.Length != 0 || publicOrigin != origin.GetLeftPart(UriPartial.Authority))
@@ -35,12 +36,17 @@ public sealed class WebHostOptions
             ? !web5Enabled || web6CandidateId == null || !Regex.IsMatch(web6CandidateId, "\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z", RegexOptions.CultureInvariant)
             : web6CandidateId != null)
             throw new ArgumentException("WEB6 resend eligibility requires exact web5 mode and a bounded candidate.", nameof(web6CandidateId));
-        if (web6CandidateRoot != null || securityAuditPath != null)
+        if (laptopNativeAuditRoot != null && (!OperatingSystem.IsWindows() || !origin.IsLoopback ||
+            !web5Enabled || web6ResendEligibilityEnabled || web6CandidateRoot != null))
+            throw new ArgumentException("LaptopNative audit requires Windows loopback and WEB5.", nameof(laptopNativeAuditRoot));
+
+        var securityAuditRoot = laptopNativeAuditRoot ?? web6CandidateRoot;
+        if (securityAuditRoot != null || securityAuditPath != null)
         {
-            if (!web6ResendEligibilityEnabled || !IsCanonicalLocalPath(web6CandidateRoot) ||
+            if ((!web6ResendEligibilityEnabled && laptopNativeAuditRoot == null) || !IsCanonicalLocalPath(securityAuditRoot) ||
                 !IsCanonicalLocalPath(securityAuditPath) ||
-                !securityAuditPath!.StartsWith(web6CandidateRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                throw new ArgumentException("Candidate audit storage requires an absolute path inside the candidate root.", nameof(securityAuditPath));
+                !securityAuditPath!.StartsWith(securityAuditRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new ArgumentException("Protected audit storage requires an absolute path inside its root.", nameof(securityAuditPath));
         }
         PublicOrigin = publicOrigin; Issuer = issuer; Audience = audience; ActiveKeyId = activeKeyId;
         ClockSkewSeconds = clockSkewSeconds; MaximumRequestBytes = maximumRequestBytes; AccessLifetimeMinutes = accessLifetimeMinutes;
@@ -49,7 +55,7 @@ public sealed class WebHostOptions
         DesktopApiEnabled = desktopApiEnabled;
         Web6ResendEligibilityEnabled = web6ResendEligibilityEnabled;
         Web6CandidateId = web6CandidateId;
-        Web6CandidateRoot = web6CandidateRoot;
+        SecurityAuditRoot = securityAuditRoot;
         SecurityAuditPath = securityAuditPath;
         _keys = new ReadOnlyDictionary<string, byte[]>(validationKeys.ToDictionary(p => p.Key, p => (byte[])p.Value.Clone(), StringComparer.Ordinal));
     }
@@ -65,7 +71,7 @@ public sealed class WebHostOptions
     public bool DesktopApiEnabled { get; }
     public bool Web6ResendEligibilityEnabled { get; }
     public string? Web6CandidateId { get; }
-    internal string? Web6CandidateRoot { get; }
+    internal string? SecurityAuditRoot { get; }
     internal string? SecurityAuditPath { get; }
     internal byte[]? FindKey(string keyId) => _keys.TryGetValue(keyId, out var value) ? (byte[])value.Clone() : null;
     private static bool ValidKeyId(string value) => value != null && Regex.IsMatch(value, "\\A[A-Za-z0-9_-]{1,64}\\z");
@@ -139,13 +145,15 @@ public sealed class WebHostOptions
             var candidate = readSetting("MYDMSVN_WEB6_CANDIDATE_ID");
             if (candidate == "") candidate = null;
             var candidateRoot = readSetting("MYDMSVN_WEB6_CANDIDATE_ROOT");
+            var laptopNativeAuditRoot = readSetting("MYDMSVN_LAPTOP_NATIVE_AUDIT_ROOT");
             var auditPath = readSetting("MYDMSVN_WEB_SECURITY_AUDIT_PATH");
             if (resend && (candidateRoot == null || auditPath == null)) throw new FormatException();
             return new WebHostOptions(Required("MYDMSVN_WEB_ORIGIN"), Required("MYDMSVN_WEB_JWT_ISSUER"),
                 Required("MYDMSVN_WEB_JWT_AUDIENCE"), Required("MYDMSVN_WEB_JWT_ACTIVE_KID"), keys,
                 accessLifetimeMinutes: ReadAccessLifetime(readSetting), web4Enabled: web4, web5Enabled: mode == "web5",
                 web6ResendEligibilityEnabled: resend, web6CandidateId: candidate,
-                web6CandidateRoot: candidateRoot, securityAuditPath: auditPath, desktopApiEnabled: desktopEnabled);
+                web6CandidateRoot: candidateRoot, securityAuditPath: auditPath, desktopApiEnabled: desktopEnabled,
+                laptopNativeAuditRoot: laptopNativeAuditRoot);
         }
         catch (Exception exception) when (exception is ArgumentException || exception is FormatException ||
             exception is InvalidOperationException || exception is IndexOutOfRangeException || exception is IOException ||

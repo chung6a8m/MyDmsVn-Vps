@@ -7,7 +7,7 @@ using Microsoft.Data.SqlClient;
 
 namespace MyDmsVn.Server.FluentMigrator.Cli;
 
-internal sealed record NativeLoopbackSqlMigration(string FixtureId, string SourceSha, string ExpectedServer)
+internal sealed record NativeLoopbackSqlMigration(string FixtureId, string SourceSha, string ExpectedServer, int Port)
 {
     internal const string DescribeArgument = "--describe-laptop-native-loopback-sql";
     internal const string Capability = "LaptopNative.EncryptedLoopbackSql.v1";
@@ -27,7 +27,7 @@ internal sealed record NativeLoopbackSqlMigration(string FixtureId, string Sourc
         if (!OperatingSystem.IsWindows() || target is not (13 or 18 or 23) ||
             !Regex.IsMatch(fixture, @"\A[a-f0-9]{32}\z") || !Regex.IsMatch(source, @"\A[a-f0-9]{40}\z") ||
             !Regex.IsMatch(server, @"\A[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}\z") ||
-            !endpoint.Success || !ushort.TryParse(endpoint.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+            !endpoint.Success || !ushort.TryParse(endpoint.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
             connection.InitialCatalog != "MyDmsVn_LaptopIT_" + fixture ||
             connection.IntegratedSecurity || string.IsNullOrEmpty(connection.UserID) ||
             string.Equals(connection.UserID, "sa", StringComparison.OrdinalIgnoreCase) ||
@@ -37,7 +37,7 @@ internal sealed record NativeLoopbackSqlMigration(string FixtureId, string Sourc
             Environment.GetEnvironmentVariable("CI") == "true" || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
             throw new Vps07bRefusal("Migration.NativeLoopbackSqlScopeRefused");
 
-        return new NativeLoopbackSqlMigration(fixture, source, server);
+        return new NativeLoopbackSqlMigration(fixture, source, server, port);
     }
 
     internal void AssertOwned(SqlConnection connection, int target)
@@ -59,6 +59,8 @@ internal sealed record NativeLoopbackSqlMigration(string FixtureId, string Sourc
               AND CONVERT(nvarchar(128),SERVERPROPERTY('Edition')) LIKE N'Developer Edition%'
               AND CONVERT(nvarchar(48),CONNECTIONPROPERTY('net_transport'))=N'TCP'
               AND CONVERT(nvarchar(48),CONNECTIONPROPERTY('client_net_address')) IN(N'127.0.0.1',N'::1')
+              AND CONVERT(nvarchar(48),CONNECTIONPROPERTY('local_net_address')) IN(N'127.0.0.1',N'::1')
+              AND CONVERT(int,CONNECTIONPROPERTY('local_tcp_port'))=@port
               AND JSON_VALUE(json.marker,'$.id')=@fixture AND JSON_VALUE(json.marker,'$.purpose')=N'Integration'
               AND JSON_VALUE(json.marker,'$.originalSource')=@source AND JSON_VALUE(json.marker,'$.originalProfile')=@profile
               AND JSON_VALUE(json.marker,'$.sqlTlsMode')=N'EncryptedLoopback'
@@ -70,6 +72,7 @@ internal sealed record NativeLoopbackSqlMigration(string FixtureId, string Sourc
         command.Parameters.Add("@server", SqlDbType.NVarChar, 128).Value = ExpectedServer;
         command.Parameters.Add("@fixture", SqlDbType.NVarChar, 32).Value = FixtureId;
         command.Parameters.Add("@source", SqlDbType.NVarChar, 40).Value = SourceSha;
+        command.Parameters.Add("@port", SqlDbType.Int).Value = Port;
         command.Parameters.Add("@owner", SqlDbType.NVarChar, 184).Value = identity.User!.Value;
         command.Parameters.Add("@profile", SqlDbType.NVarChar, 64).Value = target switch
         {

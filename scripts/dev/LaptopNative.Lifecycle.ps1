@@ -194,6 +194,7 @@ function New-LaptopNativeHostSettings($Config, $State, $Fixture, [string] $Pfx, 
         MYDMSVN_CATALOG_LOOKUP_CACHE = 'disabled'; MYDMSVN_WEB6_RESEND_ELIGIBILITY = 'disabled'
         MYDMSVN_WEB_OPERATION_MODE = 'web5'; MYDMSVN_WEB_DESKTOP_API = 'enabled'
         MYDMSVN_WEB_SUPERUSER_USERNAME = $Fixture.owner; MYDMSVN_WEB_SQL_CONNECTION_STRING = $Sql
+        MYDMSVN_LAPTOP_NATIVE_AUDIT_ROOT = Join-Path $State.stateRoot 'audit'
         MYDMSVN_WEB_SECURITY_AUDIT_PATH = Join-Path $State.stateRoot 'audit/security.jsonl'
     }
 }
@@ -227,6 +228,12 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
         $publication = Read-LaptopNativePublication $Context.Output $Context.SourceSha $Context.ToolsSha
         $fixture = Read-LaptopNativeFixture $publication
         $tls = Read-LaptopNativeTls $config
+        $exe = Join-Path $publication.HostPath ($script:HostName + '.exe')
+        $runtimeRoot = Split-Path -Parent (Get-LaptopNativeDotNet)
+        $capability = Invoke-LaptopNativeProcess (New-LaptopNativeProcessInfo $exe @('--describe-laptop-native-audit') $publication.HostPath @{ DOTNET_ROOT = $runtimeRoot }) 10
+        if ($capability.ExitCode -ne 0 -or $capability.Output -cne 'LaptopNative.WindowsProtectedAudit.v1') {
+            Refuse-LaptopNative 'PinnedHostNativeAuditUnsupported'
+        }
         $connection = Read-LaptopNativeSecret $config.sqlConnectionStringFile
         $verified = Invoke-LaptopNativeSql $Context $publication $ConfigPath $config AdmitRuntime
         if ($connection -cne (Read-LaptopNativeSecret $config.sqlConnectionStringFile)) { Refuse-LaptopNative 'RuntimeConnectionChanged' }
@@ -293,7 +300,6 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
                     Refuse-LaptopNative 'RetainedCertificateChanged'
                 }
             } else { Write-LaptopTrialPrivateBytes $pfx $tls.Pfx -CreateOnly }
-            $exe = Join-Path $publication.HostPath ($script:HostName + '.exe')
             $state.launch = [pscustomobject] @{
                 token = [Guid]::NewGuid().ToString('N'); path = $exe; exeSha256 = Get-LaptopNativeHash $exe
                 notBeforeTicks = [DateTime]::UtcNow.Ticks.ToString(); publicationSha256 = $publication.Hash

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -73,6 +73,30 @@ public sealed class Vps10HostCompositionTests
         builder.Services.AddVps10HostServices(configuration);
         HostOptionsRegistration.ConfigureListener(builder, configuration);
         return builder;
+    }
+
+    [Fact]
+    public void LaptopNative_protected_audit_keeps_WEB6_disabled_and_requires_Windows_loopback()
+    {
+        const string loopback = "https://localhost:50443";
+        var settings = Settings("web5");
+        settings["MYDMSVN_WEB_ORIGIN"] = loopback;
+        settings["ASPNETCORE_URLS"] = loopback;
+        settings["MYDMSVN_LAPTOP_NATIVE_AUDIT_ROOT"] = @"C:\laptop-native-test\audit";
+        settings["MYDMSVN_WEB_SECURITY_AUDIT_PATH"] = @"C:\laptop-native-test\audit\security.jsonl";
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Throws<InvalidOperationException>(() => HostOptionsRegistration.Read(Config(settings)));
+            return;
+        }
+
+        var options = HostOptionsRegistration.Read(Config(settings)).Web;
+        Assert.NotNull(options.SecurityAuditPath);
+        Assert.False(options.Web6ResendEligibilityEnabled);
+
+        settings["MYDMSVN_WEB_ORIGIN"] = Origin;
+        Assert.Throws<InvalidOperationException>(() => HostOptionsRegistration.Read(Config(settings)));
     }
 
     [Theory]
