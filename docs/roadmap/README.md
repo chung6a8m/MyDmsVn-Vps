@@ -1,6 +1,6 @@
 # MyDmsVn-Vps — execution status (single source of truth)
 
-**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. [OWN-VPS-07](../decisions/OWN-VPS-07.md) selects single-Host permissions-cache scope on 2026-12-01; [OWN-VPS-08](../decisions/OWN-VPS-08.md) approves the single-Host Catalog lookup roadmap and defers multi-Host caching. [OWN-VPS-09](../decisions/OWN-VPS-09.md) approves the scoped opt-in permissions-cache performance trade-off on 2026-12-02. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
+**Owner decisions:** OWN-VPS-01..03 APPROVED on 2026-11-16; scoped OWN-VPS-04 on 2026-11-19; OWN-VPS-05 on 2026-11-26; **[OWN-VPS-06](../decisions/OWN-VPS-06.md) on 2026-11-30 governs the current workflow**. [OWN-VPS-07](../decisions/OWN-VPS-07.md) selects single-Host permissions-cache scope on 2026-12-01; [OWN-VPS-08](../decisions/OWN-VPS-08.md) approves the single-Host Catalog lookup roadmap and defers multi-Host caching. [OWN-VPS-09](../decisions/OWN-VPS-09.md) approves the scoped opt-in permissions-cache performance trade-off on 2026-12-02. [OWN-VPS-13](../decisions/OWN-VPS-13.md) selects the explicit native laptop A workflow on 2026-12-13. See [decision register](../decisions/README.md). State below is for this repository only, never inherited from the source.
 
 ## Current work disposition — OWN-VPS-06
 
@@ -23,6 +23,22 @@
 | Sales draft recovery ([PR #54](https://github.com/chung6a8m/MyDmsVn-Vps/pull/54), Issue #45) | F54-01 resolved on `195a9366`; reviewed fix [CI](https://github.com/chung6a8m/MyDmsVn-Vps/actions/runs/46440696872) 308/308 Desktop.Session and 38/38 typed wire. Combined-source merge and final-HEAD CI receipts are recorded in [PR #54 and its checks](https://github.com/chung6a8m/MyDmsVn-Vps/pull/54/checks); its main verification is separate. Refresh failure before dispatch preserves the same-actor draft in memory; a manual Save after current authorization is required. Ambiguous dispatched writes remain fenced. [Operator procedure](../runbooks/laptop-product-trial.md#recover-a-sales-draft-after-signing-in). |
 
 **B: NOT REQUESTED.** The Windows package smoke is SQL-free; Linux SQL2022 CI does not establish Windows/SQL2017 or attended business acceptance. Issue #45 remains open: original incident cause, crash-persistent draft and broader upgrade/rollback and UNKNOWN recovery work are not established by these follow-ups. Next Owner-requested A work may address versioned Windows/Linux binary handoff and then lifecycle upgrades; these are not started or approved for deployment by this record.
+
+## VPS-DEV-01 — Native laptop development
+
+**Owner policy APPROVED. Implementation in draft review.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) governs native laptop A. [OWN-VPS-15](../decisions/OWN-VPS-15.md) extends the opt-in encrypted SQL loopback policy to Development and requires reuse of an existing trusted HTTPS PFX. [PR #80](https://github.com/chung6a8m/MyDmsVn-Vps/pull/80) records the implementation and live scenario results by exact source and tooling commit.
+
+| Deliverable | Disposition / next evidence |
+| --- | --- |
+| Explicit LaptopNative policy and cross-repository contract | Recorded in root instructions and [design/runbook](../development/laptop-native.md); all laptop Host Release publications select LaptopWinX64; no Docker/Compose/WSL/Testcontainers/fallback |
+| Preflight and Host publish wrapper | SQL-free preflight and real Windows publication exercised. Publication of the client backend pin with an independent tooling commit produced a hashed x64/FDD Host. |
+| Native SQL provider and compatible synthetic fixtures | Native SQL Server 2017 Developer `14.0.2160.6` exercised over encrypted TCP loopback. Create, backup, exact migration, seed and Verify passed for schema13, schema18 and schema23. The PR tracks evidence per commit and fixture. |
+| Native Start/Stop and process/state protections | Protected Windows audit, login/read, sales draft/oracle and Stop/Start retention exercised for the three Integration schemas. The earlier Development Verified TLS attempt refused the local certificate chain. Track DEV-17/20 qualification under OWN-VPS-15 in PR #80 by exact Development source and tools pin, including explicit Verify and retained DB/epoch/signing/recovery/data. |
+| DEV-21 client backend pin | Exact pin `69a50c73468fc4536fc203503412c89548d4a14b` publishes with independent tooling. Live remains NOT_RUN. Start refuses its Host without Windows Native audit support even when Verified SQL TLS is selected. Its migrator also refuses EncryptedLoopback before Create. See the [provider handoff](../development/laptop-native.md#ownership-across-repositories-and-commits) and PR #80 receipts. |
+| Guard tests and real Windows/native SQL smoke | [Acceptance matrix](../testing/vps-dev-01-acceptance.md) documents the checks. PR evidence records actual SQL-free runs and outstanding native/client scenarios. |
+| Implementation handoff | [Execution plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [Vietnamese prompt](../development/prompts/vps-dev-01-laptop-implementation.vi.md); laptop Codex continues the open PR branch or starts a fresh implementation branch if documentation has merged |
+
+Coordinate with client AD-DEV-01 through an explicitly recorded tools commit and exact backend runtime source pin; a tooling-only change does not bump the client contract pin. Existing CI defaults/matrices/check names remain unchanged, historical evidence is preserved and **B remains NOT_REQUESTED**. Update this status only from the implementation PR's actual commands/results; publication-profile presence alone is not native workflow completion.
 
 ## VPS-BUILD-01 — Host laptop publication and security servicing
 

@@ -6,6 +6,12 @@
 
 The [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml) publishes one source-pinned package containing Desktop, native Host, FluentMigrator, security administration, SQL grant scripts and instructions. The separate [Desktop artifact workflow](../../.github/workflows/vps-03-desktop-artifact.yml) and [Linux Host publish workflow](../../.github/workflows/vps-08-linux-deploy.yml) retain their scopes. Use the [B runbook](../runbooks/laptop-product-trial.md) and [database preparation](../runbooks/prepare-trial-database.md) for on-demand use on the existing Windows laptop with real SQL Server 2017 Developer. No B session is required after every PR, merge or publication. C/D use the [handoff documentation](../runbooks/product-handoff.md).
 
+## Owner laptop A workflow
+
+[OWN-VPS-13](../decisions/OWN-VPS-13.md) requires explicit `LaptopNative` on the Owner laptop. All Host Release publications, including those called from client backend-pin verification, select `LaptopWinX64` as described below. Docker, Compose, WSL, Testcontainers and container fallback/probes are prohibited in this path. Hosted CI retains its current Default settings and environments.
+
+Use the [native workflow runbook](../development/laptop-native.md) for the entry points, private configuration and receipts. Follow the [acceptance matrix](../testing/vps-dev-01-acceptance.md) when running real SQL scenarios. Ordinary unit, library, contract and SQL-free OpenAPI composition builds keep their existing graph.
+
 ## Development prerequisites
 
 - Windows Desktop/legacy development: Visual Studio 2022 or Build Tools with **.NET Framework 4.8 reference assemblies** and MSBuild, plus the .NET SDK selected by root `global.json` (8.0.400/latestFeature). These build prerequisites belong to A, not the intended binary-only B entry point.
@@ -69,26 +75,18 @@ The 2026-12-13 Owner request selects `LaptopWinX64` for local Release publicatio
 
 Default is the existing invocation without a publish profile, not a `Default.pubxml` file. CI keeps its publish commands, including `UseAppHost=false` where already specified, and its check names. Native SDK setup/assertions move together to `10.0.405`; retained check names that contain `10.0.404` are historical identifiers, not the installed SDK. Root SDK 8 and Desktop `net48` remain on their existing build path. Historical evidence naming the older SDK is preserved.
 
-For a laptop Release, start at the repository root in PowerShell; the commands enter the Host directory to select its SDK:
+For a Host-only laptop Release, run the [native wrapper](../../scripts/dev/Publish-LaptopHost.ps1) from the tooling checkout in PowerShell. For a client pin, supply its verified backend checkout and full source SHA separately from the tooling SHA.
 
 ```powershell
-Push-Location .\src\MyDmsVn.Server.AspNetCoreHost
-try {
-    dotnet --version # Must report 10.0.405.
-    dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj `
-        -p:Configuration=Release -p:Vps04Server=true -p:Vps06bMediator=true `
-        -p:PublishProfile=LaptopWinX64 --locked-mode
-    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.RestoreFailed' }
-    dotnet publish MyDmsVn.Server.AspNetCoreHost.csproj `
-        -c Release -f net10.0 -p:Vps04Server=true -p:Vps06bMediator=true `
-        -p:PublishProfile=LaptopWinX64 --no-restore -warnaserror
-    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.PublishFailed' }
-} finally { Pop-Location }
+$sha = git rev-parse HEAD
+.\scripts\dev\Publish-LaptopHost.ps1 -ExecutionMode LaptopNative `
+    -SourcePath (Get-Location).Path -SourceSha $sha -ToolsSha $sha `
+    -OutputPath C:\artifacts\mydmsvn-native
 ```
 
-The default output is `bin/Release/net10.0/win-x64/publish/` under the Host project. The SDK emits the Windows apphost and the runtime-specific dependency assets without bundling the .NET shared runtime. This reduces the payload relative to a self-contained publication; the actual size depends on the selected graph and output. It does not establish a Windows runtime, SQL or GUI test result.
+The output directory must be new. Its `host/` contains the Windows x64 apphost and its framework-dependent payload. Keep `publication.json`, its owner-protected seal and `laptop-verification.json` with the directory for admission and evidence.
 
-The profile rejects Debug, a different RID, or `SelfContained=true`. Do not combine a Default restore with `LaptopWinX64 --no-restore` publication. Each profile needs its own matching restore because the shared `obj/project.assets.json` represents the most recently restored graph. The dedicated laptop lock prevents that RID restore from rewriting the Default/CI lock. To return to Default, omit `PublishProfile`, run the existing locked restore, then run the existing build/test/publish command. Test commands retain their current graph and flags.
+The wrapper evaluates the effective profile/import/lock and uses SDK `10.0.405` for matching locked restore and publish. The wrapper sets the Host RID explicitly and imports a tooling target that keeps referenced libraries on their RID-free locks. It isolates intermediates in the output directory and hashes the restored Host graph and artifacts. The Host guard rejects marked commands that omit or contradict the profile. For older source pins without the guard, the wrapper enforces the same profile without modifying pinned source. Ordinary builds, tests and hosted CI keep their existing graph and flags.
 
 ### SDK and cryptography servicing
 

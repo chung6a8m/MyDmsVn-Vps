@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
@@ -24,6 +24,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
 
     private readonly SqlConnection _lock;
     private readonly int _target;
+    private readonly NativeLoopbackSqlMigration? _nativeLoopback;
     private bool _ownsLock;
     private bool _admitted;
 
@@ -34,8 +35,9 @@ internal sealed class Vps07bGuardedSession : IDisposable
             new[] { "master", "model", "msdb", "tempdb" }.Any(db =>
                 string.Equals(cs.InitialCatalog.Trim(), db, StringComparison.OrdinalIgnoreCase)))
             throw new Vps07bRefusal("Migration.SystemOrUnnamedDatabase");
-        if (cs.TrustServerCertificate || cs.Encrypt.ToString() != "True")
+        if (cs.Encrypt.ToString() != "True")
             throw new Vps07bRefusal("Migration.VerifiedSqlTlsRequired");
+        _nativeLoopback = NativeLoopbackSqlMigration.Read(cs, target);
         if (target != 10 && target != 12 && target != 13 && target != 14 && target != 15 && target != 16 && target != 17 && target != 18 && target != 19 && target != 20 && target != 21 && target != 22 && target != 23)
             throw new Vps07bRefusal("Migration.TargetUnsupported");
         _target = target;
@@ -59,6 +61,7 @@ internal sealed class Vps07bGuardedSession : IDisposable
         if (_target == 17 && !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.CatalogRowVersionCandidateCiOnly");
         _lock.Open();
+        _nativeLoopback?.AssertOwned(_lock, _target);
         if (Scalar("SELECT ISNULL(IS_SRVROLEMEMBER(N'sysadmin'),0);") == 1 &&
             !IsEphemeralCiSql())
             throw new Vps07bRefusal("Migration.DedicatedControlPrincipalRequired");

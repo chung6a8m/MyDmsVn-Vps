@@ -1,5 +1,7 @@
 # Tests — MyDmsVn-Vps independent baseline
 
+For Owner-laptop A work, follow [OWN-VPS-13](../docs/decisions/OWN-VPS-13.md) and the [VPS-DEV-01 acceptance contract](../docs/testing/vps-dev-01-acceptance.md): explicit LaptopNative, no Docker/WSL/container fallback, native SQL only for selected SQL-backed scenarios. Ordinary unit/contract builds stay SQL-free. The future native fixture provider is not implemented by the documentation PR; CI-only `provision-isolated-ci` must not be repurposed with fake CI markers.
+
 This README replaces active operational instructions imported from the previous source repository. Its historical tests and fixtures remain in source form, but source-repo plans, accepted exceptions and evidence do **not** apply here.
 
 See [test policy](../docs/testing/test-policy.md), [acceptance matrix](../docs/testing/acceptance-matrix.md), [build/CI commands](../docs/build/build-and-ci.md) and [VPS-00B evidence](../docs/evidence/vps-00b-baseline.md).

@@ -12,7 +12,7 @@ The product direction remains Windows Desktop `net48` (Desktop.AppCore stays exc
 - **B when requested:** the selected binaries on the Owner's existing Windows laptop with actual SQL Server 2017 Developer, for the requested scenarios. An ordinary PR, merge or publication does not request B.
 - **C/D consume product and documentation:** the Owner collects, assesses and analyzes incidents and decides which concrete request returns to A and/or B.
 
-Native Windows protected audit and complete binary-only B tooling are follow-up implementation, not verified capabilities of this documentation change. The existing Docker/WSL simulation is optional A tooling. Role labels do not require another person, two physical runners, a 24-hour delay or an operational signature for ordinary A/B. Retained specialized acceptance scripts still enforce their own contracts when explicitly invoked.
+[OWN-VPS-13](docs/decisions/OWN-VPS-13.md) additionally requires explicit LaptopNative for laptop A: LaptopWinX64 for every local Host Release publication, configured native SQL for SQL-backed work, and no Docker/Compose/WSL/Testcontainers/fallback. The [native workflow](docs/development/laptop-native.md) and [implementation handoff](docs/development/prompts/vps-dev-01-laptop-implementation.vi.md) describe future VPS-DEV-01 tooling, not completed code. Windows audit/product-package results retain their recorded scopes; ordinary build/unit/OpenAPI composition work stays SQL-free. Role labels do not require another person, two physical runners, a 24-hour delay or an operational signature for ordinary A/B. Retained specialized acceptance scripts still enforce their own contracts when explicitly invoked.
 
 ## Read in order
 

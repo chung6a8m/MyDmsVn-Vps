@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -63,6 +63,7 @@ internal static class HostOptionsRegistration
         "MYDMSVN_WEB6_RESEND_ELIGIBILITY",
         "MYDMSVN_WEB6_CANDIDATE_ID",
         "MYDMSVN_WEB6_CANDIDATE_ROOT",
+        "MYDMSVN_LAPTOP_NATIVE_AUDIT_ROOT",
         "MYDMSVN_WEB_SECURITY_AUDIT_PATH",
         "MYDMSVN_WEB_REFRESH_IDLE_DAYS",
         "MYDMSVN_WEB_REFRESH_ABSOLUTE_DAYS",
@@ -105,6 +106,9 @@ internal static class HostOptionsRegistration
             throw new InvalidOperationException("Missing restricted web deployment settings.");
         if (proxy != null)
             LoopbackProxyBoundary.RequireSqlTls(connection);
+        if (ReadSetting("MYDMSVN_LAPTOP_NATIVE_AUDIT_ROOT") != null &&
+            (proxy != null || ReadSetting("ASPNETCORE_URLS") != web.PublicOrigin))
+            throw new InvalidOperationException("LaptopNative audit requires an exact loopback HTTPS listener.");
 
         return new HostDeploymentOptions(web, sessions, proxy, connection, superuser, PermissionCacheOptions.Read(ReadSetting),
             CatalogLookupCacheOptions.Read(ReadSetting));

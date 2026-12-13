@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -42,7 +42,7 @@ internal sealed class WindowsProtectedSecurityAuditSink : ISecurityAuditSink
 
     internal WindowsProtectedSecurityAuditSink(WebHostOptions options)
     {
-        var root = options.Web6CandidateRoot ??
+        var root = options.SecurityAuditRoot ??
             throw new ArgumentException("A configured audit root is required.", nameof(options));
         var path = options.SecurityAuditPath ??
             throw new ArgumentException("A configured audit file is required.", nameof(options));

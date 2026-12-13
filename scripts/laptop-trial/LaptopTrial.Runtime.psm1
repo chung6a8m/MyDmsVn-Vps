@@ -1,4 +1,4 @@
-# Runtime-only Windows launcher. Database preparation is a separate, explicit operator action.
+﻿# Runtime-only Windows launcher. Database preparation is a separate, explicit operator action.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell does not eagerly load the framework assembly containing DPAPI.
@@ -508,7 +508,7 @@ function Test-LaptopTrialCertificateName($Certificate, [Uri] $Origin) {
     }
     return $matched
 }
-function Read-LaptopTrialServerCertificate($Configuration) {
+function Read-LaptopTrialServerCertificate($Configuration, [switch] $ReportValidity) {
     Assert-LaptopTrialPrivatePath $Configuration.certificatePath
     $certificate = $null
     try {
@@ -517,6 +517,8 @@ function Read-LaptopTrialServerCertificate($Configuration) {
         $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
             $bytes, $Configuration.certificatePassword, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
         $now = [DateTime]::UtcNow
+        if ($ReportValidity -and $certificate.NotAfter.ToUniversalTime() -le $now) { Refuse-LaptopTrial 'CertificateExpired' }
+        if ($ReportValidity -and $certificate.NotBefore.ToUniversalTime() -gt $now) { Refuse-LaptopTrial 'CertificateNotYetValid' }
         if (-not $certificate.HasPrivateKey -or $certificate.NotAfter.ToUniversalTime() -le $now -or
             $certificate.NotBefore.ToUniversalTime() -gt $now) { Refuse-LaptopTrial 'CertificateInvalid' }
 
@@ -789,4 +791,5 @@ function Test-LaptopTrial([string] $PackageRoot, [string] $StateRoot, [switch] $
     Invoke-LaptopTrialStateAction $StateRoot { param($canonicalRoot) Test-LaptopTrialCore $PackageRoot $canonicalRoot -DesktopSmoke:$DesktopSmoke }
 }
 
-Export-ModuleMember -Function Test-LaptopTrialPackage,Assert-LaptopTrialConfiguration,Assert-LaptopTrialRuntimeInventory,New-LaptopTrialProcessStartInfo,Test-LaptopTrialProcessIdentity,Assert-LaptopTrialBindingMatch,Assert-LaptopTrialListenerOwner,New-LaptopTrialPrivateDirectory,Assert-LaptopTrialPrivatePath,Write-LaptopTrialProtectedJson,Read-LaptopTrialProtectedJson,Stop-LaptopTrialOwnedProcesses,Initialize-LaptopTrial,Start-LaptopTrial,Stop-LaptopTrial,Test-LaptopTrial
+Export-ModuleMember -Function Test-LaptopTrialPackage,Assert-LaptopTrialConfiguration,Assert-LaptopTrialRuntimeInventory,New-LaptopTrialProcessStartInfo,Test-LaptopTrialProcessIdentity,Assert-LaptopTrialBindingMatch,Assert-LaptopTrialListenerOwner,New-LaptopTrialPrivateDirectory,Assert-LaptopTrialPrivatePath,Write-LaptopTrialProtectedJson,Read-LaptopTrialProtectedJson,Stop-LaptopTrialOwnedProcesses,Initialize-LaptopTrial,Start-LaptopTrial,Stop-LaptopTrial,Test-LaptopTrial,
+    Read-LaptopTrialServerCertificate,Write-LaptopTrialPrivateBytes,Get-LaptopTrialObservedProcess,Get-LaptopTrialOwnedProcess,Stop-LaptopTrialCreatedProcess
