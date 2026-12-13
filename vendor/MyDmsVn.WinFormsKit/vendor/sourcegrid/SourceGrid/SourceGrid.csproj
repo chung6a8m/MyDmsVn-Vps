@@ -119,6 +119,9 @@
     <Reference Include="System.Configuration" Condition="'$(TargetFramework)' == 'net48'" />
     <Reference Include="System.Security" Condition="'$(TargetFramework)' == 'net48'" />
     <PackageReference Include="Microsoft.Data.SqlClient" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <!-- Export the serviced dependency across CPM-disabled wrapper projects. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
     <PackageReference Include="Microsoft.Windows.Compatibility" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
     <PackageReference Include="System.Text.Json" />
     <PackageReference Include="System.Resources.Extensions" Condition="'$(TargetFramework)' == 'net48'" />
