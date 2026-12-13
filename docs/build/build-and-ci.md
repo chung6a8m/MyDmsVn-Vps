@@ -10,7 +10,7 @@ The [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml)
 
 [OWN-VPS-13](../decisions/OWN-VPS-13.md) requires explicit `LaptopNative` on the Owner laptop. All Host Release publications, including those called from client backend-pin verification, select `LaptopWinX64` as described below. Docker, Compose, WSL, Testcontainers and container fallback/probes are prohibited in this path. Hosted CI retains its current Default settings and environments.
 
-Use the [native workflow contract](../development/laptop-native.md), [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md). New wrappers/native fixture tooling are NOT_IMPLEMENTED at this documentation baseline; the existing publication command below remains usable. A missing native fixture path is NOT_RUN, not authorization to invoke CI-only bootstrap or the simulation. Unit, library, contract and SQL-free OpenAPI composition builds retain their ordinary graph and require no SQL; only selected SQL-backed scenarios need Integration preflight.
+Use the [native workflow runbook](../development/laptop-native.md) for the entry points, private configuration and receipts. Follow the [acceptance matrix](../testing/vps-dev-01-acceptance.md) when running real SQL scenarios. Ordinary unit, library, contract and SQL-free OpenAPI composition builds keep their existing graph.
 
 ## Development prerequisites
 
