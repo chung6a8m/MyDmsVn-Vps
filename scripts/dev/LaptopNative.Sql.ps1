@@ -128,7 +128,10 @@ function Invoke-LaptopNativeSql($Context, $Publication, [string] $ConfigPath, $C
     $provider = Get-LaptopNativeComponent $Context $Publication provider
     $component = $Publication.Root
     if ($Action -ceq 'Seed') { $component = Get-LaptopNativeComponent $Context $Publication grants }
-    if ($Action -ceq 'Migrate') { $component = Get-LaptopNativeComponent $Context $Publication migrator }
+    if ($Action -ceq 'Migrate' -or ($Action -ceq 'Create' -and
+        $Config.PSObject.Properties['sqlTlsMode'] -and $Config.sqlTlsMode -ceq 'EncryptedLoopback')) {
+        $component = Get-LaptopNativeComponent $Context $Publication migrator
+    }
     $fixture = Resolve-LaptopNativePath (Join-Path $Context.Tools ('scripts/dev/fixtures/' + $Config.fixtureProfile + '.json'))
     $dll = Resolve-LaptopNativePath (Join-Path $provider 'MyDmsVn.LaptopDev.SqlFixture.dll')
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { Refuse-LaptopNative 'ComponentArtifactMissing' }

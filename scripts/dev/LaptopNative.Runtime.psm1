@@ -221,7 +221,7 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
         'expectedSqlDatabaseName','expectedSqlProductMajorVersion','expectedSqlEdition','sqlConnectionStringFile',
         'httpsOrigin','certificatePath','certificatePasswordFile','stateRoot','schemaTarget','fixtureProfile','fixtureId')
     $optional = @('migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile',
-        'backupVerificationConnectionStringFile','backupPath','maintenanceAcknowledgement','actorPasswordFile')
+        'backupVerificationConnectionStringFile','backupPath','maintenanceAcknowledgement','actorPasswordFile','sqlTlsMode')
     $names = $Config.PSObject.Properties.Name
     if (@($required | Where-Object { $_ -cnotin $names }).Count -or
         @($names | Where-Object { $_ -cnotin ($required + $optional) }).Count) { Refuse-LaptopNative 'ConfigFieldsInvalid' }
@@ -242,6 +242,11 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
         Refuse-LaptopNative 'FixtureSelectionInvalid'
     }
     Assert-LaptopNativeFixtureSelection $Config.purpose $Config.schemaTarget $Config.fixtureProfile
+    if ('sqlTlsMode' -cin $names -and ($Config.sqlTlsMode -isnot [string] -or
+        $Config.sqlTlsMode -cnotin @('Verified', 'EncryptedLoopback') -or
+        ($Config.sqlTlsMode -ceq 'EncryptedLoopback' -and $Config.purpose -cne 'Integration'))) {
+        Refuse-LaptopNative 'SqlTlsPolicyScopeRefused'
+    }
     $prefix = if ($Config.purpose -ceq 'Integration') { 'MyDmsVn_LaptopIT_' } else { 'MyDmsVn_LaptopDev_' }
     if ($Config.expectedSqlDatabaseName -cne ($prefix + $Config.fixtureId)) { Refuse-LaptopNative 'DatabasePurposeMismatch' }
     if ($Config.httpsOrigin -cnotmatch '\Ahttps://(?:localhost|127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}\z' -or

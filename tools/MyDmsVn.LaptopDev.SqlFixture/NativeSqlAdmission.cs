@@ -17,8 +17,11 @@ internal sealed record NativeConfig(int SchemaVersion, string ExecutionMode, str
     string ExpectedSqlEdition, string SqlConnectionStringFile, string? MigrationConnectionStringFile,
     string? OracleConnectionStringFile, string? ProvisioningConnectionStringFile, string? BackupVerificationConnectionStringFile,
     string? ActorPasswordFile,
-    string FixtureProfile, string FixtureId, int SchemaTarget, string? BackupPath, string? MaintenanceAcknowledgement)
+    string FixtureProfile, string FixtureId, int SchemaTarget, string? BackupPath, string? MaintenanceAcknowledgement,
+    string? SqlTlsMode)
 {
+    internal string TlsMode => SqlTlsMode ?? "Verified";
+
     internal static NativeConfig Read(string path)
     {
         var config = JsonSerializer.Deserialize<NativeConfig>(PrivateFile.Read(path), Program.Json);
@@ -36,6 +39,8 @@ internal sealed record NativeConfig(int SchemaVersion, string ExecutionMode, str
         };
         Check.That(config.ExpectedSqlDatabaseName == expected.Item1 + config.FixtureId &&
             config.FixtureProfile == expected.Item2, "DatabasePurposeMismatch");
+        Check.That(config.TlsMode == "Verified" ||
+            (config.TlsMode == "EncryptedLoopback" && config.Purpose == "Integration"), "SqlTlsPolicyScopeRefused");
         return config;
     }
 
@@ -76,7 +81,7 @@ internal sealed record DatabaseIdentity(string Server, string Database, string P
     string Created, string Collation, int Compatibility, string Login);
 
 internal sealed record Ownership(string Id, string Purpose, string OriginalProfile, string OriginalSource,
-    string OwnerSid, int DatabaseId, string Created);
+    string OwnerSid, int DatabaseId, string Created, string? SqlTlsMode);
 
 internal sealed class NativeSqlAdmission(NativeConfig config)
 {
@@ -89,7 +94,7 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
     {
         var settings = new SqlConnectionStringBuilder(PrivateFile.Read(path));
         Check.That(settings.ShouldSerialize("Encrypt") && settings.Encrypt == SqlConnectionEncryptOption.Mandatory &&
-            settings.ShouldSerialize("TrustServerCertificate") && !settings.TrustServerCertificate &&
+            settings.ShouldSerialize("TrustServerCertificate") &&
             settings.ServerCertificate.Length == 0 && settings.HostNameInCertificate.Length == 0 &&
             settings.DataSource.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase) &&
             settings.DataSource.Length > 4 && !settings.DataSource.Contains("localdb", StringComparison.OrdinalIgnoreCase) &&
@@ -97,6 +102,10 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
             settings.ApplicationIntent == ApplicationIntent.ReadWrite &&
             settings.InitialCatalog == (admin ? "master" : config.ExpectedSqlDatabaseName),
             "VerifiedSqlTlsAndCatalogRequired");
+        Check.That(config.TlsMode == "EncryptedLoopback"
+            ? settings.TrustServerCertificate && IsLoopbackEndpoint(settings.DataSource)
+            : !settings.TrustServerCertificate,
+            "SqlTlsPolicyScopeRefused");
         if (!admin)
         {
             Identifier(settings.UserID);
@@ -122,7 +131,8 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
                     CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')), CONVERT(nvarchar(128),SERVERPROPERTY('Edition')),
                     DB_ID(), CONVERT(varchar(33),d.create_date,126), d.collation_name, d.compatibility_level, ORIGINAL_LOGIN(),
                     CONVERT(nvarchar(40),CONNECTIONPROPERTY('net_transport')), CONVERT(int,SERVERPROPERTY('ProductMajorVersion')),
-                    CONVERT(int,SERVERPROPERTY('EngineEdition')), d.is_read_only, d.state
+                    CONVERT(int,SERVERPROPERTY('EngineEdition')), d.is_read_only, d.state,
+                    CONVERT(nvarchar(48),CONNECTIONPROPERTY('client_net_address'))
                 FROM sys.databases d WHERE d.database_id=DB_ID();
                 """);
             using var row = command.ExecuteReader();
@@ -131,6 +141,7 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
                 row.GetInt32(4), row.GetString(5), row.GetString(6), row.GetByte(7), row.GetString(8));
             Check.That(string.Equals(info.Server, config.ExpectedSqlServerName, StringComparison.OrdinalIgnoreCase) &&
                 info.Database == settings.InitialCatalog && row.GetString(9) == "TCP" &&
+                (!settings.TrustServerCertificate || (!row.IsDBNull(14) && row.GetString(14) is "127.0.0.1" or "::1")) &&
                 (settings.UserID.Length == 0 || info.Login.Equals(settings.UserID, StringComparison.OrdinalIgnoreCase)) &&
                 row.GetInt32(10) == config.ExpectedSqlProductMajorVersion && row.GetInt32(11) == 3 &&
                 info.Edition.StartsWith(config.ExpectedSqlEdition + " Edition", StringComparison.Ordinal) &&
@@ -159,10 +170,17 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
         using var user = WindowsIdentity.GetCurrent();
         Check.That(marker != null && marker.Id == config.FixtureId && marker.Purpose == config.Purpose &&
             marker.DatabaseId == info.Id && marker.Created == info.Created && marker.OwnerSid == user.User!.Value &&
-            marker.OriginalProfile == config.FixtureProfile &&
+            marker.OriginalProfile == config.FixtureProfile && (marker.SqlTlsMode ?? "Verified") == config.TlsMode &&
             (config.Purpose == "Development" || marker.OriginalSource == config.BackendSourceSha),
             "FixtureOwnershipMismatch");
         return marker!;
+    }
+
+    private static bool IsLoopbackEndpoint(string dataSource)
+    {
+        var match = Regex.Match(dataSource, @"\Atcp:(?:127\.0\.0\.1|\[::1\]),([1-9][0-9]{0,4})\z",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        return match.Success && ushort.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _);
     }
 
     internal static void AssertMigration(SqlConnection connection, bool maintenance = false)

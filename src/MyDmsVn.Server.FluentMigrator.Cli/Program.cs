@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using FluentMigrator.Runner;
 using FluentMigrator.Runner.VersionTableInfo;
@@ -12,6 +12,11 @@ internal static class Program
 {
     internal static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == NativeLoopbackSqlMigration.DescribeArgument)
+        {
+            Console.WriteLine(NativeLoopbackSqlMigration.Capability);
+            return 0;
+        }
         // Never accept a connection string in the process arguments, and never
         // infer a target from whatever migrations happen to be compiled.
         if (args.Length != 2 || args[0] != "migrate" ||

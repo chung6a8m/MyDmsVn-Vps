@@ -32,7 +32,7 @@ internal static class Program
             var runtime = admission.ConnectionSettings(config.SqlConnectionStringFile);
             if (action == "ValidateRuntimeConnection")
             {
-                Console.WriteLine("{\"status\":\"VALIDATED\"}");
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "VALIDATED", sqlTlsMode = config.TlsMode }, Json));
                 return 0;
             }
             var product = new ProductSecurity(args[4]);
@@ -44,7 +44,7 @@ internal static class Program
 
             object result = action switch
             {
-                "Create" => Create(config, admission, runtime, oracle),
+                "Create" => Create(config, admission, runtime, oracle, args[5]),
                 "Migrate" => Migrate(config, admission, runtime, oracle, args[5], args[8]),
                 "Seed" => Seed(config, fixture, admission, product, runtime, oracle, args[3], args[5]),
                 "Inspect" => Inspect(config, admission, product, runtime),
@@ -94,10 +94,14 @@ internal static class Program
     }
 
     private static object Create(NativeConfig config, NativeSqlAdmission admission, SqlConnectionStringBuilder runtime,
-        SqlConnectionStringBuilder? oracle)
+        SqlConnectionStringBuilder? oracle, string migratorRoot)
     {
         var migration = admission.ConnectionSettings(config.MigrationConnectionStringFile);
         AssertPeers(runtime, migration, oracle);
+        if (migration.TrustServerCertificate)
+        {
+            RequireLoopbackMigrator(Path.Combine(migratorRoot, "MyDmsVn.Server.FluentMigrator.Cli.dll"));
+        }
         var admin = admission.ConnectionSettings(config.ProvisioningConnectionStringFile, admin: true);
         using var master = admission.Open(admin, out var identity);
         Check.That(admin.DataSource.Equals(runtime.DataSource, StringComparison.OrdinalIgnoreCase) &&
@@ -120,7 +124,7 @@ internal static class Program
         using var database = admission.Open(target, out var info);
         using var user = WindowsIdentity.GetCurrent();
         var owner = new Ownership(config.FixtureId, config.Purpose, config.FixtureProfile, config.BackendSourceSha,
-            user.User!.Value, info.Id, info.Created);
+            user.User!.Value, info.Id, info.Created, config.TlsMode);
         using var transaction = database.BeginTransaction();
         foreach (var login in users)
         {
@@ -250,6 +254,10 @@ internal static class Program
         var verifier = admission.ConnectionSettings(config.BackupVerificationConnectionStringFile, admin: true);
         string dll = Path.Combine(migratorRoot, "MyDmsVn.Server.FluentMigrator.Cli.dll");
         Check.That(File.Exists(dll), "PinnedMigratorRequired");
+        if (migration.TrustServerCertificate)
+        {
+            RequireLoopbackMigrator(dll);
+        }
         DatabaseIdentity info;
         Ownership owner;
         using (var database = admission.Open(migration, out info))
@@ -280,7 +288,7 @@ internal static class Program
 
         // The official tool must see a drained target. The orchestrator holds the local
         // operation lock, and the official CLI takes the server-side schema migration lock.
-        RunMigration(dll, target, migration.ConnectionString);
+        RunMigration(dll, target, migration, config);
         using (var database = admission.Open(migration, out var after))
         {
             NativeSqlAdmission.AssertMigration(database, maintenance: true);
@@ -309,7 +317,7 @@ internal static class Program
         return command;
     }
 
-    private static void RunMigration(string dll, int target, string connection)
+    private static ProcessStartInfo MigrationProcess(string dll)
     {
         var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
         var info = new ProcessStartInfo(dotnet)
@@ -328,10 +336,41 @@ internal static class Program
             }
         }
         info.ArgumentList.Add(dll);
+        return info;
+    }
+
+    private static void RequireLoopbackMigrator(string dll)
+    {
+        Check.That(File.Exists(dll), "PinnedMigratorRequired");
+        var probe = MigrationProcess(dll);
+        probe.ArgumentList.Add("--describe-laptop-native-loopback-sql");
+        using var child = Process.Start(probe)!;
+        var response = child.StandardOutput.ReadToEndAsync();
+        var errors = child.StandardError.ReadToEndAsync();
+        if (!child.WaitForExit(10_000))
+        {
+            child.Kill(entireProcessTree: true);
+            throw new FixtureRefusal("PinnedMigratorCapabilityTimedOut");
+        }
+        _ = errors.GetAwaiter().GetResult();
+        Check.That(child.ExitCode == 0 && response.GetAwaiter().GetResult().Trim() == "LaptopNative.EncryptedLoopbackSql.v1",
+            "PinnedMigratorRequiresVerifiedSqlTls");
+    }
+
+    private static void RunMigration(string dll, int target, SqlConnectionStringBuilder connection, NativeConfig config)
+    {
+        var info = MigrationProcess(dll);
         info.ArgumentList.Add("migrate");
         info.ArgumentList.Add("schema" + target.ToString(CultureInfo.InvariantCulture));
-        info.Environment["VPS07B_SQL_CONNECTION_STRING"] = connection;
+        info.Environment["VPS07B_SQL_CONNECTION_STRING"] = connection.ConnectionString;
         info.Environment["VPS07B_OPERATOR_APPROVAL"] = "approved-maintenance-and-verified-backup";
+        if (connection.TrustServerCertificate)
+        {
+            info.Environment["VPS07B_LAPTOP_NATIVE_SQL_TLS"] = "EncryptedLoopback";
+            info.Environment["VPS07B_LAPTOP_NATIVE_FIXTURE_ID"] = config.FixtureId;
+            info.Environment["VPS07B_LAPTOP_NATIVE_SOURCE_SHA"] = config.BackendSourceSha;
+            info.Environment["VPS07B_LAPTOP_NATIVE_SQL_SERVER"] = config.ExpectedSqlServerName;
+        }
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
@@ -407,7 +446,7 @@ internal static class Program
     private static object Summary(string status, DatabaseIdentity info, Ownership owner, string? epoch, string? seed) => new
     {
         status, info.ProductVersion, info.Edition, info.Id, info.Created, info.Collation, info.Compatibility,
-        fixtureId = owner.Id, owner.OriginalProfile, owner.OriginalSource, epoch,
+        fixtureId = owner.Id, owner.OriginalProfile, owner.OriginalSource, epoch, sqlTlsMode = owner.SqlTlsMode ?? "Verified",
         seedSha256 = seed == null ? null : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(seed)))
     };
 }

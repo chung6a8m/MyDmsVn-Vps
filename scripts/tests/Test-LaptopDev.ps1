@@ -95,6 +95,16 @@ if ($Group -in @('Fixtures', 'All')) {
         $config.expectedSqlProductMajorVersion = 16
         & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'Sql2017DeveloperRequired'
         $config.expectedSqlProductMajorVersion = 14
+        $config.sqlTlsMode = 'EncryptedLoopback'
+        Assert-LaptopNativeConfig $config $sha $sha @($root)
+        & $check $true 'explicit Integration scope accepts the encrypted loopback policy'
+        $config.purpose = 'Development'
+        $config.fixtureProfile = 'development-schema23'
+        $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopDev_' + $config.fixtureId
+        & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'SqlTlsPolicyScopeRefused'
+        $config.purpose = 'Integration'
+        $config.fixtureProfile = 'schema23-security'
+        $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopIT_' + $config.fixtureId
         $config.httpsOrigin = 'http://localhost:50443'
         & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'LoopbackHttpsRequired'
     } $repo ${function:Check} ${function:Refuses}

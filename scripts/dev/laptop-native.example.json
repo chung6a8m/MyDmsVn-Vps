@@ -8,6 +8,7 @@
   "expectedSqlDatabaseName": "MyDmsVn_LaptopIT_<fixtureId>",
   "expectedSqlProductMajorVersion": 14,
   "expectedSqlEdition": "Developer",
+  "sqlTlsMode": "Verified",
   "sqlConnectionStringFile": "C:\\private\\runtime.connection",
   "migrationConnectionStringFile": "C:\\private\\migration.connection",
   "oracleConnectionStringFile": "C:\\private\\oracle.connection",

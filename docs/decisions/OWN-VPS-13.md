@@ -1,5 +1,7 @@
 # OWN-VPS-13 — Native laptop development and mandatory Host publication profile
 
+[OWN-VPS-14](OWN-VPS-14.md) adds a prospective SQL certificate-validation exception scoped to owned LaptopNative Integration fixtures over Windows loopback.
+
 **Status:** APPROVED — policy and implementation scope.
 
 **Decision date:** 2026-12-13.

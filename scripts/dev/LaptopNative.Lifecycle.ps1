@@ -206,7 +206,7 @@ function Assert-LaptopNativePreparation($Config, $Publication, $Fixture, $Sql) {
         $prepared.fixtureId -cne $Config.fixtureId -or $prepared.schemaTarget -ne $Config.schemaTarget -or
         $prepared.httpsOrigin -cne $Config.httpsOrigin -or $Sql.status -cne 'VERIFIED' -or
         $prepared.dualJournalSha256 -cne $Sql.dualJournalSha256) { Refuse-LaptopNative 'FixtureBindingMismatch' }
-    foreach ($field in @('id', 'created', 'epoch', 'seedSha256', 'originalSource', 'originalProfile')) {
+    foreach ($field in @('id', 'created', 'epoch', 'seedSha256', 'originalSource', 'originalProfile', 'sqlTlsMode')) {
         if ([string] $prepared.sql.$field -cne [string] $Sql.sql.$field) { Refuse-LaptopNative 'FixtureBindingMismatch' }
     }
 }
