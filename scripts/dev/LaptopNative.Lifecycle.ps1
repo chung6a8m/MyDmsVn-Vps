@@ -56,6 +56,8 @@ function Publish-LaptopNativeInitialState($State, [scriptblock] $WriteState = {
 }
 
 function Read-LaptopNativeTls($Config) {
+    if (-not (Test-Path -LiteralPath $Config.certificatePath -PathType Leaf)) { Refuse-LaptopNative 'CertificateFileRequired' }
+    if (-not (Test-Path -LiteralPath $Config.certificatePasswordFile -PathType Leaf)) { Refuse-LaptopNative 'CertificatePasswordFileRequired' }
     $inventory = Invoke-LaptopNativeCommand dotnet @('--list-runtimes') (Split-Path -Parent (Get-LaptopNativeDotNet))
     if ($inventory.ExitCode -ne 0) { Refuse-LaptopNative 'RuntimeInventoryUnavailable' }
     try { Assert-LaptopTrialRuntimeInventory @($inventory.Output -split '\r?\n') }
@@ -71,12 +73,24 @@ function Read-LaptopNativeTls($Config) {
     try {
         $bytes = Read-LaptopTrialServerCertificate ([pscustomobject] @{
             certificatePath = $Config.certificatePath; certificatePassword = $password; origin = $Config.httpsOrigin
-        })
+        }) -ReportValidity
         return [pscustomobject] @{ Pfx = [byte[]] $bytes; Password = $password }
     } catch {
         $match = [regex]::Match($_.Exception.Message, '^LaptopTrial\.(Certificate[A-Za-z]+|PrivateAclRequired)$')
         if ($match.Success) { Refuse-LaptopNative $match.Groups[1].Value }
         Refuse-LaptopNative 'CertificateInvalid'
+    }
+}
+
+function Set-LaptopNativeHostPfx([string] $Path, [byte[]] $CheckedBytes, [switch] $Running) {
+    if (Test-Path -LiteralPath $Path) {
+        Assert-LaptopTrialPrivatePath $Path
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Path)) -ceq [Convert]::ToBase64String($CheckedBytes)) { return }
+        if ($Running) { Refuse-LaptopNative 'StopHostBeforeCertificateRenewal' }
+        Write-LaptopTrialPrivateBytes $Path $CheckedBytes
+    } else {
+        if ($Running) { Refuse-LaptopNative 'StopHostBeforeCertificateRenewal' }
+        Write-LaptopTrialPrivateBytes $Path $CheckedBytes -CreateOnly
     }
 }
 
@@ -276,12 +290,14 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
             Assert-LaptopNativeStateBinding $state $binding
             $observed = Find-LaptopNativeHost $state
         }
+        $pfx = Join-Path $root 'host.pfx'
         if ($null -ne $observed) {
             Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit')
             Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit/security.jsonl')
             if ($state.launch.publicationSha256 -cne $publication.Hash -or $state.launch.fixtureSha256 -cne $fixture.Hash) {
                 Refuse-LaptopNative 'StopPreviousHostFirst'
             }
+            Set-LaptopNativeHostPfx $pfx $tls.Pfx -Running
             Assert-LaptopNativeHealth $state $observed
         } else {
             Assert-LaptopNativePortAvailable $origin
@@ -315,13 +331,7 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
             }
             Assert-LaptopTrialPrivatePath $audit
             Assert-LaptopTrialPrivatePath $auditFile
-            $pfx = Join-Path $root 'host.pfx'
-            if (Test-Path -LiteralPath $pfx) {
-                Assert-LaptopTrialPrivatePath $pfx
-                if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pfx)) -cne [Convert]::ToBase64String($tls.Pfx)) {
-                    Refuse-LaptopNative 'RetainedCertificateChanged'
-                }
-            } else { Write-LaptopTrialPrivateBytes $pfx $tls.Pfx -CreateOnly }
+            Set-LaptopNativeHostPfx $pfx $tls.Pfx
             $state.launch = [pscustomobject] @{
                 token = [Guid]::NewGuid().ToString('N'); path = $exe; exeSha256 = Get-LaptopNativeHash $exe
                 notBeforeTicks = [DateTime]::UtcNow.Ticks.ToString(); publicationSha256 = $publication.Hash

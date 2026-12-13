@@ -100,7 +100,7 @@ internal static class Program
         AssertPeers(runtime, migration, oracle);
         if (migration.TrustServerCertificate)
         {
-            RequireLoopbackMigrator(Path.Combine(migratorRoot, "MyDmsVn.Server.FluentMigrator.Cli.dll"));
+            RequireLoopbackMigrator(Path.Combine(migratorRoot, "MyDmsVn.Server.FluentMigrator.Cli.dll"), config.Purpose);
         }
         var admin = admission.ConnectionSettings(config.ProvisioningConnectionStringFile, admin: true);
         using var master = admission.Open(admin, out var identity);
@@ -256,7 +256,7 @@ internal static class Program
         Check.That(File.Exists(dll), "PinnedMigratorRequired");
         if (migration.TrustServerCertificate)
         {
-            RequireLoopbackMigrator(dll);
+            RequireLoopbackMigrator(dll, config.Purpose);
         }
         DatabaseIdentity info;
         Ownership owner;
@@ -291,7 +291,7 @@ internal static class Program
 
         // The official tool must see a drained target. The orchestrator holds the local
         // operation lock, and the official CLI takes the server-side schema migration lock.
-        RunMigration(dll, target, migration, config);
+        RunMigration(dll, target, migration, config, owner.OriginalSource);
         using (var database = admission.Open(migration, out var after))
         {
             NativeSqlAdmission.AssertMigration(database, maintenance: true);
@@ -332,8 +332,7 @@ internal static class Program
         {
             if (key.StartsWith("VPS07B_", StringComparison.OrdinalIgnoreCase) ||
                 key.StartsWith("MYDMSVN_", StringComparison.OrdinalIgnoreCase) ||
-                key.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("CI", StringComparison.OrdinalIgnoreCase) || key.Equals("GITHUB_ACTIONS", StringComparison.OrdinalIgnoreCase))
+                key.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase))
             {
                 info.Environment.Remove(key);
             }
@@ -342,11 +341,13 @@ internal static class Program
         return info;
     }
 
-    private static void RequireLoopbackMigrator(string dll)
+    private static void RequireLoopbackMigrator(string dll, string purpose)
     {
         Check.That(File.Exists(dll), "PinnedMigratorRequired");
         var probe = MigrationProcess(dll);
-        probe.ArgumentList.Add("--describe-laptop-native-loopback-sql");
+        bool development = purpose == "Development";
+        probe.ArgumentList.Add(development ? "--describe-laptop-native-development-loopback-sql" : "--describe-laptop-native-loopback-sql");
+        string expected = development ? "LaptopNative.DevelopmentEncryptedLoopbackSql.v1" : "LaptopNative.EncryptedLoopbackSql.v1";
         using var child = Process.Start(probe)!;
         var response = child.StandardOutput.ReadToEndAsync();
         var errors = child.StandardError.ReadToEndAsync();
@@ -356,11 +357,11 @@ internal static class Program
             throw new FixtureRefusal("PinnedMigratorCapabilityTimedOut");
         }
         _ = errors.GetAwaiter().GetResult();
-        Check.That(child.ExitCode == 0 && response.GetAwaiter().GetResult().Trim() == "LaptopNative.EncryptedLoopbackSql.v1",
+        Check.That(child.ExitCode == 0 && response.GetAwaiter().GetResult().Trim() == expected,
             "PinnedMigratorRequiresVerifiedSqlTls");
     }
 
-    private static void RunMigration(string dll, int target, SqlConnectionStringBuilder connection, NativeConfig config)
+    private static void RunMigration(string dll, int target, SqlConnectionStringBuilder connection, NativeConfig config, string originalSource)
     {
         var info = MigrationProcess(dll);
         info.ArgumentList.Add("migrate");
@@ -371,8 +372,9 @@ internal static class Program
         {
             info.Environment["VPS07B_LAPTOP_NATIVE_SQL_TLS"] = "EncryptedLoopback";
             info.Environment["VPS07B_LAPTOP_NATIVE_FIXTURE_ID"] = config.FixtureId;
-            info.Environment["VPS07B_LAPTOP_NATIVE_SOURCE_SHA"] = config.BackendSourceSha;
+            info.Environment["VPS07B_LAPTOP_NATIVE_SOURCE_SHA"] = originalSource;
             info.Environment["VPS07B_LAPTOP_NATIVE_SQL_SERVER"] = config.ExpectedSqlServerName;
+            info.Environment["VPS07B_LAPTOP_NATIVE_PURPOSE"] = config.Purpose;
         }
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();

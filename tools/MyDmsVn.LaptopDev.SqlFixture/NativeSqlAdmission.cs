@@ -40,7 +40,10 @@ internal sealed record NativeConfig(int SchemaVersion, string ExecutionMode, str
         Check.That(config.ExpectedSqlDatabaseName == expected.Item1 + config.FixtureId &&
             config.FixtureProfile == expected.Item2, "DatabasePurposeMismatch");
         Check.That(config.TlsMode == "Verified" ||
-            (config.TlsMode == "EncryptedLoopback" && config.Purpose == "Integration"), "SqlTlsPolicyScopeRefused");
+            (config.TlsMode == "EncryptedLoopback" &&
+             !string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase)),
+            "SqlTlsPolicyScopeRefused");
         return config;
     }
 

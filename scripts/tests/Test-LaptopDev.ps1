@@ -1,5 +1,8 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Admission', 'Publication', 'Fixtures', 'Lifecycle', 'All')] [string] $Group = 'All')
+param(
+    [ValidateSet('Admission', 'Publication', 'Fixtures', 'Lifecycle', 'All')] [string] $Group = 'All',
+    [string] $MigratorAssembly
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -101,7 +104,17 @@ if ($Group -in @('Fixtures', 'All')) {
         $config.purpose = 'Development'
         $config.fixtureProfile = 'development-schema23'
         $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopDev_' + $config.fixtureId
-        & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'SqlTlsPolicyScopeRefused'
+        Assert-LaptopNativeConfig $config $sha $sha @($root)
+        & $check $true 'explicit Development scope accepts the encrypted loopback policy'
+        $originalCi = [Environment]::GetEnvironmentVariable('CI')
+        try {
+            [Environment]::SetEnvironmentVariable('CI', 'true')
+            & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'SqlTlsPolicyScopeRefused'
+            $config.sqlTlsMode = 'Verified'
+            Assert-LaptopNativeConfig $config $sha $sha @($root)
+            & $check $true 'CI marker leaves Verified admission available'
+        } finally { [Environment]::SetEnvironmentVariable('CI', $originalCi) }
+        $config.sqlTlsMode = 'EncryptedLoopback'
         $config.purpose = 'Integration'
         $config.fixtureProfile = 'schema23-security'
         $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopIT_' + $config.fixtureId
@@ -130,11 +143,32 @@ if ($Group -in @('Lifecycle', 'All')) {
         $seal = Join-Path $scratch 'publication.bin'
         $stateRoot = Join-Path $scratch 'state'
         $stateFile = Join-Path $stateRoot 'laptop-native.bin'
+        $pfx = Join-Path $scratch 'host.pfx'
+        $password = Join-Path $scratch 'pfx.password'
         $state = [pscustomobject] @{
             schemaVersion = 1; stateRoot = $stateRoot; ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             deploymentEpoch = $id; signingKey = $id; auditInitialized = $false; launch = $null
         }
         try {
+            & $refuses { Read-LaptopNativeTls @{ certificatePath = $pfx; certificatePasswordFile = $password } } 'CertificateFileRequired'
+            Write-LaptopTrialPrivateBytes $pfx ([byte[]] @(1)) -CreateOnly
+            & $refuses { Read-LaptopNativeTls @{ certificatePath = $pfx; certificatePasswordFile = $password } } 'CertificatePasswordFileRequired'
+            Write-LaptopTrialPrivateBytes $password ([Text.Encoding]::UTF8.GetBytes('sample')) -CreateOnly
+            & $refuses { Read-LaptopNativeTls @{ certificatePath = $pfx; certificatePasswordFile = $password; httpsOrigin = 'https://localhost:50443' } } 'CertificateInvalid'
+            & $refuses { Set-LaptopNativeHostPfx $pfx ([byte[]] @(2)) -Running } 'StopHostBeforeCertificateRenewal'
+            & $check ([IO.File]::ReadAllBytes($pfx)[0] -eq 1) 'running Host retains its active certificate'
+            Set-LaptopNativeHostPfx $pfx ([byte[]] @(2))
+            & $check ([IO.File]::ReadAllBytes($pfx)[0] -eq 2) 'stopped Host accepts the checked replacement PFX'
+            $rsa = [Security.Cryptography.RSA]::Create(2048)
+            try {
+                $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=localhost', $rsa,
+                    [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+                $now = [DateTimeOffset]::UtcNow
+                $expired = $request.CreateSelfSigned($now.AddDays(-2), $now.AddDays(-1))
+                try { Write-LaptopTrialPrivateBytes $pfx ($expired.Export('Pfx', 'sample')) }
+                finally { $expired.Dispose() }
+            } finally { $rsa.Dispose() }
+            & $refuses { Read-LaptopNativeTls @{ certificatePath = $pfx; certificatePasswordFile = $password; httpsOrigin = 'https://localhost:50443' } } 'CertificateExpired'
             Write-LaptopNativeReceipt $manifest @{ source = $id }
             Write-LaptopTrialProtectedJson $seal @{ sha256 = Get-LaptopNativeHash $manifest; outputPath = $scratch } -CreateOnly
             $inventory = @(Get-LaptopNativeInventory $scratch | Sort-Object path)
@@ -164,6 +198,8 @@ if ($Group -in @('Lifecycle', 'All')) {
             & $refuses { Read-LaptopNativeState $stateRoot } 'NativeStateUnavailable'
             & $check (Test-Path -LiteralPath $stateRoot -PathType Container) 'unknown existing directory is retained'
         } finally {
+            [IO.File]::Delete($password)
+            [IO.File]::Delete($pfx)
             if (Test-Path -LiteralPath $stateRoot) {
                 [IO.File]::Delete($stateFile)
                 [IO.Directory]::Delete($stateRoot)
@@ -173,6 +209,48 @@ if ($Group -in @('Lifecycle', 'All')) {
             [IO.Directory]::Delete($scratch)
         }
     } ${function:Check} ${function:Refuses} $marker $output
+}
+
+if ($MigratorAssembly) {
+    & $runtime {
+        param($path, $check)
+        $path = Resolve-LaptopNativePath $path
+        $directory = Split-Path -Parent $path
+        $tool = Get-LaptopNativeDotNet
+        function Invoke-MigratorGuard($arguments, $settings) {
+            return Invoke-LaptopNativeProcess (New-LaptopNativeProcessInfo $tool (@($path) + $arguments) $directory $settings) 15
+        }
+        $capability = Invoke-MigratorGuard @('--describe-laptop-native-development-loopback-sql') @{}
+        & $check ($capability.ExitCode -eq 0 -and $capability.Output -ceq 'LaptopNative.DevelopmentEncryptedLoopbackSql.v1') 'exact migrator advertises Development loopback support'
+        $legacy = Invoke-MigratorGuard @('--describe-laptop-native-loopback-sql') @{}
+        & $check ($legacy.ExitCode -eq 0 -and $legacy.Output -ceq 'LaptopNative.EncryptedLoopbackSql.v1') 'existing Integration capability remains available'
+        $fixture = '8' * 32
+        $settings = @{
+            VPS07B_OPERATOR_APPROVAL = 'approved-maintenance-and-verified-backup'
+            VPS07B_LAPTOP_NATIVE_FIXTURE_ID = $fixture; VPS07B_LAPTOP_NATIVE_SOURCE_SHA = '9' * 40
+            VPS07B_LAPTOP_NATIVE_SQL_SERVER = 'synthetic'; VPS07B_LAPTOP_NATIVE_PURPOSE = 'Development'
+        }
+        $connection = "Server=tcp:127.0.0.1,65535;Database=MyDmsVn_LaptopDev_$fixture;User ID=fixture;Password=synthetic;Encrypt=True;TrustServerCertificate=True;Connect Timeout=1"
+        $settings.VPS07B_SQL_CONNECTION_STRING = $connection
+        $ordinary = Invoke-MigratorGuard @('migrate', 'schema23') $settings
+        & $check ($ordinary.ExitCode -ne 0 -and $ordinary.Error.Contains('Migration.VerifiedSqlTlsRequired')) 'ordinary migrator requires Verified TLS without explicit native opt-in'
+        $settings.VPS07B_LAPTOP_NATIVE_SQL_TLS = 'EncryptedLoopback'
+        foreach ($marker in @('CI', 'GITHUB_ACTIONS')) {
+            $settings[$marker] = 'true'
+            $refusal = Invoke-MigratorGuard @('migrate', 'schema23') $settings
+            & $check ($refusal.ExitCode -ne 0 -and $refusal.Error.Contains('Migration.NativeLoopbackSqlScopeRefused')) "migrator rejects native TLS policy with $marker marker"
+            $settings.Remove($marker)
+        }
+        $settings.VPS07B_SQL_CONNECTION_STRING = $connection.Replace('MyDmsVn_LaptopDev_' + $fixture, 'MyDmsVn_LaptopTrial')
+        $trial = Invoke-MigratorGuard @('migrate', 'schema23') $settings
+        & $check ($trial.ExitCode -ne 0 -and $trial.Error.Contains('Migration.NativeLoopbackSqlScopeRefused')) 'migrator rejects the B database in native loopback mode'
+        $settings.VPS07B_SQL_CONNECTION_STRING = $connection.Replace('127.0.0.1', 'localhost')
+        $endpoint = Invoke-MigratorGuard @('migrate', 'schema23') $settings
+        & $check ($endpoint.ExitCode -ne 0 -and $endpoint.Error.Contains('Migration.NativeLoopbackSqlScopeRefused')) 'migrator requires a literal TCP loopback address'
+        $settings.VPS07B_SQL_CONNECTION_STRING = $connection.Replace('Encrypt=True', 'Encrypt=False')
+        $unencrypted = Invoke-MigratorGuard @('migrate', 'schema23') $settings
+        & $check ($unencrypted.ExitCode -ne 0 -and $unencrypted.Error.Contains('Migration.VerifiedSqlTlsRequired')) 'migrator requires encrypted SQL even with explicit native opt-in'
+    } $MigratorAssembly ${function:Check}
 }
 
 if ($script:passed -eq 0) { throw "No tests executed for $Group." }

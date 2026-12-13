@@ -17,6 +17,11 @@ internal static class Program
             Console.WriteLine(NativeLoopbackSqlMigration.Capability);
             return 0;
         }
+        if (args.Length == 1 && args[0] == NativeLoopbackSqlMigration.DescribeDevelopmentArgument)
+        {
+            Console.WriteLine(NativeLoopbackSqlMigration.DevelopmentCapability);
+            return 0;
+        }
         // Never accept a connection string in the process arguments, and never
         // infer a target from whatever migrations happen to be compiled.
         if (args.Length != 2 || args[0] != "migrate" ||

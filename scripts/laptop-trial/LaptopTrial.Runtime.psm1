@@ -508,7 +508,7 @@ function Test-LaptopTrialCertificateName($Certificate, [Uri] $Origin) {
     }
     return $matched
 }
-function Read-LaptopTrialServerCertificate($Configuration) {
+function Read-LaptopTrialServerCertificate($Configuration, [switch] $ReportValidity) {
     Assert-LaptopTrialPrivatePath $Configuration.certificatePath
     $certificate = $null
     try {
@@ -517,6 +517,8 @@ function Read-LaptopTrialServerCertificate($Configuration) {
         $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
             $bytes, $Configuration.certificatePassword, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
         $now = [DateTime]::UtcNow
+        if ($ReportValidity -and $certificate.NotAfter.ToUniversalTime() -le $now) { Refuse-LaptopTrial 'CertificateExpired' }
+        if ($ReportValidity -and $certificate.NotBefore.ToUniversalTime() -gt $now) { Refuse-LaptopTrial 'CertificateNotYetValid' }
         if (-not $certificate.HasPrivateKey -or $certificate.NotAfter.ToUniversalTime() -le $now -or
             $certificate.NotBefore.ToUniversalTime() -gt $now) { Refuse-LaptopTrial 'CertificateInvalid' }
 

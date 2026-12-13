@@ -244,7 +244,7 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
     Assert-LaptopNativeFixtureSelection $Config.purpose $Config.schemaTarget $Config.fixtureProfile
     if ('sqlTlsMode' -cin $names -and ($Config.sqlTlsMode -isnot [string] -or
         $Config.sqlTlsMode -cnotin @('Verified', 'EncryptedLoopback') -or
-        ($Config.sqlTlsMode -ceq 'EncryptedLoopback' -and $Config.purpose -cne 'Integration'))) {
+        ($Config.sqlTlsMode -ceq 'EncryptedLoopback' -and ($env:CI -ieq 'true' -or $env:GITHUB_ACTIONS -ieq 'true')))) {
         Refuse-LaptopNative 'SqlTlsPolicyScopeRefused'
     }
     $prefix = if ($Config.purpose -ceq 'Integration') { 'MyDmsVn_LaptopIT_' } else { 'MyDmsVn_LaptopDev_' }
