@@ -19,7 +19,7 @@ The operator owns only these named resources:
 - the Current User Root CA recorded by thumbprint in `TestResults/local-simulation/active/receipt.json`;
 - ignored state below `TestResults/local-simulation`.
 
-The pinned SQL image is Developer edition. The pinned ASP.NET 10.0.11 Linux runtime is SHA-512 verified before installation. Secrets are randomly generated into ignored files with restrictive WSL copies; commands and JSON outcomes never print their values.
+The pinned SQL image is Developer edition. The pinned ASP.NET 10.0.16 Linux runtime is SHA-512 verified before installation. Secrets are randomly generated into ignored files with restrictive WSL copies; commands and JSON outcomes never print their values.
 
 ## Initialize
 
