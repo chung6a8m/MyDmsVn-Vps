@@ -24,6 +24,10 @@
 
 **B: NOT REQUESTED.** The Windows package smoke is SQL-free; Linux SQL2022 CI does not establish Windows/SQL2017 or attended business acceptance. Issue #45 remains open: original incident cause, crash-persistent draft and broader upgrade/rollback and UNKNOWN recovery work are not established by these follow-ups. Next Owner-requested A work may address versioned Windows/Linux binary handoff and then lifecycle upgrades; these are not started or approved for deployment by this record.
 
+## VPS-BUILD-01 — Host laptop publication and security servicing
+
+**IMPLEMENTED FOR REVIEW — Owner requested on 2026-12-13.** Explicit `LaptopWinX64` Release publication for the native Host uses `win-x64`, `SelfContained=false` and a dedicated RID lock. CI remains on Default publication with existing flags/check identities; native SDK pins and assertions move to `10.0.405`, and the affected `Microsoft.Bcl.Cryptography` dependency resolves to `10.0.16`. The [build guide](../build/build-and-ci.md#native-host-publication-profiles) owns the commands and runtime prerequisites. Base/head, source review, actual local commands/results and final-HEAD CI are recorded in the increment PR. No merge or production acceptance is implied. **B: NOT REQUESTED.**
+
 ## Product resilience — A source candidates, 2026-12-04
 
 | Increment | Source status and evidence |

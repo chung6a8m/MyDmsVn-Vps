@@ -9,9 +9,14 @@
     <Vps06bMediator>true</Vps06bMediator>
     <!-- The transitional net10 graph needs its own lock snapshots before locked-mode is enabled. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Default/CI lock. The opt-in LaptopWinX64 profile overrides this for its RID graph. -->
     <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.vps06b.lock.json</NuGetLockFilePath>
     <DefineConstants>$(DefineConstants);VPS06B_MEDIATOR</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- The Web SDK includes JSON as content; this is build metadata, not a deployed file. -->
+    <Content Update="packages.laptop-win-x64.lock.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" />

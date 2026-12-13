@@ -66,7 +66,7 @@ The .NET Framework runtime and GUI are Windows-only. VPS-00B's Linux foundation 
 
 ## VPS-04A Linux net10 SQL-free developer gate
 
-From `src/MyDmsVn.Server.AspNetCoreHost` with SDK **10.0.404**:
+From `src/MyDmsVn.Server.AspNetCoreHost` with SDK **10.0.405**:
 
 ```bash
 dotnet --version

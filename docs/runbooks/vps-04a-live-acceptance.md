@@ -7,7 +7,7 @@
 
 | Lane | Execution | Oracle | Disposition |
 | --- | --- | --- | --- |
-| Always-on Linux .NET SDK 10.0.404 | `.github/workflows/vps-04a-linux.yml` | 363 Application regression tests, 209 native HTTP/contract test cases (including 178 pinned corpus files and four query-compatibility regressions), 57 compiled routes and frozen WEB4 canonical SHA-256 vectors | CI on final HEAD required |
+| Always-on Linux .NET SDK 10.0.405 | `.github/workflows/vps-04a-linux.yml` | 363 Application regression tests, 209 native HTTP/contract test cases (including 178 pinned corpus files and four query-compatibility regressions), 57 compiled routes and frozen WEB4 canonical SHA-256 vectors | CI on final HEAD required |
 | Explicit approved Linux HTTPS+SQL | `.github/workflows/vps-04a-live-acceptance.yml` | Four live acceptance facts, independent read-only SQL row/session/journal evidence | **NOT RUN** |
 | WEB2–WEB6 full live JSON parity | Dedicated request/response corpus replay with SQL-controlled dynamic identities | Every applicable request/response fixture in context; reject illegal/future fields, strict JSON and numeric/date fidelity | **NOT VERIFIED**; the source corpus contains non-JSON documents, scripts, manifests and illustrative IDs |
 | **Wider** SQL fault/rollback matrix, staged migration and Desktop/Linux cross-machine, WEB6 resend, reverse proxy and systemd | Later VPS-04B/VPS-07/VPS-08/VPS-09 and dedicated approved tests | Beyond the one disposable CI StockLedger injection + recovery and two-client COGS oracle already PASS | **NOT VERIFIED** |

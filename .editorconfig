@@ -30,7 +30,7 @@ csharp_style_namespace_declarations = file_scoped:suggestion
 [DevAge.TestApp/Samples/TypedDatasetSample.Designer.cs]
 dotnet_diagnostic.SYSLIB0051.severity = none
 
-[*.{csproj,fsproj,vbproj,props,targets,resx,resw,config,xml,xaml}]
+[*.{csproj,fsproj,vbproj,props,pubxml,targets,resx,resw,config,xml,xaml}]
 indent_size = 2
 
 [*.{json,jsonc}]

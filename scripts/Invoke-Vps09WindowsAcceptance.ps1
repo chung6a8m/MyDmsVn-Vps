@@ -99,7 +99,7 @@ $desktopHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerIn
 $hostProject = 'tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj'
 Push-Location 'src/MyDmsVn.Server.AspNetCoreHost'
 try {
-    if ((dotnet --version).Trim() -ne '10.0.404') { throw 'VPS09.ServerTestSdkMismatch' }
+    if ((dotnet --version).Trim() -ne '10.0.405') { throw 'VPS09.ServerTestSdkMismatch' }
     dotnet restore "../../$hostProject" -p:Vps04Server=true -p:Vps06bMediator=true -p:Vps04ALive=true --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'VPS09.LiveTestsLockedRestoreFailed' }
     dotnet test "../../$hostProject" -p:Vps04Server=true -p:Vps06bMediator=true -p:Vps04ALive=true -c Release -f net10.0 --no-restore --filter 'FullyQualifiedName~Vps04aLiveSqlAcceptanceTests' --logger 'trx;LogFileName=vps09-protected-https-sql.trx' --results-directory $report

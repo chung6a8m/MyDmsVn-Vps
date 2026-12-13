@@ -6,7 +6,7 @@
 
 | Gate | Workflow | Credentials and database | Meaning |
 | --- | --- | --- | --- |
-| Always-on source/NET10 | `.github/workflows/vps-04a-linux.yml` | No SQL | SDK 10.0.404, locked packages, 363 application, 209 host/contract cases including 178 individual frozen file pins, 57 route/action signatures |
+| Always-on source/NET10 | `.github/workflows/vps-04a-linux.yml` | No SQL | SDK 10.0.405, locked packages, 363 application, 209 host/contract cases including 178 individual frozen file pins, 57 route/action signatures |
 | **Automatic ephemeral SQL acceptance** | **`.github/workflows/vps-04a-ci-sql.yml`** | Per-job generated; fresh SQL 2022 Developer Docker database, loopback-only SQL, no external DB or GitHub Environment secrets | Actual .NET10 Kestrel HTTPS + real SQL bootstrap, JWT/refresh/logout/replay, user authorization, transactional same-key create/idempotency/concurrency, failure no-write and SQL row/session/journal reconciliation |
 | Protected staging/production-like | `.github/workflows/vps-04a-live-acceptance.yml`, `vps04a-sql-nonproduction` Environment, reviewed label | Operator-owned external isolated SQL13, protected GitHub Environment secrets, independent reviewer | Separate manual/approved gate; **NOT RUN** and not replaced by automatic CI |
 
@@ -16,7 +16,7 @@
 
 The workflow runs on Ubuntu 24.04 for `pull_request` open/reopen/synchronize, `main` push and optional manual dispatch. No repository or Environment secrets are read.
 
-1. Checks out the PR under read-only `contents:read`, no persisted credentials, and uses the nested .NET **10.0.404** SDK in `src/MyDmsVn.Server.AspNetCoreHost`. Legacy root `global.json` and Windows `net48` graph remain unchanged.
+1. Checks out the PR under read-only `contents:read`, no persisted credentials, and uses the nested .NET **10.0.405** SDK in `src/MyDmsVn.Server.AspNetCoreHost`. Legacy root `global.json` and Windows `net48` graph remain unchanged.
 2. Generates unique strong per-job SA/runtime/oracle/writer/denied passwords and a JWT signing key. Values are immediately masked; kept only in the job environment, never committed, uploaded or printed. SQL port **1433 binds only to 127.0.0.1**. The SQL container has no persistent database volume and is removed with `docker rm -f -v` even if tests fail.
 3. Runs Microsoft SQL Server **2022 Developer** container with forced TLS 1.2. Creates two ephemeral localhost-SAN certificates: one for SQL Server and one for Kestrel, locally trusted only within the disposable GitHub runner. The SQL Server account must read its private key (mode 0400, UID 10001) from an accessible container directory; the job explicitly checks this. No `-k`, `Encrypt=False`, or `TrustServerCertificate=True` is accepted.
 4. Compiles **one CI-only .NET10 tool** `tests/MyDmsVn.Vps04a.SqlBootstrap` from the **original DbUp `DatabaseMigrationRunner`, migration lock/maintenance validator and unchanged SQL scripts 001–013**. It runs only on `GITHUB_ACTIONS=true` with explicit `VPS04A_CI_EPHEMERAL_SQL=approved-container-only`, exact loopback SQL SA connection and a fresh fixed-name database `MyDmsVnVps_Ci`. It refuses an existing database, wrong SQL endpoint or TLS trust bypass.

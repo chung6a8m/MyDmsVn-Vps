@@ -18,7 +18,7 @@ for forbidden in ("Microsoft.AspNet.WebApi", "Microsoft.Owin", "System.Web"):
     assert forbidden not in project, f"Legacy package in net10 project: {forbidden}"
 assert "<TargetFramework>net10.0</TargetFramework>" in project
 server_sdk = json.loads((root / "src/MyDmsVn.Server.AspNetCoreHost/global.json").read_text())
-assert server_sdk["sdk"]["version"] == "10.0.404"
+assert server_sdk["sdk"]["version"] == "10.0.405"
 
 for project_name in ("Contracts", "SharedKernel", "Server.Domain", "Server.Application", "Server.Infrastructure"):
     path = root / f"src/MyDmsVn.{project_name}/MyDmsVn.{project_name}.csproj"

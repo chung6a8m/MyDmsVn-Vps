@@ -10,7 +10,7 @@ The [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml)
 
 - Windows Desktop/legacy development: Visual Studio 2022 or Build Tools with **.NET Framework 4.8 reference assemblies** and MSBuild, plus the .NET SDK selected by root `global.json` (8.0.400/latestFeature). These build prerequisites belong to A, not the intended binary-only B entry point.
 - Linux VPS-00B: Python 3 and Git for its historical **static-only** foundation lane.
-- Linux VPS-04A: SDK **10.0.404** from `src/MyDmsVn.Server.AspNetCoreHost/global.json` for a separate `net10.0` Server graph and ASP.NET Core host. Windows Desktop and legacy HttpHost/DbMigrator remain `net48`.
+- Linux VPS-04A: SDK **10.0.405** from `src/MyDmsVn.Server.AspNetCoreHost/global.json` for a separate `net10.0` Server graph and ASP.NET Core host. Windows Desktop and legacy HttpHost/DbMigrator remain `net48`.
 - NuGet restored from root `NuGet.config` with pinned lock files. No local SQL Server or admin credentials are assumed for compile.
 
 ## Static guard (both local and CI)
@@ -56,17 +56,59 @@ SQL integrations require explicit `MYDMSVN_TEST_SQLSERVER_CONNECTION_STRING` for
 
 ## Linux net10 commands and evidence
 
-From `src/MyDmsVn.Server.AspNetCoreHost` with pinned SDK 10.0.404, use the current [Linux workflow](../../.github/workflows/vps-04a-linux.yml) restore/build/test commands and conditional graph, including `-p:Vps04Server=true -p:Vps06bMediator=true` and locked restore. The [Host publication workflow](../../.github/workflows/vps-08-linux-deploy.yml) publishes framework-dependent `net10.0` with `UseAppHost=false` and verifies its artifact manifest/runtime boundary. The [VPS-04A evidence](../evidence/vps-04a-replatform.md) preserves the commands/results of that historical increment; do not use its older graph flags as a substitute for the current workflow. The [self-contained SQL runbook](../runbooks/vps-04a-selfcontained-ci.md) is an explicitly isolated GitHub Actions lane with verified TLS, restricted runtime and independent read-only SQL oracle. The historical protected `approved-linux-sql` job remains **SKIPPED / NOT RUN** and is deferred to [VPS-08](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11).
+From `src/MyDmsVn.Server.AspNetCoreHost` with pinned SDK 10.0.405, use the current [Linux workflow](../../.github/workflows/vps-04a-linux.yml) restore/build/test commands and conditional graph, including `-p:Vps04Server=true -p:Vps06bMediator=true` and locked restore. The [Host publication workflow](../../.github/workflows/vps-08-linux-deploy.yml) publishes framework-dependent `net10.0` with `UseAppHost=false` and verifies its artifact manifest/runtime boundary. The [VPS-04A evidence](../evidence/vps-04a-replatform.md) preserves the commands/results of that historical increment; do not use its older graph flags as a substitute for the current workflow. The [self-contained SQL runbook](../runbooks/vps-04a-selfcontained-ci.md) is an explicitly isolated GitHub Actions lane with verified TLS, restricted runtime and independent read-only SQL oracle. The historical protected `approved-linux-sql` job remains **SKIPPED / NOT RUN** and is deferred to [VPS-08](https://github.com/chung6a8m/MyDmsVn-Vps/issues/11).
+
+## Native Host publication profiles
+
+The 2026-12-13 Owner request selects `LaptopWinX64` for local Release publications of `src/MyDmsVn.Server.AspNetCoreHost/MyDmsVn.Server.AspNetCoreHost.csproj`. This is an explicit host profile; it does not change the repository-wide build defaults.
+
+| Invocation | Configuration | Runtime identifier | Self-contained | Dependency lock |
+| --- | --- | --- | --- | --- |
+| Laptop: `-p:PublishProfile=LaptopWinX64` | Release | `win-x64` | `false` | `packages.laptop-win-x64.lock.json` |
+| CI: Default, omit `PublishProfile` | Existing workflow setting | Existing workflow setting (currently portable Host) | Existing SDK/workflow setting | `packages.vps06b.lock.json` |
+
+Default is the existing invocation without a publish profile, not a `Default.pubxml` file. CI keeps its publish commands, including `UseAppHost=false` where already specified, and its check names. Native SDK setup/assertions move together to `10.0.405`; retained check names that contain `10.0.404` are historical identifiers, not the installed SDK. Root SDK 8 and Desktop `net48` remain on their existing build path. Historical evidence naming the older SDK is preserved.
+
+For a laptop Release, start at the repository root in PowerShell; the commands enter the Host directory to select its SDK:
+
+```powershell
+Push-Location .\src\MyDmsVn.Server.AspNetCoreHost
+try {
+    dotnet --version # Must report 10.0.405.
+    dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj `
+        -p:Configuration=Release -p:Vps04Server=true -p:Vps06bMediator=true `
+        -p:PublishProfile=LaptopWinX64 --locked-mode
+    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.RestoreFailed' }
+    dotnet publish MyDmsVn.Server.AspNetCoreHost.csproj `
+        -c Release -f net10.0 -p:Vps04Server=true -p:Vps06bMediator=true `
+        -p:PublishProfile=LaptopWinX64 --no-restore -warnaserror
+    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.PublishFailed' }
+} finally { Pop-Location }
+```
+
+The default output is `bin/Release/net10.0/win-x64/publish/` under the Host project. The SDK emits the Windows apphost and the runtime-specific dependency assets without bundling the .NET shared runtime. This reduces the payload relative to a self-contained publication; the actual size depends on the selected graph and output. It does not establish a Windows runtime, SQL or GUI test result.
+
+The profile rejects Debug, a different RID, or `SelfContained=true`. Do not combine a Default restore with `LaptopWinX64 --no-restore` publication. Each profile needs its own matching restore because the shared `obj/project.assets.json` represents the most recently restored graph. The dedicated laptop lock prevents that RID restore from rewriting the Default/CI lock. To return to Default, omit `PublishProfile`, run the existing locked restore, then run the existing build/test/publish command. Test commands retain their current graph and flags.
+
+### SDK and cryptography servicing
+
+SDK `10.0.405` includes .NET and ASP.NET Core runtime `10.0.16` ([Microsoft release notes](https://github.com/dotnet/core/blob/main/release-notes/10.0/10.0.16/10.0.16.md)). `Microsoft.Bcl.Cryptography 10.0.0` through `10.0.15` are affected by [GHSA-jhxf-6qff-p2jg / CVE-2026-128145](https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg); `10.0.16` is the patched 10.0 package.
+
+The native graph centrally pins `Microsoft.Bcl.Cryptography` to `10.0.16` to override IdentityModel/SqlClient's transitive minimums. The legacy HttpHost and standalone Web2 preflight opt out of central package management, so they explicitly pin the same patch; their dependent locks are regenerated too. Unaffected legacy graphs resolving 8.0.0 keep their current packages. Updating the SDK alone cannot repair a standalone package pinned in a NuGet lockfile. Keep NuGet audit enabled and inspect the resolved/published dependency version, not just the package declaration.
+
+The two historical `packages.vps04a.lock.json` snapshots under Host and Host.Tests remain unchanged for source-integrity checks. Current projects select `packages.vps06b.lock.json`, with only the laptop Host profile selecting its dedicated lock. The patch claim applies to active restore/publication graphs; the old snapshots are not current dependency inputs and are not instructions for a new restore.
+
+Because laptop output is framework-dependent, machines running it need **x64 `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` 10.0.16 or a newer 10.0 servicing release**. Check `dotnet --list-runtimes` using the installation/account that actually launches the Host. An x64 SDK `10.0.405` installation includes those runtimes. Copying the publish folder does not install them. Update the runtime and restart the deployed Host as part of the requested deployment; this source increment does not perform customer deployment. The optional WSL simulation installer also pins the patched 10.0.16 runtime for new installations; existing private simulation runtimes require a deliberate upgrade and are not replaced automatically.
 
 ## Complete Windows product publication in A
 
-On a clean Windows checkout, install the root SDK 8.0.400 and the pinned native SDK 10.0.404 plus the net48 targeting/build prerequisites. Run:
+On a clean Windows checkout, install the root SDK 8.0.400 and the pinned native SDK 10.0.405 plus the net48 targeting/build prerequisites. Run:
 
 ```powershell
-.\scripts\package\Publish-MyDmsVnLaptopTrial.ps1 -OutputDirectory C:\artifacts\mydmsvn-trial -SourceSha (git rev-parse HEAD)
+.\scripts\package\Publish-MyDmsVnLaptopTrial.ps1 -OutputDirectory C:\artifacts\mydmsvn-trial -SourceSha (git rev-parse HEAD) -HostPublishProfile LaptopWinX64
 ```
 
-The output directory must be new. The builder performs locked restores and sequential Release publication of all four real components from that clean source. It excludes source files and debug symbols, checks Desktop/native Host dependency boundaries and writes an exact inventory/hash manifest. This builder belongs to A and is not a B dependency.
+The output directory must be new. The builder performs locked restores and sequential Release publication of all four real components from that clean source. `-HostPublishProfile LaptopWinX64` selects the Host's dedicated Release/RID lock for restore, clean and publish. The complete package keeps `UseAppHost=false` because its launcher executes the Host DLL; direct Host publication uses the SDK's Windows apphost default. Other components retain their existing publication settings. CI omits this parameter, whose default is `Default`, and keeps its existing package graph. The builder excludes source files and debug symbols, checks Desktop/native Host dependency boundaries and writes an exact inventory/hash manifest. This builder belongs to A and is not a B dependency.
 
 The Windows workflow runs real Windows protected-audit tests and Windows PowerShell 5.1 behavior/DPAPI/ACL/process tests. It archives the product, extracts it outside source, constructs a .NET 10 runtime directory with no SDK, executes the actual native 57-route inventory, the guarded migrator refusal, security-admin permission catalog and Desktop login-form smoke, and checks a tampered binary is refused. Its artifact includes the ZIP and scoped JSON report. Existing Linux, SQL, Windows and frozen-contract workflows remain required for their applicable scope; [PR #53](https://github.com/chung6a8m/MyDmsVn-Vps/pull/53) records exact HEAD, commands, counts and run links.
 

@@ -412,7 +412,7 @@ function Invoke-DotNet10 {
     param([string] $StateRoot, [string[]] $Arguments, [string] $FailureCode)
     $sdk = Join-Path $StateRoot 'sdk10'
     if (-not (Test-Path -LiteralPath $sdk)) { [IO.Directory]::CreateDirectory($sdk) | Out-Null }
-    $global = '{"sdk":{"version":"10.0.404","rollForward":"disable","allowPrerelease":false}}'
+    $global = '{"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}'
     Write-Utf8File (Join-Path $sdk 'global.json') $global
     Push-Location $sdk
     $boundedArguments = @($Arguments) + @('-nodeReuse:false', '-p:UseSharedCompilation=false')

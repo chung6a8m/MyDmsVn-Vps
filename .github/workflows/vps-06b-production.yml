@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   production-generated:
+    # Preserve the existing check name; the installed and asserted SDK below is 10.0.405.
     name: SDK10.0.404 generated 46-handler manifest, scoped pipeline, published deps
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -22,11 +23,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Strict production locked restore and generated compile
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj -p:Vps04Server=true -p:Vps06bMediator=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.AspNetCoreHost.csproj -p:Vps04Server=true -p:Vps06bMediator=true -c Release -f net10.0 --no-restore -warnaserror -v minimal
       - name: Inspect actual compiler-emitted source and immutable locked graph

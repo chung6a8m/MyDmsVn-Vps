@@ -55,12 +55,12 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$VPS08_SOURCE_SHA"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Exact SDK and locked Linux net10 restore
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj \
             -p:Vps04Server=true -p:Vps06bMediator=true --locked-mode
           dotnet restore ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj \
