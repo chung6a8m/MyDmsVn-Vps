@@ -1,6 +1,6 @@
 # Local full-stack simulation
 
-**Current scope under [OWN-VPS-06](../decisions/OWN-VPS-06.md): optional A diagnostic tooling.** This lab is not the binary-only B path and is not required for ordinary A completion, every publication or a requested laptop trial. Even the prebuilt-pair mode below builds SQL tooling from source, and Start/Verify require the owning checkout. Its SDK/Docker/WSL requirements remain real when this specialized lab is explicitly chosen. The [B contract](laptop-product-trial.md) targets the existing Windows laptop and real SQL Server 2017 Developer; native Windows protected audit and complete B packaging remain follow-up implementation.
+**Retained specialized lab; not an allowed Owner-laptop A path.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) prospectively replaces OWN-VPS-06's optional Docker/WSL permission on the Owner laptop: daily Dev and local integration use explicit [LaptopNative](../development/laptop-native.md), with no Docker/WSL/container probes or fallback. The commands below retain their specialized non-laptop scope and actual prerequisites; do not execute them to satisfy the laptop workflow. They do not define the binary-only [B contract](laptop-product-trial.md), request B or establish native SQL2017 evidence. Historical simulation observations remain unchanged.
 
 This runbook operates a disposable MyDmsVn lab on one Windows workstation: SQL Server 2022 in Docker, the `net10.0` Host behind Nginx/systemd in WSL Ubuntu, and the published Windows `net48` Desktop. It uses synthetic users and data only.
 

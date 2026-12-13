@@ -6,6 +6,12 @@
 
 The [Windows product workflow](../../.github/workflows/windows-laptop-trial.yml) publishes one source-pinned package containing Desktop, native Host, FluentMigrator, security administration, SQL grant scripts and instructions. The separate [Desktop artifact workflow](../../.github/workflows/vps-03-desktop-artifact.yml) and [Linux Host publish workflow](../../.github/workflows/vps-08-linux-deploy.yml) retain their scopes. Use the [B runbook](../runbooks/laptop-product-trial.md) and [database preparation](../runbooks/prepare-trial-database.md) for on-demand use on the existing Windows laptop with real SQL Server 2017 Developer. No B session is required after every PR, merge or publication. C/D use the [handoff documentation](../runbooks/product-handoff.md).
 
+## Owner laptop A workflow
+
+[OWN-VPS-13](../decisions/OWN-VPS-13.md) requires explicit `LaptopNative` on the Owner laptop. All Host Release publications, including those called from client backend-pin verification, select `LaptopWinX64` as described below. Docker, Compose, WSL, Testcontainers and container fallback/probes are prohibited in this path. Hosted CI retains its current Default settings and environments.
+
+Use the [native workflow contract](../development/laptop-native.md), [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md). New wrappers/native fixture tooling are NOT_IMPLEMENTED at this documentation baseline; the existing publication command below remains usable. A missing native fixture path is NOT_RUN, not authorization to invoke CI-only bootstrap or the simulation. Unit, library, contract and SQL-free OpenAPI composition builds retain their ordinary graph and require no SQL; only selected SQL-backed scenarios need Integration preflight.
+
 ## Development prerequisites
 
 - Windows Desktop/legacy development: Visual Studio 2022 or Build Tools with **.NET Framework 4.8 reference assemblies** and MSBuild, plus the .NET SDK selected by root `global.json` (8.0.400/latestFeature). These build prerequisites belong to A, not the intended binary-only B entry point.
@@ -77,10 +83,12 @@ try {
     dotnet --version # Must report 10.0.405.
     dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj `
         -p:Configuration=Release -p:Vps04Server=true -p:Vps06bMediator=true `
+        -p:RuntimeIdentifier=win-x64 -p:SelfContained=false `
         -p:PublishProfile=LaptopWinX64 --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.RestoreFailed' }
     dotnet publish MyDmsVn.Server.AspNetCoreHost.csproj `
         -c Release -f net10.0 -p:Vps04Server=true -p:Vps06bMediator=true `
+        -p:RuntimeIdentifier=win-x64 -p:SelfContained=false `
         -p:PublishProfile=LaptopWinX64 --no-restore -warnaserror
     if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.PublishFailed' }
 } finally { Pop-Location }
@@ -88,7 +96,7 @@ try {
 
 The default output is `bin/Release/net10.0/win-x64/publish/` under the Host project. The SDK emits the Windows apphost and the runtime-specific dependency assets without bundling the .NET shared runtime. This reduces the payload relative to a self-contained publication; the actual size depends on the selected graph and output. It does not establish a Windows runtime, SQL or GUI test result.
 
-The profile rejects Debug, a different RID, or `SelfContained=true`. Do not combine a Default restore with `LaptopWinX64 --no-restore` publication. Each profile needs its own matching restore because the shared `obj/project.assets.json` represents the most recently restored graph. The dedicated laptop lock prevents that RID restore from rewriting the Default/CI lock. To return to Default, omit `PublishProfile`, run the existing locked restore, then run the existing build/test/publish command. Test commands retain their current graph and flags.
+The profile rejects Debug, a different RID, or `SelfContained=true` when imported. A caller that omits the profile does not execute that guard; VPS-DEV-01 therefore requires an independent marked-laptop publication guard plus effective profile/import/lock and artifact evidence. This obligation also applies to publication initiated by the client repository at its exact backend pin. Do not combine a Default restore with `LaptopWinX64 --no-restore` publication. Each profile needs its own matching restore because the shared `obj/project.assets.json` represents the most recently restored graph. The dedicated laptop lock prevents that RID restore from rewriting the Default/CI lock. For hosted CI or separately authorized non-laptop publication, Default means omitting `PublishProfile`, running the existing locked restore and then the existing command. This is not a fallback for laptop Host Release publication. Ordinary laptop build/test work still uses its documented non-publication graph. Test commands retain their current graph and flags.
 
 ### SDK and cryptography servicing
 
