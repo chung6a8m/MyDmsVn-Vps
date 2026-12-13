@@ -129,7 +129,7 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
             using var command = Command(connection, """
                 SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ServerName')), DB_NAME(),
                     CONVERT(nvarchar(128),SERVERPROPERTY('ProductVersion')), CONVERT(nvarchar(128),SERVERPROPERTY('Edition')),
-                    DB_ID(), CONVERT(varchar(33),d.create_date,126), d.collation_name, d.compatibility_level, ORIGINAL_LOGIN(),
+                    CONVERT(int,DB_ID()), CONVERT(varchar(33),d.create_date,126), d.collation_name, d.compatibility_level, ORIGINAL_LOGIN(),
                     CONVERT(nvarchar(40),CONNECTIONPROPERTY('net_transport')), CONVERT(int,SERVERPROPERTY('ProductMajorVersion')),
                     CONVERT(int,SERVERPROPERTY('EngineEdition')), d.is_read_only, d.state,
                     CONVERT(nvarchar(48),CONNECTIONPROPERTY('client_net_address'))
