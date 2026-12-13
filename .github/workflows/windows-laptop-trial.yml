@@ -33,12 +33,12 @@ jobs:
           if ((git rev-parse HEAD).Trim() -cne $env:LAPTOP_SOURCE_SHA) { throw 'Laptop.SourceShaMismatch' }
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Locked restore of native Host tests
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         shell: pwsh
         run: |
-          if ((dotnet --version).Trim() -cne '10.0.404') { throw 'Laptop.SdkMismatch' }
+          if ((dotnet --version).Trim() -cne '10.0.405') { throw 'Laptop.SdkMismatch' }
           dotnet restore ../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj -p:Vps04Server=true -p:Vps06bMediator=true --locked-mode
           if ($LASTEXITCODE -ne 0) { throw 'Laptop.RestoreFailed' }
       - name: Execute real Windows audit cases
@@ -131,7 +131,7 @@ jobs:
         with:
           dotnet-version: |
             8.0.400
-            10.0.404
+            10.0.405
       - name: Publish and package all four actual components from exact HEAD
         shell: pwsh
         run: |

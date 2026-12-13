@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [string] $SourceSha
+    [string] $SourceSha,
+    [ValidateSet('Default', 'LaptopWinX64')] [string] $HostPublishProfile = 'Default'
 )
 
 Set-StrictMode -Version Latest
@@ -81,7 +82,12 @@ try {
     Publish-Component (Join-Path $repo 'src/MyDmsVn.Desktop.App/MyDmsVn.Desktop.App.csproj') $repo $DesktopPublishDirectory 'net48' @('-p:PlatformTarget=x86')
     Publish-Component (Join-Path $repo 'src/MyDmsVn.Server.DbMigrator/MyDmsVn.Server.DbMigrator.csproj') $repo $SecurityAdminPublishDirectory 'net48' @()
     Publish-Component (Join-Path $repo 'src/MyDmsVn.Server.FluentMigrator.Cli/MyDmsVn.Server.FluentMigrator.Cli.csproj') (Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost') $MigratorPublishDirectory 'net10.0' @('-p:Vps04Server=true', '-p:UseAppHost=false')
-    Publish-Component (Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost/MyDmsVn.Server.AspNetCoreHost.csproj') (Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost') $HostPublishDirectory 'net10.0' @('-p:Vps04Server=true', '-p:Vps06bMediator=true', '-p:UseAppHost=false')
+    $hostProperties = @('-p:Vps04Server=true', '-p:Vps06bMediator=true', '-p:UseAppHost=false')
+    if ($HostPublishProfile -eq 'LaptopWinX64') {
+        # Restore, clean and publish must all select the same Release/RID lock.
+        $hostProperties += @('-p:PublishProfile=LaptopWinX64', '-p:Configuration=Release')
+    }
+    Publish-Component (Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost/MyDmsVn.Server.AspNetCoreHost.csproj') (Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost') $HostPublishDirectory 'net10.0' $hostProperties
     [IO.Directory]::CreateDirectory($output) | Out-Null
     Copy-PublishedComponent $DesktopPublishDirectory (Join-Path $output 'desktop')
     Copy-PublishedComponent $HostPublishDirectory (Join-Path $output 'host')

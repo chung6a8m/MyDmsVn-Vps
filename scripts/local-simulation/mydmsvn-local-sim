@@ -158,7 +158,7 @@ install_lab() {
 
 install_prerequisites() {
   [[ $# == 1 && "$(id -u)" == 0 ]] || fail 'LocalSimulation.RootRequired'
-  local state="$1" runtime_root="$1/runtime" runtime_version=10.0.11 archive work
+  local state="$1" runtime_root="$1/runtime" runtime_version=10.0.16 archive work
   regular_dir "$state"
   [[ ! -e "$runtime_root" && ! -L "$runtime_root" ]] || fail 'LocalSimulation.RuntimeStateCollision'
   admit_lab
@@ -169,10 +169,10 @@ install_prerequisites() {
     work="$(mktemp -d)"; archive="$work/aspnetcore-runtime.tar.gz"
     trap "rm -rf -- '$work'" EXIT
     curl --fail --silent --show-error --location \
-      https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/10.0.11/aspnetcore-runtime-10.0.11-linux-x64.tar.gz \
+      https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/10.0.16/aspnetcore-runtime-10.0.16-linux-x64.tar.gz \
       --output "$archive"
     printf '%s  %s\n' \
-      '4c6be0623330074e699dab8084be15a1baebb7a518c0dd8ce99f93cf79777cd46f3a38ef9d25edc152ed606f084b63736bd9e4082eb32d188fc357bf6ac4d1d6' \
+      '83b3fb5c730d118e3dfc23b3ec3bc52b3340bf793a73ed16c1e4d15fc8baf85ebe4b4d52f5ca2dc542dda67a55c060bc8911204ba2f3217d4b644b966cf1aa72' \
       "$archive" | sha512sum --check --status || fail 'LocalSimulation.AspNetRuntimeHashMismatch'
     install -d -m 0755 "$runtime_root"
     tar -xzf "$archive" -C "$runtime_root"

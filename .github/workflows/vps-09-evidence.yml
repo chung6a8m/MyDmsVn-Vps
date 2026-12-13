@@ -55,11 +55,11 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p 'test_vps09_*.py' -v
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Execute .NET 10 external acceptance policy tests (NO live SQL)
         working-directory: src/MyDmsVn.Server.AspNetCoreHost
         run: |
-          test "$(dotnet --version)" = 10.0.404
+          test "$(dotnet --version)" = 10.0.405
           dotnet restore ../../tests/MyDmsVn.Vps09.Acceptance.Tests/MyDmsVn.Vps09.Acceptance.Tests.csproj --locked-mode
           dotnet test ../../tests/MyDmsVn.Vps09.Acceptance.Tests/MyDmsVn.Vps09.Acceptance.Tests.csproj \
             -c Release -f net10.0 --no-restore
@@ -147,7 +147,7 @@ jobs:
         with:
           dotnet-version: |
             8.0.400
-            10.0.404
+            10.0.405
       - name: Require exact reviewed main HEAD
         env:
           CLOSEOUT_CANDIDATE_SHA: ${{ vars.VPS09_CLOSEOUT_CANDIDATE_SHA }}
@@ -213,7 +213,7 @@ jobs:
         with:
           dotnet-version: |
             8.0.400
-            10.0.404
+            10.0.405
       - name: Execute protected prepare phase; GUI is explicitly NOT_RECORDED
         shell: pwsh
         run: |
@@ -267,7 +267,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Require explicit owned-resource cleanup and finalize structural evidence
         shell: pwsh
         run: |

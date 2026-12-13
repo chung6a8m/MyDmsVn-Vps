@@ -108,7 +108,7 @@ if ($Phase -eq 'Prepare') {
 
     Push-Location 'src/MyDmsVn.Server.AspNetCoreHost'
     try {
-        if ((dotnet --version).Trim() -cne '10.0.404') { throw 'VPS09.ServerSdkMismatch' }
+        if ((dotnet --version).Trim() -cne '10.0.405') { throw 'VPS09.ServerSdkMismatch' }
         dotnet restore '../../tools/MyDmsVn.Vps09.Acceptance/MyDmsVn.Vps09.Acceptance.csproj' --locked-mode
         if ($LASTEXITCODE -ne 0) { throw 'VPS09.AcceptanceRestoreFailed' }
         dotnet publish '../../tools/MyDmsVn.Vps09.Acceptance/MyDmsVn.Vps09.Acceptance.csproj' `

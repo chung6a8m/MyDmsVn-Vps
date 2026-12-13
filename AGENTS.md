@@ -22,6 +22,7 @@ These instructions are scoped ONLY to this repository. Do not inherit plans, too
 
 ## Non-negotiable execution rules
 
+- Native Host Release publication on the development laptop explicitly uses `-p:PublishProfile=LaptopWinX64` (`RuntimeIdentifier=win-x64`, `SelfContained=false`) with SDK `10.0.405`. Use Release configuration (`-p:Configuration=Release` for restore, `-c Release` for publish) and the same profile/`-p:Vps04Server=true -p:Vps06bMediator=true` flags for both commands. CI uses Default (no `PublishProfile`) and retains its current RID/apphost/publication flags. Never auto-select the laptop profile by OS. See [Host publication profiles](docs/build/build-and-ci.md#native-host-publication-profiles).
 - Preserve current authentication, permissions, SQL transaction semantics, inventory and costing, idempotency, JSON wire behavior and schema compatibility until an explicit increment introduces changes with tests.
 - Historical VPS-00B and VPS-02..04 sequencing describes those completed/planned increment boundaries, not the current work authorization. Follow the current Owner request and live roadmap; do not replay an old increment or infer that a future target has passed.
 - Retain the approved Desktop net48 / native Server net10.0 / Linux deployment / SQL Server direction, including fresh and supported existing databases. This workflow decision does not change business/API contracts or authorize unrelated runtime work.

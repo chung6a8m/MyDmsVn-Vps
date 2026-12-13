@@ -13,6 +13,10 @@
     <PackageReference Include="Microsoft.AspNet.WebApi.Owin" Version="[5.3.0]" />
     <PackageReference Include="Microsoft.Owin.Host.SystemWeb" Version="[4.2.3]" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="[8.23.0]" />
+    <!-- This legacy graph opts out of CPM; patch the same IdentityModel dependency explicitly. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="[10.0.16]" />
+    <PackageReference Include="System.Text.Json" Version="[10.0.16]" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="[8.0.2]" />
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="[8.23.0]" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="[8.0.1]" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="[8.0.2]" />

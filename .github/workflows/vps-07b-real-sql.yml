@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   runner-compile:
+    # Preserve the existing check name; the installed and asserted SDK below is 10.0.405.
     name: SDK10.0.404 / explicit FluentMigrator Runner / source integrity
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -23,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Verify immutable SQL source and imported checksum
         run: python3 scripts/verify-vps-07a.py
       - name: Test CACHE01C evidence export and strict failure gates
@@ -50,7 +51,7 @@ jobs:
         working-directory: src/MyDmsVn.Server.FluentMigrator.Cli
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
           test -f packages.lock.json || { echo "::error::Missing NuGet lock file"; exit 1; }
@@ -75,7 +76,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
         shell: bash
         run: |
@@ -122,7 +123,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
       - name: Compile independently embedded original DbUp SQL Oracle
@@ -743,7 +744,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
         shell: bash
         run: |
@@ -790,7 +791,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
       - name: Wait for disposable SQL process before Warehouse migrations
@@ -814,7 +815,7 @@ jobs:
         run: |
           set -euo pipefail
           project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
           dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02B.2 guarded exact schema21 and Warehouse writer qualification
@@ -1007,7 +1008,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
         shell: bash
         run: |
@@ -1054,7 +1055,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
       - name: Wait for disposable SQL process before Customer migrations
@@ -1078,7 +1079,7 @@ jobs:
         run: |
           set -euo pipefail
           project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
           dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02C.1 disposable Customer and Employee lookup screening
@@ -1150,7 +1151,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.404'
+          dotnet-version: '10.0.405'
       - name: Prepare isolated ephemeral SQL2022 TLS with verified localhost cert
         shell: bash
         run: |
@@ -1197,7 +1198,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore MyDmsVn.Server.FluentMigrator.Cli.csproj -p:Vps04Server=true --locked-mode -v minimal
           dotnet build MyDmsVn.Server.FluentMigrator.Cli.csproj -c Release -f net10.0 -p:Vps04Server=true --no-restore -warnaserror -v minimal
       - name: Wait for disposable SQL process before Customer migrations
@@ -1221,7 +1222,7 @@ jobs:
         run: |
           set -euo pipefail
           project=../../tests/MyDmsVn.Server.AspNetCoreHost.Tests/MyDmsVn.Server.AspNetCoreHost.Tests.csproj
-          test "$(dotnet --version)" = "10.0.404"
+          test "$(dotnet --version)" = "10.0.405"
           dotnet restore "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true --locked-mode -v minimal
           dotnet build "$project" -p:Vps04Server=true -p:Vps06bMediator=true -p:MasterWriteSql=true -c Release --no-restore -v minimal
       - name: CACHE02C.2 guarded schema22 migration and Customer writer qualification

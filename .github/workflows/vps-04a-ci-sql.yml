@@ -40,12 +40,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "10.0.404"
+          dotnet-version: "10.0.405"
       - name: Require exact pinned SDK and GitHub hosted Linux runner
         shell: bash
         run: |
           set -euo pipefail
-          test "$(cd src/MyDmsVn.Server.AspNetCoreHost && dotnet --version)" = "10.0.404"
+          test "$(cd src/MyDmsVn.Server.AspNetCoreHost && dotnet --version)" = "10.0.405"
           test "${RUNNER_OS}" = "Linux"
           test "${GITHUB_ACTIONS}" = "true"
 

@@ -54,7 +54,7 @@ Run systemd-analyze verify against the installed service, systemctl daemon-reloa
 
 ## Source-pinned publish, rollout and rollback
 
-The VPS-08 CI job restores with exact SDK 10.0.404/locked graph, runs 33 native proxy, SQL TLS and real SQL-free Kestrel forwarded-header/API boundary cases and publishes framework-dependent net10 with UseAppHost=false. The artifact has vps08-manifest.json including every file digest/size and full source SHA. This is an integrity manifest, **not a digital signature**. Operator must independently verify final reviewed GitHub Actions run, provenance and every gate before importing the package onto staging.
+The VPS-08 CI job restores with exact SDK 10.0.405/locked graph, runs 33 native proxy, SQL TLS and real SQL-free Kestrel forwarded-header/API boundary cases and publishes framework-dependent net10 with UseAppHost=false. The artifact has vps08-manifest.json including every file digest/size and full source SHA. This is an integrity manifest, **not a digital signature**. Operator must independently verify final reviewed GitHub Actions run, provenance and every gate before importing the package onto staging.
 
     python3 scripts/vps08-manifest.py verify /trusted/package EXACT_40_HEX_SHA
     sudo /usr/local/libexec/vps08-rollout deploy /trusted/package EXACT_40_HEX_SHA https://staging.example/api/v1/health

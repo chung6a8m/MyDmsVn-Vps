@@ -270,13 +270,13 @@ if ($Action -eq 'Preflight') {
 
     try {
         $sdks = (& dotnet --list-sdks 2>$null) -join "`n"
-        Add-Check 'DotNetSdk10.0.404' ($sdks -match '(?m)^10\.0\.404\s') 'Exact SDK 10.0.404 must be installed on Windows.'
+        Add-Check 'DotNetSdk10.0.405' ($sdks -match '(?m)^10\.0\.405\s') 'Exact SDK 10.0.405 must be installed on Windows.'
         Push-Location $repoRoot
         try { $repoSdk = [string](& dotnet --version 2>$null) } finally { Pop-Location }
         Add-Check 'RepoSelectedSdk8.0.428' ($repoSdk.Trim() -eq '8.0.428') 'The repository-selected SDK 8.0.428 is required for Desktop publish.'
     }
     catch {
-        Add-Check 'DotNetSdk10.0.404' $false 'dotnet SDK inventory is unavailable.'
+        Add-Check 'DotNetSdk10.0.405' $false 'dotnet SDK inventory is unavailable.'
         Add-Check 'RepoSelectedSdk8.0.428' $false 'The repository-selected dotnet SDK is unavailable.'
     }
 

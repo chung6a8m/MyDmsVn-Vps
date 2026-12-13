@@ -53,10 +53,10 @@ class LocalSimulationWslTests(unittest.TestCase):
     def test_prerequisites_use_a_hash_pinned_aspnet_runtime(self):
         source = HELPER.read_text(encoding="utf-8")
         self.assertIn(
-            "aspnetcore/Runtime/10.0.11/aspnetcore-runtime-10.0.11-linux-x64.tar.gz",
+            "aspnetcore/Runtime/10.0.16/aspnetcore-runtime-10.0.16-linux-x64.tar.gz",
             source,
         )
-        self.assertIn("4c6be0623330074e699dab8084be15a1", source)
+        self.assertIn("83b3fb5c730d118e3dfc23b3ec3bc52b", source)
         self.assertIn("sha512sum --check --status", source)
         self.assertNotIn("curl |", source)
 
