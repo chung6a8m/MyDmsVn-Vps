@@ -363,8 +363,10 @@ function Invoke-LaptopNativePublish($Context) {
         $lockHash = Get-LaptopNativeHash $Context.Lock
         $build = Join-Path $Context.Output 'build'
         $target = Join-Path $Context.Output 'host'
+        $graphTargets = Join-Path $PSScriptRoot 'LaptopNative.HostGraph.targets'
         # Isolate every project's bin/obj from Default builds and from the auxiliary graphs.
-        $flags = (Get-LaptopNativeHostProperties) + @("-p:ArtifactsPath=$build", '-nodeReuse:false')
+        $flags = (Get-LaptopNativeHostProperties) + @("-p:ArtifactsPath=$build", '-nodeReuse:false',
+            "-p:CustomBeforeMicrosoftCommonTargets=$graphTargets", "-p:LaptopNativeRootProject=$($Context.Project)")
         $effective = Get-LaptopNativePublishProperties $Context $flags
         if (-not (Resolve-LaptopNativePath $effective.ProjectAssetsFile).StartsWith($build + '\', [StringComparison]::OrdinalIgnoreCase)) {
             Refuse-LaptopNative 'HostRestoreGraphNotIsolated'
@@ -395,6 +397,7 @@ function Invoke-LaptopNativePublish($Context) {
             backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha; sdk = $Context.Sdk
             profile = $effective.PublishProfile; configuration = $effective.Configuration; rid = $effective.RuntimeIdentifier
             selfContained = $false; projectGuard = [bool] $projectGuard
+            toolsGraphSha256 = Get-LaptopNativeHash $graphTargets
             profilePath = $Context.Profile.Substring($Context.Source.Length + 1).Replace('\', '/')
             profileSha256 = $profileHash; lockPath = $Context.Lock.Substring($Context.Source.Length + 1).Replace('\', '/')
             lockSha256 = $lockHash; restoreAssetsSha256 = $assetsHash; files = $files

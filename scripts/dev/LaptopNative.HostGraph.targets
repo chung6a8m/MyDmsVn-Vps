@@ -1,0 +1,10 @@
+<Project TreatAsLocalProperty="RuntimeIdentifier;SelfContained;PublishProfile">
+  <!-- Command-line properties reach the transitive restore graph. The Host owns
+       the laptop RID and profile. Referenced libraries retain their RID-free locks.
+       Import this from the wrapper so older source pins need no source edit. -->
+  <PropertyGroup Condition="'$(ExecutionMode)' == 'LaptopNative' and '$(MSBuildProjectFullPath)' != '$(LaptopNativeRootProject)'">
+    <RuntimeIdentifier />
+    <SelfContained />
+    <PublishProfile />
+  </PropertyGroup>
+</Project>
