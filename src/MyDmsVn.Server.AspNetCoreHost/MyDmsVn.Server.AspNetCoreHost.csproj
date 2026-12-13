@@ -37,4 +37,5 @@
       <AdditionalProperties>Vps04Server=true;Vps06bMediator=true</AdditionalProperties>
     </ProjectReference>
   </ItemGroup>
+  <Import Project="LaptopNative.Publish.targets" />
 </Project>

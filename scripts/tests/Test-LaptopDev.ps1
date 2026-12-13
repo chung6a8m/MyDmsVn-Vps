@@ -43,5 +43,33 @@ if ($Group -in @('Admission', 'All')) {
     Check (-not (Test-Path -LiteralPath $output)) 'preflight refusals left no output'
 }
 
+if ($Group -in @('Publication', 'All')) {
+    $project = Join-Path $repo 'src/MyDmsVn.Server.AspNetCoreHost'
+    $guard = Join-Path $project 'LaptopNative.Publish.targets'
+    Check (Test-Path -LiteralPath $guard -PathType Leaf) 'Host contains an independent marked-publish target'
+    & $runtime {
+        param($directory, $check, $refuses, $scratch)
+        $correct = Get-LaptopNativeHostProperties
+        foreach ($property in @('PublishProfile', 'Configuration', 'RuntimeIdentifier', 'SelfContained')) {
+            $flags = @($correct | Where-Object { $_ -notlike "-p:$property=*" })
+            if ($property -ne 'PublishProfile') {
+                $wrong = @{ Configuration = 'Debug'; RuntimeIdentifier = 'linux-x64'; SelfContained = 'true' }
+                $flags += "-p:$property=$($wrong[$property])"
+            }
+            $result = Invoke-LaptopNativeCommand dotnet (@('msbuild', '-nologo', '-t:ValidateLaptopNativePublication') + $flags) $directory
+            & $check ($result.ExitCode -ne 0 -and ($result.Output + $result.Error) -match 'LaptopNative publication requires') "$property fails in the independent Host guard"
+        }
+        $unmarked = Invoke-LaptopNativeCommand dotnet @('msbuild', '-nologo', '-t:ValidateLaptopNativePublication') $directory
+        & $check ($unmarked.ExitCode -eq 0) 'unmarked Host graph keeps its Default behavior'
+        & $refuses { Assert-LaptopNativeHostProperties @($correct | Where-Object { $_ -notlike '-p:PublishProfile=*' }) } 'UnsafeHostPublishArguments'
+        & $refuses { Assert-LaptopNativeHostProperties ($correct + '-p:RuntimeIdentifier=linux-x64') } 'UnsafeHostPublishArguments'
+        $graph = $scratch + '.assets.json'
+        try {
+            [IO.File]::WriteAllText($graph, '{"targets":{"net10.0":{}}}')
+            & $refuses { Assert-LaptopNativeRestoreAssets $graph 'unused' } 'HostRestoreGraphMismatch'
+        } finally { [IO.File]::Delete($graph) }
+    } $project ${function:Check} ${function:Refuses} $output
+}
+
 if ($script:passed -eq 0) { throw "No tests executed for $Group." }
 Write-Output "LaptopNative $Group passed=$script:passed failed=0 skipped=0"

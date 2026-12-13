@@ -275,4 +275,150 @@ function Invoke-LaptopNativePreflight($Context, [string] $Scope, [string] $Confi
     } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 }
 
-Export-ModuleMember -Function Assert-LaptopNativeMode, Get-LaptopNativeContext, Invoke-LaptopNativePreflight, Refuse-LaptopNative
+function Get-LaptopNativeHostProperties {
+    return @('-p:ExecutionMode=LaptopNative', '-p:Configuration=Release', '-p:RuntimeIdentifier=win-x64',
+        '-p:SelfContained=false', '-p:PublishProfile=LaptopWinX64', '-p:Vps04Server=true', '-p:Vps06bMediator=true')
+}
+
+function Assert-LaptopNativeHostProperties([string[]] $Flags) {
+    foreach ($expected in (Get-LaptopNativeHostProperties)) {
+        $key = $expected.Split('=')[0]
+        $actual = @($Flags | Where-Object { $_ -ilike "$key=*" })
+        if ($actual.Count -ne 1 -or $actual[0] -cne $expected) { Refuse-LaptopNative 'UnsafeHostPublishArguments' }
+    }
+}
+
+function Get-LaptopNativePublishProperties($Context, [string[]] $Flags) {
+    Assert-LaptopNativeHostProperties $Flags
+    $properties = 'PublishProfile,PublishProfileFullPath,PublishProfileImported,Configuration,RuntimeIdentifier,SelfContained,NuGetLockFilePath,ProjectAssetsFile,TargetFramework,Vps04Server,Vps06bMediator,ExecutionMode,UseAppHost'
+    $result = Invoke-LaptopNativeCommand dotnet (@('msbuild', $Context.Project, '-nologo', "-getProperty:$properties") + $Flags) $Context.HostDirectory
+    if ($result.ExitCode -ne 0) { Refuse-LaptopNative 'HostEvaluationFailed' }
+    $effective = ($result.Output | ConvertFrom-Json).Properties
+    if ($effective.PublishProfile -cne 'LaptopWinX64' -or $effective.PublishProfileImported -ine 'true' -or
+        $effective.Configuration -cne 'Release' -or $effective.RuntimeIdentifier -cne 'win-x64' -or
+        $effective.SelfContained -cne 'false' -or $effective.TargetFramework -cne 'net10.0' -or
+        $effective.Vps04Server -cne 'true' -or $effective.Vps06bMediator -cne 'true' -or
+        $effective.ExecutionMode -cne 'LaptopNative' -or $effective.UseAppHost -ine 'true' -or
+        (Resolve-LaptopNativePath $effective.PublishProfileFullPath) -ine $Context.Profile -or
+        (Resolve-LaptopNativePath $effective.NuGetLockFilePath) -ine $Context.Lock) {
+        Refuse-LaptopNative 'EffectiveHostProfileMismatch'
+    }
+    return $effective
+}
+
+function Assert-LaptopNativeRestoreAssets([string] $Path, [string] $Project) {
+    $null = Resolve-LaptopNativePath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Refuse-LaptopNative 'HostRestoreGraphMismatch' }
+    $assets = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+    if ('net10.0/win-x64' -cnotin $assets.targets.PSObject.Properties.Name -or
+        $assets.project.restore.projectPath -ine $Project) { Refuse-LaptopNative 'HostRestoreGraphMismatch' }
+}
+
+function Get-LaptopNativeInventory([string] $Root) {
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { Refuse-LaptopNative 'ArtifactDirectoryMissing' }
+    $items = [Collections.Generic.Stack[string]]::new()
+    $items.Push((Resolve-LaptopNativePath $Root))
+    while ($items.Count) {
+        foreach ($item in (Get-ChildItem -Force -LiteralPath $items.Pop() | Sort-Object Name)) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse-LaptopNative 'ReparsePointRefused' }
+            if ($item.PSIsContainer) { $items.Push($item.FullName); continue }
+            [pscustomobject] @{
+                path = $item.FullName.Substring($Root.Length + 1).Replace('\', '/')
+                bytes = $item.Length; sha256 = Get-LaptopNativeHash $item.FullName
+            }
+        }
+    }
+}
+
+function Assert-LaptopNativeHostArtifacts([string] $Root) {
+    $required = @('.dll','.exe','.runtimeconfig.json','.deps.json') | ForEach-Object { $script:HostName + $_ }
+    foreach ($file in $required) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $file) -PathType Leaf)) { Refuse-LaptopNative 'HostArtifactMissing' }
+    }
+    $runtime = (Get-Content -Raw -LiteralPath (Join-Path $Root ($script:HostName + '.runtimeconfig.json')) | ConvertFrom-Json).runtimeOptions
+    $deps = Get-Content -Raw -LiteralPath (Join-Path $Root ($script:HostName + '.deps.json')) | ConvertFrom-Json
+    if ($runtime.tfm -cne 'net10.0' -or $null -ne $runtime.PSObject.Properties['includedFrameworks'] -or
+        @('Microsoft.NETCore.App', 'Microsoft.AspNetCore.App' | Where-Object { $_ -cnotin $runtime.frameworks.name }).Count -or
+        $deps.runtimeTarget.name -cnotmatch '/win-x64$' -or
+        (Test-Path -LiteralPath (Join-Path $Root 'coreclr.dll'))) { Refuse-LaptopNative 'HostArtifactRuntimeMismatch' }
+    $stream = [IO.File]::OpenRead((Join-Path $Root ($script:HostName + '.exe')))
+    $reader = [IO.BinaryReader]::new($stream)
+    try {
+        if ($reader.ReadUInt16() -ne 0x5a4d) { Refuse-LaptopNative 'HostAppHostArchitectureMismatch' }
+        $stream.Position = 0x3c
+        $stream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+            Refuse-LaptopNative 'HostAppHostArchitectureMismatch'
+        }
+    } finally { $reader.Dispose() }
+}
+
+function Invoke-LaptopNativePublish($Context) {
+    $sourceLock = New-LaptopNativeLock Build $Context.Source
+    $outputLock = $null
+    try {
+        $outputLock = New-LaptopNativeLock Output $Context.Output
+        if (Test-Path -LiteralPath $Context.Output) { Refuse-LaptopNative 'OutputAlreadyExists' }
+        $profileHash = Get-LaptopNativeHash $Context.Profile
+        $lockHash = Get-LaptopNativeHash $Context.Lock
+        $build = Join-Path $Context.Output 'build'
+        $target = Join-Path $Context.Output 'host'
+        # Isolate every project's bin/obj from Default builds and from the auxiliary graphs.
+        $flags = (Get-LaptopNativeHostProperties) + @("-p:ArtifactsPath=$build", '-nodeReuse:false')
+        $effective = Get-LaptopNativePublishProperties $Context $flags
+        if (-not (Resolve-LaptopNativePath $effective.ProjectAssetsFile).StartsWith($build + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Refuse-LaptopNative 'HostRestoreGraphNotIsolated'
+        }
+        $projectGuard = Test-Path -LiteralPath (Join-Path $Context.HostDirectory 'LaptopNative.Publish.targets') -PathType Leaf
+        if ($projectGuard) {
+            $guard = Invoke-LaptopNativeCommand dotnet (@('msbuild', $Context.Project, '-nologo', '-t:ValidateLaptopNativePublication') + $flags) $Context.HostDirectory
+            if ($guard.ExitCode -ne 0) { Refuse-LaptopNative 'HostProjectGuardFailed' }
+        }
+        New-LaptopNativeOutput $Context.Output
+        Assert-LaptopNativeHostProperties $flags
+        $restore = Invoke-LaptopNativeCommand dotnet (@('restore', $Context.Project, '--locked-mode', '-v', 'minimal') + $flags) $Context.HostDirectory 600
+        if ($restore.ExitCode -ne 0) { Refuse-LaptopNative 'HostLockedRestoreFailed' }
+        Assert-LaptopNativeRestoreAssets $effective.ProjectAssetsFile $Context.Project
+        $assetsHash = Get-LaptopNativeHash $effective.ProjectAssetsFile
+        Assert-LaptopNativeHostProperties $flags
+        $publish = Invoke-LaptopNativeCommand dotnet (@('publish', $Context.Project, '-c', 'Release', '-f', 'net10.0', '--no-restore', '-warnaserror', '-o', $target) + $flags) $Context.HostDirectory 900
+        if ($publish.ExitCode -ne 0) { Refuse-LaptopNative 'HostPublishFailed' }
+        if ((Get-LaptopNativeHash $effective.ProjectAssetsFile) -cne $assetsHash -or
+            (Get-LaptopNativeHash $Context.Lock) -cne $lockHash -or (Get-LaptopNativeHash $Context.Profile) -cne $profileHash) {
+            Refuse-LaptopNative 'HostBuildInputsChanged'
+        }
+        Assert-LaptopNativeCheckout $Context.Source $Context.SourceSha Source -CheckClean
+        $files = @(Get-LaptopNativeInventory $target | Sort-Object path)
+        Assert-LaptopNativeHostArtifacts $target
+        $manifest = [ordered] @{
+            schemaVersion = 1; kind = 'MyDmsVn.LaptopNative.Host'; executionMode = 'LaptopNative'
+            backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha; sdk = $Context.Sdk
+            profile = $effective.PublishProfile; configuration = $effective.Configuration; rid = $effective.RuntimeIdentifier
+            selfContained = $false; projectGuard = [bool] $projectGuard
+            profilePath = $Context.Profile.Substring($Context.Source.Length + 1).Replace('\', '/')
+            profileSha256 = $profileHash; lockPath = $Context.Lock.Substring($Context.Source.Length + 1).Replace('\', '/')
+            lockSha256 = $lockHash; restoreAssetsSha256 = $assetsHash; files = $files
+        }
+        $manifestPath = Join-Path $Context.Output 'publication.json'
+        Write-LaptopNativeReceipt $manifestPath $manifest
+        $verification = [ordered] @{
+            schemaVersion = 1; executionMode = 'LaptopNative'; backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha
+            windows = [Environment]::OSVersion.VersionString; sdk = $Context.Sdk; effectiveProfile = $manifest.profile
+            profileSha256 = $profileHash; lockSha256 = $lockHash; publicationSha256 = Get-LaptopNativeHash $manifestPath
+            configuration = $manifest.configuration; rid = $manifest.rid; selfContained = $false; artifacts = $files
+            checks = @(
+                @{ scenario = 'HostLockedRestore'; status = 'PASS'; exitCode = $restore.ExitCode }
+                @{ scenario = 'HostPublication'; status = 'PASS'; exitCode = $publish.ExitCode }
+                @{ scenario = 'NativeSql'; status = 'NOT_RUN'; reason = 'Host publication is SQL-free.' }
+                @{ scenario = 'B'; status = 'NOT_REQUESTED' }
+            )
+        }
+        Write-LaptopNativeReceipt (Join-Path $Context.Output 'laptop-verification.json') $verification
+        return $manifest
+    } finally {
+        if ($null -ne $outputLock) { $outputLock.ReleaseMutex(); $outputLock.Dispose() }
+        $sourceLock.ReleaseMutex(); $sourceLock.Dispose()
+    }
+}
+
+Export-ModuleMember -Function Assert-LaptopNativeMode, Get-LaptopNativeContext, Invoke-LaptopNativePreflight, Invoke-LaptopNativePublish, Refuse-LaptopNative

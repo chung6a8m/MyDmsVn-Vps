@@ -1,0 +1,10 @@
+<Project>
+  <Target Name="ValidateLaptopNativePublication"
+          BeforeTargets="Restore;PrepareForBuild;PrepareForPublish;Publish"
+          Condition="'$(ExecutionMode)' == 'LaptopNative'">
+    <Error Condition="'$(PublishProfile)' != 'LaptopWinX64' or '$(PublishProfileImported)' != 'true'"
+           Text="LaptopNative publication requires the imported LaptopWinX64 profile." />
+    <Error Condition="'$(Configuration)' != 'Release' or '$(RuntimeIdentifier)' != 'win-x64' or '$(SelfContained)' != 'false'"
+           Text="LaptopNative publication requires Release, win-x64 and SelfContained=false." />
+  </Target>
+</Project>
