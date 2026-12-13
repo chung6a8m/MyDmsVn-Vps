@@ -97,8 +97,10 @@ internal static class FixtureSeeder
             var actor = entry.Actor;
             var (normalized, hash, algorithm) = entry.Credentials;
             using var command = NativeSqlAdmission.Command(connection, """
+                DECLARE @ids TABLE(Id int NOT NULL);
                 INSERT dbo.Users (Username,NormalizedUsername,DisplayName,Source,PasswordHash,PasswordSalt,PasswordAlgorithm,IsActive)
-                OUTPUT INSERTED.UserId VALUES (@name,@normalized,@name,N'Local',@hash,N'',@algorithm,@active);
+                OUTPUT INSERTED.UserId INTO @ids(Id) VALUES (@name,@normalized,@name,N'Local',@hash,N'',@algorithm,@active);
+                SELECT Id FROM @ids;
                 """, transaction);
             command.Parameters.Add("@name", SqlDbType.NVarChar, 100).Value = actor.Name;
             command.Parameters.Add("@normalized", SqlDbType.NVarChar, 100).Value = normalized;

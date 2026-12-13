@@ -273,9 +273,12 @@ internal static class Program
                 SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),0)=1
                     OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE DATABASE'),0)=1 THEN 1 ELSE 0 END;
                 """) == 1, "BackupVerifierPermissionRequired");
-            using (var exists = BackupCommand(database, "SELECT file_exists FROM sys.dm_os_file_exists(@file);", backup!))
+            using (var exists = BackupCommand(database, """
+                SELECT CASE WHEN file_exists=0 AND file_is_a_directory=0 AND parent_directory_exists=1 THEN 1 ELSE 0 END
+                FROM sys.dm_os_file_exists(@file);
+                """, backup!))
             {
-                Check.That(exists.ExecuteScalar() is int count && count == 0, "BackupFileAlreadyExistsOrUnavailable");
+                Check.That(exists.ExecuteScalar() is int status && status == 1, "BackupFileAlreadyExistsOrUnavailable");
             }
             var name = NativeSqlAdmission.Identifier(info.Database);
             using (var write = BackupCommand(database, $"BACKUP DATABASE {name} TO DISK=@file WITH COPY_ONLY,CHECKSUM,NOINIT,NOFORMAT;", backup!))
