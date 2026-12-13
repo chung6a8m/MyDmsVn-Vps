@@ -128,6 +128,12 @@ if ($Group -in @('Lifecycle', 'All')) {
         New-LaptopNativeOutput $scratch
         $manifest = Join-Path $scratch 'publication.json'
         $seal = Join-Path $scratch 'publication.bin'
+        $stateRoot = Join-Path $scratch 'state'
+        $stateFile = Join-Path $stateRoot 'laptop-native.bin'
+        $state = [pscustomobject] @{
+            schemaVersion = 1; stateRoot = $stateRoot; ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            deploymentEpoch = $id; signingKey = $id; auditInitialized = $false; launch = $null
+        }
         try {
             Write-LaptopNativeReceipt $manifest @{ source = $id }
             Write-LaptopTrialProtectedJson $seal @{ sha256 = Get-LaptopNativeHash $manifest; outputPath = $scratch } -CreateOnly
@@ -137,7 +143,31 @@ if ($Group -in @('Lifecycle', 'All')) {
             & $check $true 'artifact admission accepts the recorded inventory in either PowerShell sort order'
             [IO.File]::AppendAllText($manifest, ' ')
             & $refuses { Read-LaptopNativePublication $scratch ('a' * 40) ('b' * 40) } 'PublicationSealMismatch'
+
+            & $refuses {
+                Publish-LaptopNativeInitialState $state {
+                    param($path, $value)
+                    Write-LaptopTrialProtectedJson $path $value -CreateOnly
+                    Refuse-LaptopNative 'InjectedInitialStateWriteFailure'
+                }
+            } 'InjectedInitialStateWriteFailure'
+            & $check ($null -eq (Read-LaptopNativeState $stateRoot)) 'failed first state write leaves no live root'
+            & $check (@(Get-ChildItem -LiteralPath $scratch -Directory -Force).Count -eq 0) 'failed first state write removes its staging directory'
+            Publish-LaptopNativeInitialState $state
+            $retained = Read-LaptopNativeState $stateRoot
+            & $check (($retained.deploymentEpoch -ceq $id) -and ($retained.signingKey -ceq $id)) 'first state write can be retried with a readable protected binding'
+            $state.signingKey = 'replacement'
+            $occupied = $false
+            try { Publish-LaptopNativeInitialState $state } catch [IO.IOException] { $occupied = $true }
+            & $check ($occupied -and ((Read-LaptopNativeState $stateRoot).signingKey -ceq $id)) 'initial publication preserves an existing protected state'
+            [IO.File]::Delete($stateFile)
+            & $refuses { Read-LaptopNativeState $stateRoot } 'NativeStateUnavailable'
+            & $check (Test-Path -LiteralPath $stateRoot -PathType Container) 'unknown existing directory is retained'
         } finally {
+            if (Test-Path -LiteralPath $stateRoot) {
+                [IO.File]::Delete($stateFile)
+                [IO.Directory]::Delete($stateRoot)
+            }
             [IO.File]::Delete($manifest)
             [IO.File]::Delete($seal)
             [IO.Directory]::Delete($scratch)

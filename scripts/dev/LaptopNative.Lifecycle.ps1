@@ -32,6 +32,29 @@ function Save-LaptopNativeState($State) {
     Write-LaptopTrialProtectedJson (Join-Path $State.stateRoot 'laptop-native.bin') $State
 }
 
+function Publish-LaptopNativeInitialState($State, [scriptblock] $WriteState = {
+    param($Path, $Value)
+    Write-LaptopTrialProtectedJson $Path $Value -CreateOnly
+}) {
+    $parent = Split-Path -Parent $State.stateRoot
+    $stage = Join-Path $parent ('.laptop-native-state-' + [Guid]::NewGuid().ToString('N'))
+    New-LaptopTrialPrivateDirectory $stage
+    $file = Join-Path $stage 'laptop-native.bin'
+    try {
+        & $WriteState $file $State
+        # Publish the DPAPI record and its directory together on the same volume.
+        [IO.Directory]::Move($stage, $State.stateRoot)
+    } catch {
+        # Only this attempt's known staging resources are eligible for cleanup.
+        try {
+            Assert-LaptopTrialPrivatePath $stage
+            [IO.File]::Delete($file)
+            [IO.Directory]::Delete($stage)
+        } catch { }
+        throw
+    }
+}
+
 function Read-LaptopNativeTls($Config) {
     $inventory = Invoke-LaptopNativeCommand dotnet @('--list-runtimes') (Split-Path -Parent (Get-LaptopNativeDotNet))
     if ($inventory.ExitCode -ne 0) { Refuse-LaptopNative 'RuntimeInventoryUnavailable' }
@@ -226,14 +249,14 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
         $root = Resolve-LaptopNativePath $config.stateRoot
         $locks += New-LaptopNativeLock State $root
         $publication = Read-LaptopNativePublication $Context.Output $Context.SourceSha $Context.ToolsSha
-        $fixture = Read-LaptopNativeFixture $publication
-        $tls = Read-LaptopNativeTls $config
         $exe = Join-Path $publication.HostPath ($script:HostName + '.exe')
         $runtimeRoot = Split-Path -Parent (Get-LaptopNativeDotNet)
         $capability = Invoke-LaptopNativeProcess (New-LaptopNativeProcessInfo $exe @('--describe-laptop-native-audit') $publication.HostPath @{ DOTNET_ROOT = $runtimeRoot }) 10
         if ($capability.ExitCode -ne 0 -or $capability.Output -cne 'LaptopNative.WindowsProtectedAudit.v1') {
             Refuse-LaptopNative 'PinnedHostNativeAuditUnsupported'
         }
+        $fixture = Read-LaptopNativeFixture $publication
+        $tls = Read-LaptopNativeTls $config
         $connection = Read-LaptopNativeSecret $config.sqlConnectionStringFile
         $verified = Invoke-LaptopNativeSql $Context $publication $ConfigPath $config AdmitRuntime
         if ($connection -cne (Read-LaptopNativeSecret $config.sqlConnectionStringFile)) { Refuse-LaptopNative 'RuntimeConnectionChanged' }
@@ -272,14 +295,13 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
                         if (-not (Test-Path -LiteralPath $parent)) { New-LaptopTrialPrivateDirectory $parent }
                     } finally { $reservationLock.ReleaseMutex(); $reservationLock.Dispose() }
                 }
-                New-LaptopTrialPrivateDirectory $root
                 $material = New-Object byte[] 32
                 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
                 try { $rng.GetBytes($material); $signingKey = [Convert]::ToBase64String($material) }
                 finally { $rng.Dispose(); [Array]::Clear($material, 0, $material.Length) }
                 $state = [pscustomobject] $binding
                 $state | Add-Member -NotePropertyMembers @{ schemaVersion = 1; signingKey = $signingKey; launch = $null; auditInitialized = $false }
-                Save-LaptopNativeState $state
+                Publish-LaptopNativeInitialState $state
             }
             foreach ($path in $reservations) {
                 if (-not (Test-Path -LiteralPath $path)) { Write-LaptopTrialProtectedJson $path $binding -CreateOnly }
