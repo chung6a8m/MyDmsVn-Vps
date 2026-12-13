@@ -1,6 +1,6 @@
 # VPS-DEV-01 — Native laptop development
 
-[OWN-VPS-13](../decisions/OWN-VPS-13.md) governs this A workflow on the Owner's Windows laptop. The [roadmap](../roadmap/README.md#vps-dev-01--native-laptop-development) tracks which scenarios have been exercised. See the [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md).
+[OWN-VPS-13](../decisions/OWN-VPS-13.md) governs this A workflow on the Owner's Windows laptop. [OWN-VPS-15](../decisions/OWN-VPS-15.md) governs SQL TLS selection and HTTPS certificate reuse. The [roadmap](../roadmap/README.md#vps-dev-01--native-laptop-development) tracks which scenarios have been exercised. See the [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md).
 
 ## What selects the workflow
 
@@ -50,12 +50,12 @@ Copy the [example configuration](../../scripts/dev/laptop-native.example.json) t
 | `schemaVersion`, `executionMode` | `1`, `LaptopNative`; reject unknown incompatible versions/modes |
 | `backendSourceSha`, `toolsSha`, `purpose` | Full source/provider SHAs; `Development` or `Integration`; exact agreement with invocation |
 | `expectedSqlServerName`, `expectedSqlDatabaseName`, `expectedSqlProductMajorVersion`, `expectedSqlEdition` | Actual operator-selected native identity and explicit engine expectation; Owner setup expects major `14` / Developer. Compare with observed SQL server/catalog/version/edition; mismatch refuses qualification rather than being silently accepted |
-| `sqlTlsMode` | Defaults to `Verified`. [OWN-VPS-14](../decisions/OWN-VPS-14.md) permits opt-in `EncryptedLoopback` for owned Integration fixtures with the endpoint and migrator capability restrictions below. |
+| `sqlTlsMode` | Defaults to `Verified`. [OWN-VPS-15](../decisions/OWN-VPS-15.md) permits opt-in `EncryptedLoopback` for owned Development and Integration with the endpoint and migrator capability restrictions below. |
 | `sqlConnectionStringFile`, `migrationConnectionStringFile`, `oracleConnectionStringFile` | Restricted runtime, dedicated migration and SELECT-only oracle connections. Specify the exact target catalog in each file. Integration requires the oracle file. Create, Migrate, Seed and explicit Verify read the migration file. |
 | `provisioningConnectionStringFile` | Administration connection to `master` for Create. SQL logins must already exist. Create maps them into the new DB and grants that DB's migration CONTROL and runtime metadata visibility. |
 | `backupVerificationConnectionStringFile` | Separate connection to `master` with permission to verify backup media. Migrate uses this connection to run `RESTORE VERIFYONLY`. The pinned CLI receives the dedicated database migration connection. |
 | `actorPasswordFile` | Private JSON object mapping each selected manifest actor name to a synthetic password. The same password may be assigned to an actor group required by a legacy probe. Generate credentials unique to the owned fixture. |
-| `httpsOrigin`, `certificatePath`, `certificatePasswordFile` | Explicit loopback HTTPS endpoint, trusted PFX and protected password file |
+| `httpsOrigin`, `certificatePath`, `certificatePasswordFile` | Explicit loopback HTTPS endpoint, existing trusted localhost PFX and protected password file outside the repository |
 | `stateRoot` | Private Windows path separate for each purpose and DB identity; owner SID/ACL, no reparse traversal |
 | `schemaTarget`, `fixtureProfile`, `fixtureId` | Explicit selected scenario and owned instance identity. Fixture/DB identity stays immutable; schema target, compatibility profile and proof are versioned only by an explicit admitted Migrate/Verify action. Preserve earlier seed/receipt provenance; no "latest" selection or retrospective relabeling |
 | `backupPath`, `maintenanceAcknowledgement` | Required only for a selected migration; unique server-side verified backup and the existing maintenance/backup acknowledgement |
@@ -74,7 +74,7 @@ Publish auxiliary FluentMigrator and security administration artifacts only for 
 
 ## Native SQL preparation and fixture admission
 
-The intended instance is the Owner's existing **SQL Server 2017 Developer**. Inspect actual server name, product version, edition, database identity, collation, compatibility and transport before mutation. `Verified` uses `Encrypt=True;TrustServerCertificate=False`. For `EncryptedLoopback`, use `Encrypt=True;TrustServerCertificate=True` and an explicit `tcp:127.0.0.1,<port>` or `tcp:[::1],<port>` endpoint on every selected SQL connection. The ownership marker and receipts record that policy. The exact-source CLI must advertise the capability before Create or Migrate. HTTPS retains certificate validation.
+The intended instance is the Owner's existing **SQL Server 2017 Developer**. Inspect actual server name, product version, edition, database identity, collation, compatibility and transport before mutation. `Verified` uses `Encrypt=True;TrustServerCertificate=False` and is required for CI, B and production. For `EncryptedLoopback`, use `Encrypt=True;TrustServerCertificate=True` and an explicit `tcp:127.0.0.1,<port>` or `tcp:[::1],<port>` endpoint on every selected SQL connection. The ownership marker and receipts record the selected policy when preparing the DB. Use that policy for subsequent operations on the owned DB. Before Create or Migrate, the exact-source CLI must advertise `LaptopNative.DevelopmentEncryptedLoopbackSql.v1` for Development or `LaptopNative.EncryptedLoopbackSql.v1` for Integration.
 
 The [database preparation procedure](../runbooks/prepare-trial-database.md) supplies existing migration and least-privilege requirements, not permission to reuse its example B database. Fresh laptop DBs use the approved baseline collation and compatibility appropriate to SQL2017; migration visibility grants must match the actual engine. SQL2022-specific permission syntax is not assumed to work on SQL2017. Keep administration, dedicated database CONTROL migration, restricted runtime and scoped SELECT-only oracle identities distinct.
 
@@ -107,11 +107,17 @@ Start validates the actual x64 core/ASP.NET runtimes, trusted loopback certifica
 
 On first Start, the runner writes the protected state in a private sibling directory and moves it into place only after the write succeeds. Retry the same Start after correcting the write failure. Abrupt interruption can leave a private staging directory for diagnosis while a retry uses a fresh one. An already existing state root with a missing or unreadable record is refused and retained for inspection.
 
+### Reuse and renew the HTTPS PFX
+
+Point the private config to the Owner's existing trusted localhost PFX and protected password file outside the repository. Preflight and Start verify the private key, dates, server-authentication use, subject alternative name and trust chain. HTTPS health uses normal Windows certificate validation. `CertificateFileRequired`, `CertificatePasswordFileRequired`, `CertificateExpired`, `CertificateNotYetValid`, `CertificateInvalid`, `CertificateOriginMismatch` and `CertificateNotTrusted` identify prerequisites the Owner must resolve. Keep Windows trust setup outside the laptop workflow.
+
+For renewal, stop the Host, provide the already trusted replacement PFX and password file, then Start with the same origin and state root. Start verifies the new bytes before replacing the protected Host PFX copy. A running Host with different checked bytes returns `StopHostBeforeCertificateRenewal`. The database and signing/recovery state persist through this operation.
+
 Run Build preflight and Publish after selecting the exact commits. For a new owned database, run Create, Migrate, Seed and Verify explicitly. Use Inspect to read existing owned state. Run Integration preflight, Start, the selected probe and Stop against the same publication. Ordinary restart only needs Stop and Start.
 
 ### Bounded SQL smoke
 
-Provide the actual TCP endpoint and SQL Server identity, distinct prepared SQL principals, a trusted loopback HTTPS PFX and an unused SQL-service backup path. Use a random 32-character lowercase GUID for `fixtureId`. Integration uses `MyDmsVn_LaptopIT_<fixtureId>` and Development uses `MyDmsVn_LaptopDev_<fixtureId>`. Configure an independent loopback port and private state root for each owned DB. Match the HTTPS origin to the certificate SAN. Select the SQL TLS policy explicitly when using the Integration exception.
+Provide the actual TCP endpoint and SQL Server identity, distinct prepared SQL principals, an existing trusted loopback HTTPS PFX and an unused SQL-service backup path. Use a random 32-character lowercase GUID for `fixtureId`. The [example config](../../scripts/dev/laptop-native.example.json) selects `EncryptedLoopback` for Integration with `MyDmsVn_LaptopIT_<fixtureId>`. For Development select `purpose=Development`, `fixtureProfile=development-schema23`, `schemaTarget=23` and `MyDmsVn_LaptopDev_<fixtureId>` and omit the Integration oracle field. Configure an independent loopback port and private state root for each owned DB. Match the HTTPS origin to the certificate SAN.
 
 For supported populated upgrades, follow the [migration runbook](../runbooks/vps-07b-sql-migration.md) for writer drain, temporary DB-local maintenance membership and RESTRICTED_USER. Choose a new backup path for each explicit step. Verify the data and restore plan before resuming ordinary access. The wrapper records the exact migrator proof and a digest over both journals. Explicit Verify checks both journals against that proof and Start checks the runtime-visible schema, marker and prepared receipt.
 

@@ -2,6 +2,8 @@
 
 **Status** Approved on 2026-12-13.
 
+[OWN-VPS-15](OWN-VPS-15.md) extends this policy prospectively to LaptopNative Development. The original Integration approval is recorded below.
+
 The Owner selected “Cho phép SQL mã hóa nhưng bỏ kiểm chứng chứng chỉ, chỉ cho fixture Integration qua loopback.” This approves an opt-in exception to the SQL certificate validation rule in [OWN-VPS-13](OWN-VPS-13.md).
 
 - Set `sqlTlsMode` to `EncryptedLoopback` only for a Windows LaptopNative Integration fixture with a unique owned `MyDmsVn_LaptopIT_<fixtureId>` database. Every SQL connection for that run uses an explicit TCP loopback IP and port, `Encrypt=True` and `TrustServerCertificate=True`. The provider verifies the observed loopback transport, SQL Server identity, Developer edition, database ownership and grants.
