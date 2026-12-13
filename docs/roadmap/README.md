@@ -26,7 +26,7 @@
 
 ## VPS-BUILD-01 — Host laptop publication and security servicing
 
-**IMPLEMENTED FOR REVIEW — Owner requested on 2026-12-13.** Explicit `LaptopWinX64` Release publication for the native Host uses `win-x64`, `SelfContained=false` and a dedicated RID lock. CI remains on Default publication with existing flags/check identities; native SDK pins and assertions move to `10.0.405`, and the affected `Microsoft.Bcl.Cryptography` dependency resolves to `10.0.16`. The [build guide](../build/build-and-ci.md#native-host-publication-profiles) owns the commands and runtime prerequisites. Base/head, source review, actual local commands/results and final-HEAD CI are recorded in the increment PR. No merge or production acceptance is implied. **B: NOT REQUESTED.**
+**IMPLEMENTED FOR REVIEW — [PR #79](https://github.com/chung6a8m/MyDmsVn-Vps/pull/79), Owner requested on 2026-12-13.** Explicit `LaptopWinX64` Release publication for the native Host uses `win-x64`, `SelfContained=false` and a dedicated RID lock. CI remains on Default publication with existing flags/check identities; native SDK pins and assertions move to `10.0.405`, and the affected `Microsoft.Bcl.Cryptography` dependency resolves to `10.0.16`. The [build guide](../build/build-and-ci.md#native-host-publication-profiles) owns the commands and runtime prerequisites. Base/head, source review, actual local commands/results and final-HEAD CI are recorded in that PR. No merge or production acceptance is implied. **B: NOT REQUESTED.**
 
 ## Product resilience — A source candidates, 2026-12-04
 
