@@ -133,8 +133,13 @@ try {
     } finally {
         try {
             if ($running) {
-                $null = & (Join-Path $dev 'Stop-LaptopBackend.ps1') @stop
-                $cases.Add(@{ name = 'Stop'; status = 'PASS' })
+                try {
+                    $null = & (Join-Path $dev 'Stop-LaptopBackend.ps1') @stop
+                    $cases.Add(@{ name = 'Stop'; status = 'PASS' })
+                } catch {
+                    $cases.Add(@{ name = 'Stop'; status = 'FAIL'; code = 'LaptopNative.SmokeStopFailed' })
+                    throw 'LaptopNative.SmokeStopFailed'
+                }
             }
         } finally {
             foreach ($name in @('Publish','Create','Migrate','Seed','Verify','Start','LoginAndRead','CreateSalesDraft','Oracle','Restart','OracleAfterRestart','Stop')) {

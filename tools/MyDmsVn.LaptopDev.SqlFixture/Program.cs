@@ -14,6 +14,7 @@ namespace MyDmsVn.LaptopDev.SqlFixture;
 internal static class Program
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private sealed record MigrationProof(int Target, string Source, string DualJournalSha256);
 
     private static int Main(string[] args)
     {
@@ -48,7 +49,7 @@ internal static class Program
                 "Seed" => Seed(config, fixture, admission, product, runtime, oracle, args[3], args[5]),
                 "Inspect" => Inspect(config, admission, product, runtime),
                 "ObserveSale" => ObserveSale(admission, config, fixture, oracle, args[8]),
-                _ => Verify(config, fixture, admission, product, runtime, oracle, args[3])
+                _ => Verify(config, fixture, admission, product, runtime, oracle, args[3], verifyBothJournals: action == "Verify")
             };
             Console.WriteLine(JsonSerializer.Serialize(result, Json));
             return 0;
@@ -145,8 +146,8 @@ internal static class Program
                     THEN 1 ELSE 0 END;
                 """) == 0, "UnsafePreparedSqlLogin");
         var capabilities = NativeSqlAdmission.Number(connection, """
-            SELECT ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','VIEW SERVER STATE'),0) +
-                ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','VIEW ANY DEFINITION'),0);
+            SELECT ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'VIEW SERVER STATE'),0) +
+                ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION'),0);
             """);
         Check.That(migration ? capabilities == 2 : capabilities == 0, "Sql2017LoginVisibilityMismatch");
     }
@@ -167,7 +168,8 @@ internal static class Program
     }
 
     private static object Verify(NativeConfig config, FixtureCatalog fixture, NativeSqlAdmission admission,
-        ProductSecurity product, SqlConnectionStringBuilder runtime, SqlConnectionStringBuilder? oracle, string fixturePath)
+        ProductSecurity product, SqlConnectionStringBuilder runtime, SqlConnectionStringBuilder? oracle, string fixturePath,
+        bool verifyBothJournals)
     {
         using var connection = admission.Open(runtime, out var info);
         NativeSqlAdmission.AssertRestricted(connection);
@@ -177,7 +179,21 @@ internal static class Program
         var proof = JsonSerializer.Deserialize<SeedProof>(seed!, Json);
         Check.That(proof != null && proof.FixtureManifestSha256 == FixtureSeeder.Hash(fixturePath) &&
             proof.Actors.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(fixture.Actors.Select(a => a.Name)), "SeedProofMismatch");
+        var officialProof = AssertExactJournal(connection, config);
+        if (verifyBothJournals)
+        {
+            var migration = admission.ConnectionSettings(config.MigrationConnectionStringFile);
+            AssertPeers(runtime, migration, oracle);
+            using var maintenance = admission.Open(migration, out var observed);
+            NativeSqlAdmission.AssertMigration(maintenance);
+            Check.That(admission.AdmitOwned(maintenance, observed) == owner &&
+                DualJournalDigest(maintenance, config.SchemaTarget) == officialProof.DualJournalSha256, "DualJournalProofChanged");
+        }
         product.CheckRuntime(runtime.ConnectionString, config.SchemaTarget, fixture.Owner);
+        if (config.Purpose == "Integration")
+        {
+            FixtureSeeder.VerifyIntegrationRows(connection, fixture, proof!, product);
+        }
         if (oracle != null)
         {
             using var observer = admission.Open(oracle, out var observed);
@@ -186,7 +202,7 @@ internal static class Program
             NativeSqlAdmission.AssertOracle(observer, fixture.OracleTables);
         }
         return new { status = "VERIFIED", sql = Summary("VERIFIED", info, owner, Epoch(connection), seed), fixture,
-            actors = proof!.Actors, catalog = proof.Catalog };
+            actors = proof!.Actors, catalog = proof.Catalog, dualJournalSha256 = officialProof.DualJournalSha256 };
     }
 
     private static object Seed(NativeConfig config, FixtureCatalog fixture, NativeSqlAdmission admission,
@@ -203,19 +219,20 @@ internal static class Program
             if (oracle != null)
             {
                 using var reader = admission.Open(oracle, out _);
-                NativeSqlAdmission.AssertRestricted(reader);
+                NativeSqlAdmission.AssertOracle(reader, Array.Empty<string>());
             }
             using (var restricted = admission.Open(runtime, out _))
             {
                 NativeSqlAdmission.AssertRestricted(restricted);
             }
-            Check.That(NativeSqlAdmission.ReadProperty(connection, NativeSqlAdmission.ProofProperty) ==
-                config.SchemaTarget.ToString(CultureInfo.InvariantCulture) + ":" + config.BackendSourceSha, "MigrationProofRequired");
+            var officialProof = AssertExactJournal(connection, config);
+            Check.That(officialProof.Source == config.BackendSourceSha &&
+                DualJournalDigest(connection, config.SchemaTarget) == officialProof.DualJournalSha256, "DualJournalProofChanged");
             product.CheckSchema(migration.ConnectionString, config.SchemaTarget);
             _ = FixtureSeeder.Seed(connection, config, fixture, fixturePath, grantsRoot, product,
                 runtime.UserID, migration.UserID, oracle?.UserID);
         }
-        return Verify(config, fixture, admission, product, runtime, oracle, fixturePath);
+        return Verify(config, fixture, admission, product, runtime, oracle, fixturePath, verifyBothJournals: true);
     }
 
     private static object Migrate(NativeConfig config, NativeSqlAdmission admission, SqlConnectionStringBuilder runtime,
@@ -237,7 +254,7 @@ internal static class Program
         Ownership owner;
         using (var database = admission.Open(migration, out info))
         {
-            NativeSqlAdmission.AssertMigration(database);
+            NativeSqlAdmission.AssertMigration(database, maintenance: true);
             NativeSqlAdmission.Lock(database);
             owner = admission.AdmitOwned(database, info);
             using var verify = admission.Open(verifier, out var observed);
@@ -245,7 +262,7 @@ internal static class Program
                 !new[] { runtime.UserID, migration.UserID, oracle?.UserID }.Contains(observed.Login, StringComparer.OrdinalIgnoreCase),
                 "BackupVerifierOverlap");
             Check.That(NativeSqlAdmission.Number(verify, """
-                SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','CREATE ANY DATABASE'),0)=1
+                SELECT CASE WHEN ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),0)=1
                     OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE DATABASE'),0)=1 THEN 1 ELSE 0 END;
                 """) == 1, "BackupVerifierPermissionRequired");
             using (var exists = BackupCommand(database, "SELECT file_exists FROM sys.dm_os_file_exists(@file);", backup!))
@@ -266,10 +283,10 @@ internal static class Program
         RunMigration(dll, target, migration.ConnectionString);
         using (var database = admission.Open(migration, out var after))
         {
-            NativeSqlAdmission.AssertMigration(database);
+            NativeSqlAdmission.AssertMigration(database, maintenance: true);
             NativeSqlAdmission.Lock(database);
             Check.That(admission.AdmitOwned(database, after) == owner && after.Id == info.Id, "DatabaseChangedDuringMigration");
-            var proof = target.ToString(CultureInfo.InvariantCulture) + ":" + config.BackendSourceSha;
+            string proof = JsonSerializer.Serialize(new MigrationProof(target, config.BackendSourceSha, DualJournalDigest(database, target)), Json);
             if (NativeSqlAdmission.ReadProperty(database, NativeSqlAdmission.ProofProperty) == null)
             {
                 NativeSqlAdmission.AddProperty(database, NativeSqlAdmission.ProofProperty, proof);
@@ -278,7 +295,7 @@ internal static class Program
             {
                 using var update = NativeSqlAdmission.Command(database, "EXEC sys.sp_updateextendedproperty @name=@name,@value=@value;");
                 update.Parameters.Add("@name", SqlDbType.NVarChar, 128).Value = NativeSqlAdmission.ProofProperty;
-                update.Parameters.Add("@value", SqlDbType.NVarChar, 80).Value = proof;
+                update.Parameters.Add("@value", SqlDbType.NVarChar, 3750).Value = proof;
                 update.ExecuteNonQuery();
             }
         }
@@ -333,6 +350,51 @@ internal static class Program
         SqlConnectionStringBuilder? oracle)
     {
         NativeSqlAdmission.CheckPeers(oracle == null ? new[] { runtime, migration } : new[] { runtime, migration, oracle });
+    }
+
+    private static MigrationProof AssertExactJournal(SqlConnection connection, NativeConfig config)
+    {
+        var marker = NativeSqlAdmission.ReadProperty(connection, NativeSqlAdmission.ProofProperty);
+        var proof = marker == null ? null : JsonSerializer.Deserialize<MigrationProof>(marker, Json);
+        Check.That(proof != null && proof.Target == config.SchemaTarget && Regex.IsMatch(proof.Source, @"\A[a-f0-9]{40}\z") &&
+            Regex.IsMatch(proof.DualJournalSha256, @"\A[a-f0-9]{64}\z") &&
+            (config.Purpose == "Development" || proof.Source == config.BackendSourceSha) &&
+            NativeSqlAdmission.Number(connection, "SELECT COUNT(*) FROM dbo.SchemaVersions;") == config.SchemaTarget,
+            "ExactMigrationProofRequired");
+        return proof!;
+    }
+
+    private static string DualJournalDigest(SqlConnection connection, int version)
+    {
+        Check.That(NativeSqlAdmission.ReadProperty(connection, "MyDmsVn.FluentMigratorBridge") == "vps07b-v1",
+            "FluentMigratorBridgeMarkerRequired");
+        using var query = NativeSqlAdmission.Command(connection, """
+            SELECT ScriptName FROM dbo.SchemaVersions ORDER BY Id;
+            SELECT Version,Description,AppliedOn FROM dbo.FluentMigratorVersionInfo ORDER BY Version;
+            """);
+        using var rows = query.ExecuteReader();
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        const string prefix = "MyDmsVn.Server.DbMigrator.Scripts.";
+        var scripts = new string[version];
+        for (var index = 0; index < version; index++)
+        {
+            Check.That(rows.Read(), "LegacyJournalCountMismatch");
+            var script = rows.GetString(0);
+            Check.That(script.StartsWith(prefix, StringComparison.Ordinal), "LegacyJournalNameMismatch");
+            scripts[index] = script[prefix.Length..];
+            writer.Write(script);
+        }
+        Check.That(!rows.Read() && rows.NextResult(), "LegacyJournalCountMismatch");
+        for (var index = 0; index < version; index++)
+        {
+            Check.That(rows.Read() && rows.GetInt64(0) == index + 1 && !rows.IsDBNull(1) &&
+                rows.GetString(1) == scripts[index] && !rows.IsDBNull(2), "FluentMigratorJournalMismatch");
+            writer.Write(rows.GetDateTime(2).Ticks);
+        }
+        Check.That(!rows.Read(), "FluentMigratorJournalMismatch");
+        writer.Flush();
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.ToArray()));
     }
 
     private static string Epoch(SqlConnection database)

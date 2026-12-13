@@ -90,6 +90,7 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
         var settings = new SqlConnectionStringBuilder(PrivateFile.Read(path));
         Check.That(settings.ShouldSerialize("Encrypt") && settings.Encrypt == SqlConnectionEncryptOption.Mandatory &&
             settings.ShouldSerialize("TrustServerCertificate") && !settings.TrustServerCertificate &&
+            settings.ServerCertificate.Length == 0 && settings.HostNameInCertificate.Length == 0 &&
             settings.DataSource.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase) &&
             settings.DataSource.Length > 4 && !settings.DataSource.Contains("localdb", StringComparison.OrdinalIgnoreCase) &&
             settings.AttachDBFilename.Length == 0 && settings.FailoverPartner.Length == 0 &&
@@ -164,16 +165,24 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
         return marker!;
     }
 
-    internal static void AssertMigration(SqlConnection connection) =>
-        Check.That(Number(connection, """
+    internal static void AssertMigration(SqlConnection connection, bool maintenance = false)
+    {
+        var status = Number(connection, """
             SELECT CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'),1)=0
-                AND USER_NAME()<>N'dbo' AND ISNULL(IS_ROLEMEMBER(N'db_owner'),1)=0
+                AND USER_NAME()<>N'dbo'
                 AND ISNULL(HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL'),0)=1
-                AND ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','ALTER ANY LOGIN'),0)=0
-                AND ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','CONTROL SERVER'),0)=0
-                AND ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','VIEW SERVER STATE'),0)=1
-                AND ISNULL(HAS_PERMS_BY_NAME(NULL,'SERVER','VIEW ANY DEFINITION'),0)=1 THEN 1 ELSE 0 END;
-            """) == 1, "DedicatedMigrationGrantsRequired");
+                AND ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY LOGIN'),0)=0
+                AND ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CONTROL SERVER'),0)=0
+                AND ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'CREATE ANY DATABASE'),0)=0
+                AND ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'VIEW SERVER STATE'),0)=1
+                AND ISNULL(HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION'),0)=1
+                THEN CASE WHEN ISNULL(IS_ROLEMEMBER(N'db_owner'),1)=0 THEN 1
+                          WHEN EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND user_access=2) THEN 2
+                          ELSE 0 END
+                ELSE 0 END;
+            """);
+        Check.That(status == 1 || (status == 2 && maintenance), "DedicatedMigrationGrantsRequired");
+    }
 
     internal static void AssertRestricted(SqlConnection connection)
     {
@@ -187,6 +196,17 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
                 OR EXISTS (SELECT 1 FROM sys.fn_my_permissions(NULL,'DATABASE') WHERE
                     permission_name NOT IN(N'CONNECT',N'VIEW DEFINITION',N'VIEW ANY COLUMN MASTER KEY DEFINITION',
                        N'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION'))
+                OR EXISTS (SELECT 1 FROM sys.schemas s CROSS APPLY sys.fn_my_permissions(QUOTENAME(s.name),'SCHEMA') p
+                    WHERE p.permission_name NOT IN(N'VIEW DEFINITION'))
+                OR EXISTS (SELECT 1 FROM sys.database_permissions p JOIN sys.user_token t ON t.principal_id=p.grantee_principal_id
+                    WHERE p.state='W' OR (p.class_desc='DATABASE_PRINCIPAL' AND p.state='G'))
+                OR EXISTS (SELECT 1 FROM sys.server_permissions p JOIN sys.login_token t ON t.principal_id=p.grantee_principal_id
+                    WHERE p.state='W' OR (p.state='G' AND p.permission_name IN(N'IMPERSONATE',N'TAKE OWNERSHIP',N'ALTER',N'CONTROL')))
+                OR EXISTS (SELECT 1 FROM sys.database_permissions p
+                    WHERE p.grantee_principal_id=DATABASE_PRINCIPAL_ID(N'public') AND p.state IN(N'G',N'W')
+                    AND (p.class=3 OR (p.class=1 AND OBJECTPROPERTY(p.major_id,N'IsMSShipped')=0)
+                         OR (p.class=0 AND p.permission_name NOT IN(N'CONNECT',N'VIEW ANY COLUMN ENCRYPTION KEY DEFINITION',
+                                                                   N'VIEW ANY COLUMN MASTER KEY DEFINITION'))))
                 THEN 1 ELSE 0 END;
             """) == 0, "SqlPrincipalOverprivileged");
     }
@@ -215,6 +235,13 @@ internal sealed class NativeSqlAdmission(NativeConfig config)
             actual.Add(rows.GetString(1));
         }
         Check.That(actual.SetEquals(tables), "OracleSelectGrantsMissing");
+        rows.Close();
+        Check.That(Number(connection, """
+            SELECT COUNT(*) FROM sys.database_permissions p
+            JOIN sys.user_token t ON t.principal_id=p.grantee_principal_id
+            JOIN sys.objects o ON p.class=1 AND p.major_id=o.object_id AND o.is_ms_shipped=0
+            WHERE p.minor_id>0 AND p.state IN(N'G',N'W');
+            """) == 0, "OracleColumnGrantRefused");
     }
 
     internal static void Lock(SqlConnection connection, bool create = false, string? target = null)

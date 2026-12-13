@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string] $ExecutionMode,
-    [ValidateSet('Build', 'Integration')] [string] $Scope = 'Build',
+    [ValidateSet('Build', 'Integration', IgnoreCase = $false)] [string] $Scope = 'Build',
     [string] $SourcePath,
     [string] $SourceSha,
     [string] $ToolsSha,

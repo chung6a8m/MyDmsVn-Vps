@@ -13,7 +13,9 @@
     {
       "name": "vps04a_ci_denied",
       "active": true,
-      "permissions": []
+      "permissions": [
+        "Catalog.Products.Read"
+      ]
     }
   ],
   "oracleTables": [

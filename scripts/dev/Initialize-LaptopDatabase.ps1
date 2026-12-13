@@ -6,10 +6,10 @@ param(
     [string] $SourceSha,
     [string] $ToolsSha,
     [string] $OutputPath,
-    [ValidateSet('Development', 'Integration')] [string] $Purpose,
+    [ValidateSet('Development', 'Integration', IgnoreCase = $false)] [string] $Purpose,
     [int] $SchemaTarget,
     [string] $FixtureProfile,
-    [ValidateSet('Inspect', 'Create', 'Migrate', 'Seed', 'Verify')] [string] $Action,
+    [ValidateSet('Inspect', 'Create', 'Migrate', 'Seed', 'Verify', IgnoreCase = $false)] [string] $Action,
     [int] $MigrationTarget
 )
 

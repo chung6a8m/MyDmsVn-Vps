@@ -1,6 +1,6 @@
 # VPS-DEV-01 — Native laptop development
 
-[OWN-VPS-13](../decisions/OWN-VPS-13.md) makes this the A workflow on the Owner's Windows laptop. The [roadmap](../roadmap/README.md#vps-dev-01--native-laptop-development) owns live status. **This is an implementation contract, not a claim that the commands below exist.** At the documentation baseline, the profile exists; the new provider, wrappers and native fixture path are NOT_IMPLEMENTED. See the [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md).
+[OWN-VPS-13](../decisions/OWN-VPS-13.md) governs this A workflow on the Owner's Windows laptop. The [roadmap](../roadmap/README.md#vps-dev-01--native-laptop-development) tracks which scenarios have been exercised. See the [implementation plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [acceptance matrix](../testing/vps-dev-01-acceptance.md).
 
 ## What selects the workflow
 
@@ -25,14 +25,14 @@ Two explicit directories are permitted for this optional verification operation:
 
 The provider publishes Host and migration/security artifacts from `SourcePath` at `SourceSha`, with their normal locked graphs. It records hashes of those artifacts. Fixture utilities at `ToolsSha` invoke those exact artifacts and, where needed, use exact product identity/security APIs from that source-pinned artifact set. They must not embed migration SQL or link product sources from the tooling checkout. Reject an unsupported source/schema/fixture combination rather than patching its source. Tracked source, lock files and contracts must remain unchanged by verification; ordinary ignored `bin`/`obj` build output is not a source modification.
 
-## Planned public entry points
+## Public entry points
 
-All files in this table are **future implementation**. Paths are contracts for laptop Codex, not executable links in this documentation PR. Use Windows PowerShell-compatible argument handling, checked exit codes and bounded operations. No connection string, password or token is a command-line argument.
+Run the entries from the exact tooling checkout with Windows PowerShell 5.1 or PowerShell 7. Supply secrets through the private configuration files.
 
 | Entry under `scripts/dev/` | Required inputs and result |
 | --- | --- |
-| `Test-LaptopEnvironment.ps1` | `-ExecutionMode LaptopNative -Scope Build\|Integration -SourcePath <absolute> -SourceSha <full SHA> -ToolsSha <full SHA> -OutputPath <new receipt directory>`. Integration also requires `-ConfigPath <private JSON>`. Build verifies Windows, Git/source identity, selected SDK and profile without opening SQL. Integration adds native runtime, SQL identity/TLS/schema/privilege, certificate/origin and audit prerequisites. |
-| `Publish-LaptopHost.ps1` | `-ExecutionMode LaptopNative -SourcePath -SourceSha -ToolsSha -OutputPath`. New output directory only; Host-only publication by default, no SQL dependency. Creates `host/`, a hashed publication manifest and a redacted receipt. Never silently falls back to Default. |
+| [Test-LaptopEnvironment.ps1](../../scripts/dev/Test-LaptopEnvironment.ps1) | `-ExecutionMode LaptopNative -Scope Build\|Integration -SourcePath <absolute> -SourceSha <full SHA> -ToolsSha <full SHA> -OutputPath <new receipt directory>`. Integration also requires `-ConfigPath <private JSON>` and `-PublicationPath <prepared publication directory>`. Build verifies Windows, source identity and selected SDK/profile files. Integration adds native runtime, SQL identity, TLS, schema, grants, certificate and audit prerequisites. |
+| [Publish-LaptopHost.ps1](../../scripts/dev/Publish-LaptopHost.ps1) | `-ExecutionMode LaptopNative -SourcePath -SourceSha -ToolsSha -OutputPath`. Creates a new output directory with `host/`, `publication.json`, an owner-protected seal and `laptop-verification.json`. This command is SQL-free. |
 | `Initialize-LaptopDatabase.ps1` | `-ExecutionMode LaptopNative -ConfigPath -SourcePath -SourceSha -ToolsSha -OutputPath -Purpose Development\|Integration -SchemaTarget 13\|18\|23 -FixtureProfile <approved name> -Action Inspect\|Create\|Migrate\|Seed\|Verify`. Inspect is read-only; each mutation is explicit and separate. Create requires a new owned name; Migrate requires verified backup/maintenance acknowledgement. Seed is admitted only for the selected owned fixture and its permitted empty state. |
 | `Start-LaptopBackend.ps1` | `-ExecutionMode LaptopNative -ConfigPath -SourcePath -SourceSha -ToolsSha -OutputPath <published directory>`. Rechecks source/artifact/DB/fixture receipts, TLS and bounded readiness; launches native Host with approved feature settings and private state. Produces owned PID/start-time/executable binding and health receipt. No provisioning or migration. |
 | `Stop-LaptopBackend.ps1` | `-ExecutionMode LaptopNative -ConfigPath -SourceSha -ToolsSha -OutputPath`. Stops only the recorded process after identity verification, handles an already stopped process, preserves all DB/state/audit/recovery data. A stale or foreign PID is never killed. |
@@ -41,15 +41,17 @@ All files in this table are **future implementation**. Paths are contracts for l
 
 ### Private configuration schema v1
 
-An example without secret values belongs in the future `scripts/dev/laptop-native.example.json`; the real JSON and every referenced secret file are private, ignored and outside tracked source. No current machine-specific instance, certificate or password is assumed. Required fields are:
+Copy the [example configuration](../../scripts/dev/laptop-native.example.json) to a private directory outside the source and tooling trees. Use an owner-only protected ACL for the real JSON, PFX and each secret file. Keep the configuration and secret files outside the publication and state directories.
 
 | Field | Meaning |
 | --- | --- |
 | `schemaVersion`, `executionMode` | `1`, `LaptopNative`; reject unknown incompatible versions/modes |
 | `backendSourceSha`, `toolsSha`, `purpose` | Full source/provider SHAs; `Development` or `Integration`; exact agreement with invocation |
 | `expectedSqlServerName`, `expectedSqlDatabaseName`, `expectedSqlProductMajorVersion`, `expectedSqlEdition` | Actual operator-selected native identity and explicit engine expectation; Owner setup expects major `14` / Developer. Compare with observed SQL server/catalog/version/edition; mismatch refuses qualification rather than being silently accepted |
-| `sqlConnectionStringFile`, `migrationConnectionStringFile`, `oracleConnectionStringFile` | Protected files for restricted runtime, dedicated migration and SELECT-only oracle connections; migration file read only by initialization; oracle optional only when the selected scenario does not use it |
-| `provisioningConnectionStringFile` | Optional privileged administration connection, used only by explicit Create to prepare the new selected DB/logins; never passed to Host or the migrator |
+| `sqlConnectionStringFile`, `migrationConnectionStringFile`, `oracleConnectionStringFile` | Restricted runtime, dedicated migration and SELECT-only oracle connections. Specify the exact target catalog in each file. Integration requires the oracle file. Create, Migrate, Seed and explicit Verify read the migration file. |
+| `provisioningConnectionStringFile` | Administration connection to `master` for Create. SQL logins must already exist. Create maps them into the new DB and grants that DB's migration CONTROL and runtime metadata visibility. |
+| `backupVerificationConnectionStringFile` | Separate connection to `master` with permission to verify backup media. Migrate uses this connection to run `RESTORE VERIFYONLY`. The pinned CLI receives the dedicated database migration connection. |
+| `actorPasswordFile` | Private JSON object mapping each selected manifest actor name to a synthetic password. The same password may be assigned to an actor group required by a legacy probe. Generate credentials unique to the owned fixture. |
 | `httpsOrigin`, `certificatePath`, `certificatePasswordFile` | Explicit loopback HTTPS endpoint, trusted PFX and protected password file |
 | `stateRoot` | Private Windows path separate for each purpose and DB identity; owner SID/ACL, no reparse traversal |
 | `schemaTarget`, `fixtureProfile`, `fixtureId` | Explicit selected scenario and owned instance identity. Fixture/DB identity stays immutable; schema target, compatibility profile and proof are versioned only by an explicit admitted Migrate/Verify action. Preserve earlier seed/receipt provenance; no "latest" selection or retrospective relabeling |
@@ -59,11 +61,11 @@ Build-only preflight does not require this SQL configuration. A broad instance p
 
 ## Host publication contract
 
-Use the existing [Host publication commands](../build/build-and-ci.md#native-host-publication-profiles). The future wrapper executes in `src/MyDmsVn.Server.AspNetCoreHost` so its `global.json` selects SDK `10.0.405` at this baseline. The future wrapper passes `-p:ExecutionMode=LaptopNative -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:SelfContained=false -p:Vps04Server=true -p:Vps06bMediator=true -p:PublishProfile=LaptopWinX64` explicitly on both restore and publish. Restore adds `--locked-mode`; publish adds `-c Release -f net10.0 --no-restore -warnaserror`. These values are not left to profile defaults. The evaluated profile must be Release / `win-x64` / `SelfContained=false` with `packages.laptop-win-x64.lock.json`.
+Use the [Host publication wrapper](../build/build-and-ci.md#native-host-publication-profiles). It executes in `src/MyDmsVn.Server.AspNetCoreHost` so its `global.json` selects SDK `10.0.405`. The wrapper explicitly passes `-p:ExecutionMode=LaptopNative -p:Configuration=Release -p:RuntimeIdentifier=win-x64 -p:SelfContained=false -p:Vps04Server=true -p:Vps06bMediator=true -p:PublishProfile=LaptopWinX64` to both commands. Restore uses `--locked-mode`. Publish uses `-c Release -f net10.0 --no-restore -warnaserror`. The wrapper verifies that the evaluated profile selects `packages.laptop-win-x64.lock.json`.
 
-The future Host project imports `LaptopNative.Publish.targets` independently of any pubxml. Its guard applies only to the marked Host publication path (`ExecutionMode=LaptopNative`) and refuses missing/wrong PublishProfile, configuration, RID or self-contained selection; ordinary unmarked build/test/CI graphs remain unchanged. The wrapper also validates these invariants before subprocess execution. An older exact source pin without that new target must still pass the independent wrapper guard; never transplant the new target into its source or force a contract-pin bump. Record which guard the pinned source supplies.
+The Host imports `LaptopNative.Publish.targets` independently of the profile. Its guard checks marked commands for missing or mismatched PublishProfile, configuration, RID and self-contained selection. The wrapper independently verifies those properties and records which guard the pinned source supplies. Older pins continue to use the wrapper guard with the original tracked source.
 
-Check both command construction and evaluated/artifact results. Merely logging the string `LaptopWinX64` is insufficient. `LaptopWinX64.pubxml` rejects contradictory values only when imported; it cannot detect a caller that omits it. Serialize restore/publish for each source tree because `obj/project.assets.json` is shared. Reject a Default restore reused for laptop `--no-restore`, mismatched SDK/source/lock, dirty tracked input for an exact-source publication, nonempty output or a missing expected DLL/runtime configuration.
+The wrapper serializes publication for each source checkout and puts the restore/build intermediates under the new output directory. The tooling target keeps library references on their RID-free locked graphs. The wrapper verifies the Host RID assets, source and tooling checkouts, input hashes and the actual x64/FDD Host payload.
 
 Publish auxiliary FluentMigrator and security administration artifacts only for explicit initialization, from the same source SHA with their existing project-specific settings. When a selected initialization action needs those artifacts and they are absent, publish them into a fresh owned subdirectory and record their manifest before opening the database; reuse existing artifacts only after hash/source verification. Read-only Inspect/Verify must use read-only compatibility checks and must not invoke a migration command as a substitute for inspection. Do not propagate the Host profile to their projects or force the complete four-component B package into each Dev iteration. Preserve the package builder's existing Default/CI behavior and its explicit laptop option.
 
@@ -79,14 +81,14 @@ Creation has a separate read-only server/target/ownership admission before the d
 
 `Migrate` invokes the exact source-pinned FluentMigrator CLI with its normal approval, exclusive lock, complete-drain, schema fingerprint and dual-journal checks. At the inspected baseline, fresh databases admit schema13, schema18 or schema23. Existing schema22/23 are admitted by target23; earlier supported databases require the explicit admitted sequence through schema20 → 21 → 22 → 23 where applicable. Do not invent a direct upgrade, use schema17's CI-only candidate mode, edit journals, or fall back to the legacy CI bootstrap. On failure retain the database and diagnostic state.
 
-### Supported synthetic fixtures must be implemented
+### Synthetic fixture profiles
 
-The future `tools/MyDmsVn.LaptopDev.SqlFixture/` provider is a separate native admission path. Existing `tests/MyDmsVn.Vps04a.SqlBootstrap/Program.cs` requires real GitHub CI markers, container-only scope, a fixed endpoint and `sa`; it is **not a native laptop seeder**. The existing local-simulation SQL utility also assumes its own fixed lab identity. Neither can be transplanted by changing flags.
+The standalone [native provider](../../tools/MyDmsVn.LaptopDev.SqlFixture/MyDmsVn.LaptopDev.SqlFixture.csproj) uses the published Host's identity APIs and grants from the selected source. The protected CI bootstrap and its fault scenarios continue to use their existing CI-only admission.
 
-| Planned fixture profile | Required compatibility |
+| Fixture profile | Scenario contract |
 | --- | --- |
 | `development-schema23` | Durable non-production schema23, explicitly bootstrapped development owner and minimal selected sample data; no integration actor mutations on ordinary restart |
-| `schema13-live` | Declared schema13 consumers such as AD-02A, AD-02B and AD-05B; named synthetic writer/reader identities, catalog/stock data and each probe's scoped read-only oracle |
+| `schema13-live` | Synthetic writer and Catalog-only reader for the selected AD-02A/B flows. AD-05B requires separately posting stock through the supported receipt API before taking its two-warehouse baseline. |
 | `schema18-catalog` | Declared schema18 consumers including AD-03A, AD-03B and AD-04A; source-pinned migration and versioned Catalog actors/permissions, including `vps106a_ci_read` / `vps106a_ci_write` or an explicit client adapter |
 | `schema23-security` | Current catalog/security revision scenarios and `vps106b_ci_read`, `vps106b_ci_role`, `vps106b_ci_user` actor contract or an explicit client adapter; schema/feature flags selected together |
 
@@ -96,11 +98,28 @@ Every fixture publishes a versioned, hashed manifest with source SHA, tools SHA,
 
 ## Start, stop and daily use
 
-The future runner uses the Host's existing Windows protected audit implementation and current admission rules. Reuse the reviewed behavior in `scripts/laptop-trial/LaptopTrial.Runtime.psm1` for private ACL/DPAPI, process identity, verified TLS, audit readiness and origin binding where appropriate. Do not call that launcher with a fabricated four-component package manifest; extract a small shared helper only when needed and test its existing consumers.
+The runner uses the Host's Windows protected audit implementation and calls the existing laptop trial module's private ACL, DPAPI, process identity and certificate helpers. Native state and the B launcher keep separate receipts and reservations.
 
 Start validates the actual x64 core/ASP.NET runtimes, trusted loopback certificate, artifact hashes, DB identity/epoch, schema/feature compatibility, principal grants and audit readiness before announcing READY. Keep stable signing/recovery state bound to the DB identity/epoch, origin and owner, while publication/source hashes belong to each launch receipt. For a later Development source commit, stop the old Host, explicitly Verify the existing DB against the new exact-source schema/feature contract and record a new preparation receipt before Start; retain original seeding provenance and signing/recovery data. If migration is needed, use the separate Migrate action. Integration fixture/source mismatches remain refused; use a separately prepared owned fixture instead of relabeling an old one. Concurrent origins/state roots are locked; a new isolated DB gets a distinct origin. Start timeout cleans up only its newly owned process, retaining data for inspection. Stop never kills every `dotnet` process or removes stored client/backend recovery state.
 
-The daily sequence after implementation is: select source/tools commits, run Build preflight, publish Host, inspect the explicit native configuration, initialize only if intentionally preparing new fixtures, run Integration preflight, Start, execute selected probes, collect receipts, Stop. Ordinary restart omits initialization. While the provider is absent, use only existing supported manual native steps and the build-guide publication command; report unavailable native scenarios as NOT_RUN. No container fallback is authorized.
+Run Build preflight and Publish after selecting the exact commits. For a new owned database, run Create, Migrate, Seed and Verify explicitly. Use Inspect to read existing owned state. Run Integration preflight, Start, the selected probe and Stop against the same publication. Ordinary restart only needs Stop and Start.
+
+### Bounded SQL smoke
+
+Provide the actual TCP/TLS name and endpoint, observed SQL Server identity, distinct prepared SQL principals, a trusted loopback HTTPS PFX and a previously unused SQL-service backup path. Use a random 32-character lowercase GUID for `fixtureId`. Integration uses `MyDmsVn_LaptopIT_<fixtureId>` and Development uses `MyDmsVn_LaptopDev_<fixtureId>`. Configure an independent loopback port and private state root for each owned DB. Use IPv4/IPv6 or localhost consistently with the certificate SAN. Every SQL connection must specify `Encrypt=True;TrustServerCertificate=False` and use its TCP endpoint's trusted certificate name.
+
+For supported populated upgrades, follow the [migration runbook](../runbooks/vps-07b-sql-migration.md) for writer drain, temporary DB-local maintenance membership and RESTRICTED_USER. Choose a new backup path for each explicit step. Verify the data and restore plan before resuming ordinary access. The wrapper records the exact migrator proof and a digest over both journals. Explicit Verify checks both journals against that proof and Start checks the runtime-visible schema, marker and prepared receipt.
+
+```powershell
+powershell.exe -NoProfile -File scripts/tests/Test-LaptopDevSql.ps1 `
+    -ExecutionMode LaptopNative -ConfigPath C:\private\native-integration.json `
+    -SourcePath C:\source\exact-backend -SourceSha <full-source-sha> `
+    -ToolsSha <full-tools-sha> -OutputPath C:\artifacts\native-smoke
+```
+
+One invocation prepares one new Integration fixture, authenticates, reads operation context, creates a synthetic sales draft and checks it with the SELECT-only oracle. It restarts Host, checks the retained login, epoch and draft, then stops Host. The output includes the publication, fixture and verification receipts. The database, backup, audit log and recovery data remain available after the run.
+
+For a client caller, read `publication.json` and `fixture.json` only after the matching wrappers return success. Use the actor names and IDs in the matching [fixture manifest](../../scripts/dev/fixtures), the catalog IDs in the receipt and the private password and oracle files given to the same invocation. The seed product code is `DEV-PROD`. The pinned AD-03A/B probes share one password value for the two Catalog actors. AD-08 shares one value for its scoped Security actors. Read each manifest's deferred probes before claiming coverage.
 
 ## Evidence and PR review
 

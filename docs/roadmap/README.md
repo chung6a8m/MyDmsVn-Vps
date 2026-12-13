@@ -26,15 +26,15 @@
 
 ## VPS-DEV-01 — Native laptop development
 
-**Owner policy APPROVED; documentation/design/handoff READY FOR REVIEW; code NOT_STARTED; native workflow tooling NOT_IMPLEMENTED; real native qualification NOT_RUN.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) is effective for A work on the Owner laptop. Existing VPS-BUILD-01 supplies the Host profile; this increment supplies the planned enforced caller path, native SQL fixture provider and runner. This documentation PR changes no scripts, runtime, workflows, SQL or client backend pin.
+**Owner policy APPROVED. Implementation in draft review. Real native SQL qualification NOT_RUN.** [OWN-VPS-13](../decisions/OWN-VPS-13.md) is effective for A work on the Owner laptop. [PR #80](https://github.com/chung6a8m/MyDmsVn-Vps/pull/80) contains the wrappers, guarded native provider, focused tests and operational contract.
 
 | Deliverable | Disposition / next evidence |
 | --- | --- |
 | Explicit LaptopNative policy and cross-repository contract | Recorded in root instructions and [design/runbook](../development/laptop-native.md); all laptop Host Release publications select LaptopWinX64; no Docker/Compose/WSL/Testcontainers/fallback |
-| Preflight and Host publish wrapper | NOT_IMPLEMENTED; independent missing-profile guard, exact source/SDK/lock and artifact evidence required |
-| Native SQL provider and compatible synthetic fixtures | NOT_IMPLEMENTED; existing SQL2017 instance must be configured/observed, not guessed; CI-only bootstrap guards retained; Dev/Integration/B data isolated |
-| Native Start/Stop and process/state protections | NOT_IMPLEMENTED; explicit native Host with verified TLS/audit/DB binding and retained recovery data |
-| Guard tests and real Windows/native SQL smoke | NOT_RUN; [acceptance matrix](../testing/vps-dev-01-acceptance.md) separates policy, wrapper checks and actual runtime proof |
+| Preflight and Host publish wrapper | SQL-free preflight and real Windows publication exercised. Publication of the client backend pin with an independent tooling commit produced a hashed x64/FDD Host. |
+| Native SQL provider and compatible synthetic fixtures | Provider and four versioned manifests in PR review. Build, config admission and product API loading were exercised. Live SQL TLS, grants, backup, migrations and fixture compatibility remain NOT_RUN pending the owner-protected instance and fixture configuration. |
+| Native Start/Stop and process/state protections | Implemented with process identity and receipt refusals exercised. SQL-backed start/readiness and data retention remain NOT_RUN. |
+| Guard tests and real Windows/native SQL smoke | [Acceptance matrix](../testing/vps-dev-01-acceptance.md) documents the checks. PR evidence records actual SQL-free runs and outstanding native/client scenarios. |
 | Implementation handoff | [Execution plan](../superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) and [Vietnamese prompt](../development/prompts/vps-dev-01-laptop-implementation.vi.md); laptop Codex continues the open PR branch or starts a fresh implementation branch if documentation has merged |
 
 Coordinate with client AD-DEV-01 through an explicitly recorded tools commit and exact backend runtime source pin; a tooling-only change does not bump the client contract pin. Existing CI defaults/matrices/check names remain unchanged, historical evidence is preserved and **B remains NOT_REQUESTED**. Update this status only from the implementation PR's actual commands/results; publication-profile presence alone is not native workflow completion.

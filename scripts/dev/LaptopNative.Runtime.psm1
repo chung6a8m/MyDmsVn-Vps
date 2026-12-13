@@ -79,6 +79,19 @@ function Get-LaptopNativeDotNet {
     return (Resolve-LaptopNativePath $path)
 }
 
+function New-LaptopNativeProcessInfo([string] $Executable, [string[]] $Arguments, [string] $Directory, [hashtable] $Settings) {
+    $info = New-LaptopTrialProcessStartInfo $Executable $Arguments $Directory @{}
+    $ambient = @('SystemRoot','WINDIR','SystemDrive','COMSPEC','PATH','PATHEXT','USERPROFILE','LOCALAPPDATA','APPDATA',
+        'ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','ALLUSERSPROFILE','CommonProgramFiles',
+        'TEMP','TMP','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE',
+        'PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL','PROCESSOR_REVISION')
+    foreach ($key in @($info.EnvironmentVariables.Keys)) {
+        if ($ambient -inotcontains $key) { $info.EnvironmentVariables.Remove($key) }
+    }
+    foreach ($key in $Settings.Keys) { $info.EnvironmentVariables[$key] = [string] $Settings[$key] }
+    return $info
+}
+
 function Invoke-LaptopNativeProcess($Info, [int] $TimeoutSeconds) {
     $Info.RedirectStandardOutput = $true
     $Info.RedirectStandardError = $true
@@ -118,12 +131,7 @@ function Invoke-LaptopNativeCommand(
         }
         default { Refuse-LaptopNative 'CommandNotAllowed' }
     }
-    $info = New-LaptopTrialProcessStartInfo -Executable $exe -Arguments $Arguments -WorkingDirectory $Directory -Settings @{}
-    foreach ($key in @($info.EnvironmentVariables.Keys)) {
-        if ($key -imatch '^(Git_|MSBuild|NuGetLockFilePath$|Configuration$|PublishProfile|RuntimeIdentifier$|SelfContained$|Vps04Server$|Vps06bMediator$|ExecutionMode$|CI$|GITHUB_ACTIONS$)') {
-            $info.EnvironmentVariables.Remove($key)
-        }
-    }
+    $info = New-LaptopNativeProcessInfo $exe $Arguments $Directory @{}
     return (& $Runner $info $TimeoutSeconds)
 }
 
@@ -388,9 +396,12 @@ function Invoke-LaptopNativePublish($Context) {
         $lockHash = Get-LaptopNativeHash $Context.Lock
         $build = Join-Path $Context.Output 'build'
         $target = Join-Path $Context.Output 'host'
-        $graphTargets = Join-Path $PSScriptRoot 'LaptopNative.HostGraph.targets'
+        $graphTargets = Resolve-LaptopNativePath (Join-Path $PSScriptRoot 'LaptopNative.HostGraph.targets')
+        $graphHash = Get-LaptopNativeHash $graphTargets
+        $nugetConfig = Resolve-LaptopNativePath (Join-Path $Context.Source 'NuGet.config')
         # Isolate every project's bin/obj from Default builds and from the auxiliary graphs.
         $flags = (Get-LaptopNativeHostProperties) + @("-p:ArtifactsPath=$build", '-nodeReuse:false',
+            "-p:DirectoryBuildTargetsPath=$(Join-Path $Context.Source 'Directory.Build.targets')",
             "-p:CustomBeforeMicrosoftCommonTargets=$graphTargets", "-p:LaptopNativeRootProject=$($Context.Project)")
         $effective = Get-LaptopNativePublishProperties $Context $flags
         if (-not (Resolve-LaptopNativePath $effective.ProjectAssetsFile).StartsWith($build + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -403,7 +414,7 @@ function Invoke-LaptopNativePublish($Context) {
         }
         New-LaptopNativeOutput $Context.Output
         Assert-LaptopNativeHostProperties $flags
-        $restore = Invoke-LaptopNativeCommand dotnet (@('restore', $Context.Project, '--locked-mode', '-v', 'minimal') + $flags) $Context.HostDirectory 600
+        $restore = Invoke-LaptopNativeCommand dotnet (@('restore', $Context.Project, '--locked-mode', '--configfile', $nugetConfig, '-v', 'minimal') + $flags) $Context.HostDirectory 600
         if ($restore.ExitCode -ne 0) { Refuse-LaptopNative 'HostLockedRestoreFailed' }
         Assert-LaptopNativeRestoreAssets $effective.ProjectAssetsFile $Context.Project
         $assetsHash = Get-LaptopNativeHash $effective.ProjectAssetsFile
@@ -411,10 +422,12 @@ function Invoke-LaptopNativePublish($Context) {
         $publish = Invoke-LaptopNativeCommand dotnet (@('publish', $Context.Project, '-c', 'Release', '-f', 'net10.0', '--no-restore', '-warnaserror', '-o', $target) + $flags) $Context.HostDirectory 900
         if ($publish.ExitCode -ne 0) { Refuse-LaptopNative 'HostPublishFailed' }
         if ((Get-LaptopNativeHash $effective.ProjectAssetsFile) -cne $assetsHash -or
-            (Get-LaptopNativeHash $Context.Lock) -cne $lockHash -or (Get-LaptopNativeHash $Context.Profile) -cne $profileHash) {
+            (Get-LaptopNativeHash $Context.Lock) -cne $lockHash -or (Get-LaptopNativeHash $Context.Profile) -cne $profileHash -or
+            (Get-LaptopNativeHash $graphTargets) -cne $graphHash) {
             Refuse-LaptopNative 'HostBuildInputsChanged'
         }
         Assert-LaptopNativeCheckout $Context.Source $Context.SourceSha Source -CheckClean
+        if ($Context.Tools -ine $Context.Source) { Assert-LaptopNativeCheckout $Context.Tools $Context.ToolsSha Tools -CheckClean }
         $files = @(Get-LaptopNativeInventory $target | Sort-Object path)
         Assert-LaptopNativeHostArtifacts $target
         $manifest = [ordered] @{
@@ -422,7 +435,7 @@ function Invoke-LaptopNativePublish($Context) {
             backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha; sdk = $Context.Sdk
             profile = $effective.PublishProfile; configuration = $effective.Configuration; rid = $effective.RuntimeIdentifier
             selfContained = $false; projectGuard = [bool] $projectGuard
-            toolsGraphSha256 = Get-LaptopNativeHash $graphTargets
+            toolsGraphSha256 = $graphHash
             profilePath = $Context.Profile.Substring($Context.Source.Length + 1).Replace('\', '/')
             profileSha256 = $profileHash; lockPath = $Context.Lock.Substring($Context.Source.Length + 1).Replace('\', '/')
             lockSha256 = $lockHash; restoreAssetsSha256 = $assetsHash; files = $files

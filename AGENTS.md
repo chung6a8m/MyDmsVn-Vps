@@ -22,7 +22,7 @@ These instructions are scoped ONLY to this repository. Do not inherit plans, too
 
 ## LaptopNative execution contract
 
-Read [OWN-VPS-13](docs/decisions/OWN-VPS-13.md), the [native workflow](docs/development/laptop-native.md) and its [implementation plan](docs/superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) before laptop orchestration. Policy is effective now; at this documentation baseline the wrappers/native fixture provider are NOT_IMPLEMENTED and code is NOT_STARTED. Do not describe proposed commands as existing tools. The [roadmap](docs/roadmap/README.md#vps-dev-01--native-laptop-development) owns live status.
+Read [OWN-VPS-13](docs/decisions/OWN-VPS-13.md), the [native workflow](docs/development/laptop-native.md) and its [implementation plan](docs/superpowers/plans/2026-12-13-vps-dev-01-laptop-native.md) before laptop orchestration. Use the `scripts/dev` entry points at the recorded tooling commit. The [roadmap](docs/roadmap/README.md#vps-dev-01--native-laptop-development) owns implementation and qualification status.
 
 - Explicitly select `LaptopNative`; never infer the execution mode or profile from the OS. Ordinary unit/contract/library/SQL-free OpenAPI composition builds keep their current graph and do not require SQL.
 - Every local Host Release publication, including one invoked by the client repository during backend-pin verification, must select `LaptopWinX64` with the matching restore. Check effective MSBuild values/lock and actual artifacts; the profile's existence or its name in a receipt does not establish that it was used.

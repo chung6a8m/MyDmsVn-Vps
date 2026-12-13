@@ -147,7 +147,7 @@ def validate_links(path: str, tracked: set[str], errors: list[str]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", default="foundation-report.json")
-    parser.add_argument("--expected-projects", type=int, default=60)
+    parser.add_argument("--expected-projects", type=int, default=61)
     args = parser.parse_args()
     errors: list[str] = []
     index, blob_shas, index_errors = tracked_files()
@@ -198,6 +198,13 @@ def main() -> int:
         for project in (vps09_tool, vps09_tests):
             if "net10.0" not in (ROOT / project).read_text(encoding="utf-8-sig"):
                 errors.append("VPS-09 acceptance projects must target net10.0: " + project)
+    laptop_fixture = "tools/MyDmsVn.LaptopDev.SqlFixture/MyDmsVn.LaptopDev.SqlFixture.csproj"
+    if laptop_fixture not in projects:
+        errors.append("Missing VPS-DEV-01 standalone native SQL fixture project")
+    else:
+        project = (ROOT / laptop_fixture).read_text(encoding="utf-8-sig")
+        if "net10.0-windows" not in project or "ProjectReference" in project or "<Compile " in project:
+            errors.append("VPS-DEV-01 fixture tool must load product artifacts at runtime")
     if len(projects) != args.expected_projects:
         errors.append(
             f"Project count drift: expected {args.expected_projects}; "

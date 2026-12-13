@@ -4,11 +4,11 @@ Authority: [OWN-VPS-13](../decisions/OWN-VPS-13.md). Design: [native laptop work
 
 ## Three distinct levels of evidence
 
-| Level | Acceptance | Documentation baseline |
+| Level | Acceptance | Evidence source |
 | --- | --- | --- |
-| Policy and handoff | Root instructions, decision, build/test entry docs and executable-work plan agree on explicit LaptopNative, Host profile and native SQL ownership | Documentation delivered; review/validation belongs to this PR |
-| Wrapper/provider implementation | Source and meaningful positive/negative checks enforce the contract before side effects; existing CI remains applicable | NOT_IMPLEMENTED; code NOT_STARTED |
-| Real native qualification | Exact Host source and tooling SHAs run the selected bounded scenarios on actual Windows and verified existing native SQL Server | NOT_RUN; no runtime result is inherited from CI or old product trial |
+| Policy and handoff | Root instructions, decision, build/test entry docs and executable-work plan agree on explicit LaptopNative, Host profile and native SQL ownership | Owner decision and source review |
+| Wrapper/provider implementation | Source and meaningful positive/negative checks enforce the contract before side effects; existing CI remains applicable | SQL-free `Test-LaptopDev.ps1`, real publication receipts and required CI |
+| Real native qualification | Exact Host source and tooling SHAs run the selected bounded scenarios on actual Windows and verified existing native SQL Server | `Test-LaptopDevSql.ps1` sidecar and client probe evidence |
 
 Documentation readiness does not mean native workflow completion. Passing process doubles does not prove SQL2017 compatibility; successful Host compilation does not prove native start, TLS, privilege or fixture admission. B is NOT_REQUESTED unless the Owner separately requests a product trial.
 

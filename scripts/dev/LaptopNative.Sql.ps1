@@ -81,9 +81,12 @@ function Get-LaptopNativeComponent($Context, $Publication, [ValidateSet('provide
         if ($exe.ExitCode -ne 0 -or $exe.Output -cne $script:SdkVersion) { Refuse-LaptopNative 'ComponentSdkUnavailable' }
         $build = Join-Path $Publication.Root ($Kind + '-build')
         if (Test-Path -LiteralPath $build) { Refuse-LaptopNative 'IncompleteComponentBuild' }
-        $flags = @('-p:Configuration=Release', '-p:UseAppHost=false', "-p:ArtifactsPath=$build", '-nodeReuse:false')
+        $sourceRoot = if ($Kind -ceq 'provider') { $Context.Tools } else { $Context.Source }
+        $nugetConfig = Resolve-LaptopNativePath (Join-Path $sourceRoot 'NuGet.config')
+        $flags = @('-p:Configuration=Release', '-p:UseAppHost=false', "-p:ArtifactsPath=$build", '-nodeReuse:false',
+            "-p:DirectoryBuildTargetsPath=$(Join-Path $sourceRoot 'Directory.Build.targets')")
         if ($Kind -ceq 'migrator') { $flags += '-p:Vps04Server=true' }
-        $restore = Invoke-LaptopNativeCommand dotnet (@('restore', $project, '--locked-mode') + $flags) $directory 600
+        $restore = Invoke-LaptopNativeCommand dotnet (@('restore', $project, '--locked-mode', '--configfile', $nugetConfig) + $flags) $directory 600
         if ($restore.ExitCode -ne 0) { Refuse-LaptopNative 'ComponentLockedRestoreFailed' }
         $publish = Invoke-LaptopNativeCommand dotnet (@('publish', $project, '-c', 'Release', '-f', $framework, '--no-restore', '-warnaserror', '-o', $root) + $flags) $directory 900
         if ($publish.ExitCode -ne 0) { Refuse-LaptopNative 'ComponentPublishFailed' }
@@ -103,6 +106,7 @@ function Invoke-LaptopNativeSql($Context, $Publication, [string] $ConfigPath, $C
         'Create' { 'provisioningConnectionStringFile'; 'migrationConnectionStringFile' }
         'Migrate' { 'migrationConnectionStringFile'; 'backupVerificationConnectionStringFile' }
         'Seed' { 'migrationConnectionStringFile'; 'actorPasswordFile' }
+        'Verify' { 'migrationConnectionStringFile' }
     }
     foreach ($name in @($required | Where-Object { $_ })) {
         if (-not $Config.PSObject.Properties[$name] -or -not (Test-Path -LiteralPath $Config.$name -PathType Leaf)) {
@@ -131,9 +135,7 @@ function Invoke-LaptopNativeSql($Context, $Publication, [string] $ConfigPath, $C
     $target = if ($ActionTarget) { $ActionTarget } else { $Config.schemaTarget }
     $arguments = @($dll, 'LaptopNative', $Action, (Resolve-LaptopNativePath $ConfigPath), $fixture, $Publication.HostPath,
         $component, $Context.SourceSha, $Context.ToolsSha, [string] $target)
-    $info = New-LaptopTrialProcessStartInfo (Get-LaptopNativeDotNet) $arguments $provider @{}
-    $info.EnvironmentVariables.Remove('CI')
-    $info.EnvironmentVariables.Remove('GITHUB_ACTIONS')
+    $info = New-LaptopNativeProcessInfo (Get-LaptopNativeDotNet) $arguments $provider @{}
     $result = Invoke-LaptopNativeProcess $info 650
     if ($result.ExitCode -ne 0) {
         if ($result.Error -cmatch '^LaptopNative\.[A-Za-z0-9]+$') { throw $result.Error }
@@ -149,7 +151,8 @@ function Write-LaptopNativeFixture($Context, $Publication, $Config, $Verified) {
         purpose = $Config.purpose; schemaTarget = $Config.schemaTarget; fixtureId = $Config.fixtureId
         profile = $Config.fixtureProfile; httpsOrigin = $Config.httpsOrigin
         manifestSha256 = Get-LaptopNativeHash (Join-Path $Context.Tools ('scripts/dev/fixtures/' + $Config.fixtureProfile + '.json'))
-        sql = $Verified.sql; actors = $Verified.actors; catalog = $Verified.catalog
+        sql = $Verified.sql; dualJournalSha256 = $Verified.dualJournalSha256
+        actors = $Verified.actors; catalog = $Verified.catalog
         owner = $Verified.fixture.owner; supportedProbes = $Verified.fixture.supportedProbes; deferredProbes = $Verified.fixture.deferredProbes
     }
     $path = Join-Path $Publication.Root 'fixture.json'

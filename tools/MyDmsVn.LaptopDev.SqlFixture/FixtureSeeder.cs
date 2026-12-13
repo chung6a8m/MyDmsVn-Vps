@@ -18,12 +18,61 @@ internal static class FixtureSeeder
     internal static string Hash(string path) =>
         Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
 
+    internal static void VerifyIntegrationRows(SqlConnection connection, FixtureCatalog fixture, SeedProof proof, ProductSecurity product)
+    {
+        foreach (var actor in fixture.Actors)
+        {
+            using var command = NativeSqlAdmission.Command(connection, """
+                SELECT p.PermissionKey,p.Granted FROM dbo.Users u LEFT JOIN dbo.UserPermissions p ON p.UserId=u.UserId
+                WHERE u.UserId=@id AND u.NormalizedUsername=@name AND u.IsActive=@active
+                  AND NOT EXISTS(SELECT 1 FROM dbo.UserRoles r WHERE r.UserId=u.UserId);
+                """);
+            command.Parameters.Add("@id", SqlDbType.Int).Value = proof.Actors[actor.Name];
+            command.Parameters.Add("@name", SqlDbType.NVarChar, 100).Value = product.Normalize(actor.Name);
+            command.Parameters.Add("@active", SqlDbType.Bit).Value = actor.Active;
+            using var rows = command.ExecuteReader();
+            Check.That(rows.Read(), "SeedActorChanged");
+            var permissions = new HashSet<string>(StringComparer.Ordinal);
+            do
+            {
+                if (!rows.IsDBNull(0))
+                {
+                    Check.That(rows.GetBoolean(1) && permissions.Add(rows.GetString(0)), "SeedActorGrantChanged");
+                }
+            }
+            while (rows.Read());
+            Check.That(permissions.SetEquals(actor.Permissions), "SeedActorGrantChanged");
+        }
+
+        foreach (var (key, table, idColumn, code) in CatalogRows(integration: true))
+        {
+            using var command = NativeSqlAdmission.Command(connection,
+                $"SELECT COUNT(*) FROM dbo.{table} WHERE {idColumn}=@id AND Code=@code AND IsActive=1;");
+            command.Parameters.Add("@id", SqlDbType.Int).Value = proof.Catalog[key];
+            command.Parameters.Add("@code", SqlDbType.NVarChar, 32).Value = code;
+            Check.That(Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1, "SeedCatalogChanged");
+        }
+    }
+
+    private static IEnumerable<(string Key, string Table, string Id, string Code)> CatalogRows(bool integration)
+    {
+        yield return ("customerId", "Customers", "CustomerId", "DEV-CUST");
+        yield return ("warehouseId", "Warehouses", "WarehouseId", "DEV-WH");
+        yield return ("employeeId", "Employees", "EmployeeId", "DEV-EMP");
+        yield return ("productId", "Products", "ProductId", "DEV-PROD");
+        if (integration)
+        {
+            yield return ("fractionalWarehouseAId", "Warehouses", "WarehouseId", "DEV-WH-A");
+            yield return ("fractionalWarehouseBId", "Warehouses", "WarehouseId", "DEV-WH-B");
+        }
+    }
+
     internal static SeedProof Seed(SqlConnection connection, NativeConfig config, FixtureCatalog fixture, string fixturePath,
         string grantsRoot, ProductSecurity product, string runtimeLogin, string migrationLogin, string? oracleLogin)
     {
         var secrets = JsonSerializer.Deserialize<Dictionary<string, string>>(PrivateFile.Read(config.ActorPasswordFile));
-        Check.That(secrets != null && secrets.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(fixture.Actors.Select(a => a.Name)) &&
-            secrets.Values.Distinct(StringComparer.Ordinal).Count() == fixture.Actors.Length, "SyntheticActorCredentialsInvalid");
+        Check.That(secrets != null && secrets.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(fixture.Actors.Select(a => a.Name)),
+            "SyntheticActorCredentialsInvalid");
         Check.That(NativeSqlAdmission.ReadProperty(connection, NativeSqlAdmission.SeedProperty) == null, "AlreadySeeded");
         var actorsWithCredentials = fixture.Actors.Select(actor =>
             (Actor: actor, Credentials: product.PrepareActor(actor.Name, secrets![actor.Name]))).ToArray();
@@ -111,18 +160,7 @@ internal static class FixtureSeeder
             return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
-        var catalog = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["customerId"] = NewId("Customers", "CustomerId", "DEV-CUST", "Synthetic Customer"),
-            ["warehouseId"] = NewId("Warehouses", "WarehouseId", "DEV-WH", "Synthetic Warehouse"),
-            ["employeeId"] = NewId("Employees", "EmployeeId", "DEV-EMP", "Synthetic Employee"),
-            ["productId"] = NewId("Products", "ProductId", "DEV-PROD", "Synthetic Product")
-        };
-        if (integration)
-        {
-            catalog.Add("fractionalWarehouseAId", NewId("Warehouses", "WarehouseId", "DEV-WH-A", "Synthetic Warehouse A"));
-            catalog.Add("fractionalWarehouseBId", NewId("Warehouses", "WarehouseId", "DEV-WH-B", "Synthetic Warehouse B"));
-        }
-        return catalog;
+        return CatalogRows(integration).ToDictionary(row => row.Key,
+            row => NewId(row.Table, row.Id, row.Code, "Synthetic " + row.Code), StringComparer.Ordinal);
     }
 }

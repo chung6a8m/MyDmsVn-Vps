@@ -37,6 +37,13 @@ function Read-LaptopNativeTls($Config) {
     if ($inventory.ExitCode -ne 0) { Refuse-LaptopNative 'RuntimeInventoryUnavailable' }
     try { Assert-LaptopTrialRuntimeInventory @($inventory.Output -split '\r?\n') }
     catch { Refuse-LaptopNative 'Net10RuntimesRequired' }
+    foreach ($framework in @('Microsoft.NETCore.App', 'Microsoft.AspNetCore.App')) {
+        $pattern = '^' + [regex]::Escape($framework) + ' (10\.0\.[0-9]+) \['
+        $versions = @($inventory.Output -split '\r?\n' | ForEach-Object {
+            if ($_ -cmatch $pattern) { [version] $Matches[1] }
+        } | Where-Object { $_ -ge [version] '10.0.16' })
+        if ($versions.Count -eq 0) { Refuse-LaptopNative 'ServicedNet10RuntimesRequired' }
+    }
     $password = Read-LaptopNativeSecret $Config.certificatePasswordFile
     try {
         $bytes = Read-LaptopTrialServerCertificate ([pscustomobject] @{
@@ -133,6 +140,13 @@ function Assert-LaptopNativeDatabaseOffline($Config) {
 }
 
 function Assert-LaptopNativePortAvailable([Uri] $Origin) {
+    $trialRoot = Resolve-LaptopNativePath (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MyDmsVn-Vps/LaptopTrialOrigins')
+    foreach ($name in @('localhost', '127.0.0.1')) {
+        $trialOrigin = ([Uri] ('https://' + $name + ':' + $Origin.Port)).GetLeftPart([UriPartial]::Authority)
+        if (Test-Path -LiteralPath (Join-Path $trialRoot ((Get-LaptopNativeTextHash $trialOrigin) + '.bin'))) {
+            Refuse-LaptopNative 'TrialOriginAlreadyReserved'
+        }
+    }
     $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
     if (@($listeners | Where-Object Port -eq $Origin.Port).Count) { Refuse-LaptopNative 'OriginPortOccupied' }
 }
@@ -190,7 +204,8 @@ function Assert-LaptopNativePreparation($Config, $Publication, $Fixture, $Sql) {
         $prepared.status -cne 'VERIFIED' -or $prepared.publicationSha256 -cne $Publication.Hash -or
         $prepared.purpose -cne $Config.purpose -or $prepared.profile -cne $Config.fixtureProfile -or
         $prepared.fixtureId -cne $Config.fixtureId -or $prepared.schemaTarget -ne $Config.schemaTarget -or
-        $prepared.httpsOrigin -cne $Config.httpsOrigin -or $Sql.status -cne 'VERIFIED') { Refuse-LaptopNative 'FixtureBindingMismatch' }
+        $prepared.httpsOrigin -cne $Config.httpsOrigin -or $Sql.status -cne 'VERIFIED' -or
+        $prepared.dualJournalSha256 -cne $Sql.dualJournalSha256) { Refuse-LaptopNative 'FixtureBindingMismatch' }
     foreach ($field in @('id', 'created', 'epoch', 'seedSha256', 'originalSource', 'originalProfile')) {
         if ([string] $prepared.sql.$field -cne [string] $Sql.sql.$field) { Refuse-LaptopNative 'FixtureBindingMismatch' }
     }
@@ -232,6 +247,8 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
             $observed = Find-LaptopNativeHost $state
         }
         if ($null -ne $observed) {
+            Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit')
+            Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit/security.jsonl')
             if ($state.launch.publicationSha256 -cne $publication.Hash -or $state.launch.fixtureSha256 -cne $fixture.Hash) {
                 Refuse-LaptopNative 'StopPreviousHostFirst'
             }
@@ -285,9 +302,7 @@ function Start-LaptopNativeHost($Context, [string] $ConfigPath) {
             }
             Save-LaptopNativeState $state
             $settings = New-LaptopNativeHostSettings $config $state $fixture.Receipt $pfx $tls.Password $connection
-            $info = New-LaptopTrialProcessStartInfo $exe @('--LaptopNativeLaunchId=' + $state.launch.token) $publication.HostPath $settings
-            $info.EnvironmentVariables.Remove('CI')
-            $info.EnvironmentVariables.Remove('GITHUB_ACTIONS')
+            $info = New-LaptopNativeProcessInfo $exe @('--LaptopNativeLaunchId=' + $state.launch.token) $publication.HostPath $settings
             $info.CreateNoWindow = $true
             $created = [Diagnostics.Process]::Start($info)
             [void] $created.Handle

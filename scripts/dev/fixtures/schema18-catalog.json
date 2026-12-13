@@ -29,9 +29,13 @@
       "name": "vps106a_ci_write",
       "active": true,
       "permissions": [
+        "Catalog.Products.Read",
         "Catalog.Products.Write",
+        "Catalog.Warehouses.Read",
         "Catalog.Warehouses.Write",
+        "Catalog.Employees.Read",
         "Catalog.Employees.Write",
+        "Catalog.Customers.Read",
         "Catalog.Customers.Write"
       ]
     },
@@ -63,6 +67,7 @@
     "AD-04A regular paired receipt and recovery"
   ],
   "deferredProbes": [
+    "AD-03A/B permission revocation administration",
     "CI fault injection"
   ]
 }

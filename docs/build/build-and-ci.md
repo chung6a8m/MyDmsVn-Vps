@@ -75,28 +75,18 @@ The 2026-12-13 Owner request selects `LaptopWinX64` for local Release publicatio
 
 Default is the existing invocation without a publish profile, not a `Default.pubxml` file. CI keeps its publish commands, including `UseAppHost=false` where already specified, and its check names. Native SDK setup/assertions move together to `10.0.405`; retained check names that contain `10.0.404` are historical identifiers, not the installed SDK. Root SDK 8 and Desktop `net48` remain on their existing build path. Historical evidence naming the older SDK is preserved.
 
-For a laptop Release, start at the repository root in PowerShell; the commands enter the Host directory to select its SDK:
+For a Host-only laptop Release, run the [native wrapper](../../scripts/dev/Publish-LaptopHost.ps1) from the tooling checkout in PowerShell. For a client pin, supply its verified backend checkout and full source SHA separately from the tooling SHA.
 
 ```powershell
-Push-Location .\src\MyDmsVn.Server.AspNetCoreHost
-try {
-    dotnet --version # Must report 10.0.405.
-    dotnet restore MyDmsVn.Server.AspNetCoreHost.csproj `
-        -p:Configuration=Release -p:Vps04Server=true -p:Vps06bMediator=true `
-        -p:RuntimeIdentifier=win-x64 -p:SelfContained=false `
-        -p:PublishProfile=LaptopWinX64 --locked-mode
-    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.RestoreFailed' }
-    dotnet publish MyDmsVn.Server.AspNetCoreHost.csproj `
-        -c Release -f net10.0 -p:Vps04Server=true -p:Vps06bMediator=true `
-        -p:RuntimeIdentifier=win-x64 -p:SelfContained=false `
-        -p:PublishProfile=LaptopWinX64 --no-restore -warnaserror
-    if ($LASTEXITCODE -ne 0) { throw 'LaptopWinX64.PublishFailed' }
-} finally { Pop-Location }
+$sha = git rev-parse HEAD
+.\scripts\dev\Publish-LaptopHost.ps1 -ExecutionMode LaptopNative `
+    -SourcePath (Get-Location).Path -SourceSha $sha -ToolsSha $sha `
+    -OutputPath C:\artifacts\mydmsvn-native
 ```
 
-The default output is `bin/Release/net10.0/win-x64/publish/` under the Host project. The SDK emits the Windows apphost and the runtime-specific dependency assets without bundling the .NET shared runtime. This reduces the payload relative to a self-contained publication; the actual size depends on the selected graph and output. It does not establish a Windows runtime, SQL or GUI test result.
+The output directory must be new. Its `host/` contains the Windows x64 apphost and its framework-dependent payload. Keep `publication.json`, its owner-protected seal and `laptop-verification.json` with the directory for admission and evidence.
 
-The profile rejects Debug, a different RID, or `SelfContained=true` when imported. A caller that omits the profile does not execute that guard; VPS-DEV-01 therefore requires an independent marked-laptop publication guard plus effective profile/import/lock and artifact evidence. This obligation also applies to publication initiated by the client repository at its exact backend pin. Do not combine a Default restore with `LaptopWinX64 --no-restore` publication. Each profile needs its own matching restore because the shared `obj/project.assets.json` represents the most recently restored graph. The dedicated laptop lock prevents that RID restore from rewriting the Default/CI lock. For hosted CI or separately authorized non-laptop publication, Default means omitting `PublishProfile`, running the existing locked restore and then the existing command. This is not a fallback for laptop Host Release publication. Ordinary laptop build/test work still uses its documented non-publication graph. Test commands retain their current graph and flags.
+The wrapper evaluates the effective profile/import/lock and uses SDK `10.0.405` for matching locked restore and publish. The wrapper sets the Host RID explicitly and imports a tooling target that keeps referenced libraries on their RID-free locks. It isolates intermediates in the output directory and hashes the restored Host graph and artifacts. The Host guard rejects marked commands that omit or contradict the profile. For older source pins without the guard, the wrapper enforces the same profile without modifying pinned source. Ordinary builds, tests and hosted CI keep their existing graph and flags.
 
 ### SDK and cryptography servicing
 

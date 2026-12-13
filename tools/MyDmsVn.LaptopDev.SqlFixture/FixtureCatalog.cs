@@ -82,16 +82,19 @@ internal sealed class ProductSecurity
             "SyntheticPasswordRejected");
         var constructor = _hasher.GetConstructor(new[] { typeof(int) })!;
         var hasher = constructor.Invoke(new[] { constructor.GetParameters()[0].DefaultValue });
-        return ((string)_normalizer.GetMethod("Normalize")!.Invoke(null, new object[] { name })!,
+        return (Normalize(name),
             (string)_hasher.GetMethod("Hash")!.Invoke(hasher, new object[] { password })!,
             (string)_hasher.GetProperty("Algorithm")!.GetValue(hasher)!);
     }
+
+    internal string Normalize(string name) =>
+        (string)_normalizer.GetMethod("Normalize")!.Invoke(null, new object[] { name })!;
 
     internal void CheckSchema(string connection, int schema)
     {
         bool versioned = schema >= 18;
         bool latest = schema == 23;
-        var validator = Activator.CreateInstance(_schema, connection, true, versioned, versioned, versioned,
+        var validator = Activator.CreateInstance(_schema, connection, versioned, versioned, versioned, versioned,
             latest, latest, latest, latest, latest)!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var task = (Task)_schema.GetMethod("CheckAsync")!.Invoke(validator, new object[] { timeout.Token })!;

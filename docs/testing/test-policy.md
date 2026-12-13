@@ -16,6 +16,8 @@ Role labels identify responsibilities that a solo developer may perform. Source 
 
 SQL-backed laptop scenarios use the configured existing native instance. Docker/Compose/WSL/Testcontainers, container probes and fallback are prohibited. Missing prerequisites mean NOT_RUN for the affected scenario. Native fixture tooling must preserve TLS, least privilege, exact-source migration and CI-only admission; never simulate GitHub CI markers to use a CI seeder. Durable Dev, synthetic Integration and B databases remain separate.
 
+Use `powershell.exe -NoProfile -File scripts/tests/Test-LaptopDev.ps1 -Group All` for SQL-free admission, publication-guard, config and process/receipt checks. [Test-LaptopDevSql](../../scripts/tests/Test-LaptopDevSql.ps1) is an explicit native A smoke that creates one documented new Integration fixture, verifies its backup, runs the pinned migrator and retains the seeded database. Follow the [native runbook](../development/laptop-native.md#bounded-sql-smoke) before invoking it.
+
 The [VPS-DEV-01 matrix](vps-dev-01-acceptance.md) requires distinct policy review, wrapper negative checks and bounded actual Windows/native SQL evidence. Documentation readiness, build-only tests, process doubles and old SQL2022 CI do not establish native SQL2017 execution. Record source SHA, tools SHA, effective profile/RID/lock, fixture compatibility and observed SQL engine/schema. Unsupported fault scenarios are NOT_RUN; do not automatically replay the full AD-11 suite without impact. Existing CI scopes and B NOT_REQUESTED are unchanged.
 
 ## Non-negotiable evidence rule

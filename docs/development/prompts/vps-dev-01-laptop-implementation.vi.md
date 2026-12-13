@@ -1,6 +1,6 @@
 # Prompt giao Codex laptop — VPS-DEV-01
 
-Tài liệu này giao việc **triển khai code tiếp theo**. PR đang chứa tài liệu không chứng minh wrapper hoặc fixture native đã tồn tại. Trạng thái thật nằm tại [roadmap](../../roadmap/README.md#vps-dev-01--native-laptop-development).
+Đây là handoff từ lúc duyệt thiết kế. Xem [roadmap](../../roadmap/README.md#vps-dev-01--native-laptop-development) để biết phần đã triển khai và phần còn cần kiểm chứng, và [runbook hiện hành](../laptop-native.md) để lấy lệnh sử dụng.
 
 Owner có thể dán nguyên phần dưới vào Codex đang chạy trên laptop, trong checkout `MyDmsVn-Vps`:
 
