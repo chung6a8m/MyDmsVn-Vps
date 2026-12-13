@@ -4,6 +4,8 @@ $script:ToolsRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $script:HostName = 'MyDmsVn.Server.AspNetCoreHost'
 $script:SdkVersion = '10.0.405'
 Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'laptop-trial/LaptopTrial.Runtime.psm1') -DisableNameChecking
+. (Join-Path $PSScriptRoot 'LaptopNative.Sql.ps1')
+. (Join-Path $PSScriptRoot 'LaptopNative.Lifecycle.ps1')
 
 function Refuse-LaptopNative([string] $Code) { throw [InvalidOperationException]::new('LaptopNative.' + $Code) }
 
@@ -211,7 +213,7 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
         'expectedSqlDatabaseName','expectedSqlProductMajorVersion','expectedSqlEdition','sqlConnectionStringFile',
         'httpsOrigin','certificatePath','certificatePasswordFile','stateRoot','schemaTarget','fixtureProfile','fixtureId')
     $optional = @('migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile',
-        'backupPath','maintenanceAcknowledgement','actorPasswordFile')
+        'backupVerificationConnectionStringFile','backupPath','maintenanceAcknowledgement','actorPasswordFile')
     $names = $Config.PSObject.Properties.Name
     if (@($required | Where-Object { $_ -cnotin $names }).Count -or
         @($names | Where-Object { $_ -cnotin ($required + $optional) }).Count) { Refuse-LaptopNative 'ConfigFieldsInvalid' }
@@ -227,22 +229,18 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
     if ($Config.expectedSqlServerName -isnot [string] -or $Config.expectedSqlServerName -notmatch '\A[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}\z') {
         Refuse-LaptopNative 'SqlServerIdentityRequired'
     }
-    $fixture = switch -CaseSensitive ($Config.purpose) {
-        'Development' { if ($Config.schemaTarget -eq 23) { 'development-schema23' } }
-        'Integration' {
-            switch ($Config.schemaTarget) { 13 { 'schema13-live' }; 18 { 'schema18-catalog' }; 23 { 'schema23-security' } }
-        }
-    }
     if (($Config.schemaTarget -isnot [int] -and $Config.schemaTarget -isnot [long]) -or
-        -not $fixture -or $Config.fixtureProfile -cne $fixture -or $Config.fixtureId -cnotmatch '\A[a-f0-9]{32}\z') {
+        $Config.fixtureId -cnotmatch '\A[a-f0-9]{32}\z') {
         Refuse-LaptopNative 'FixtureSelectionInvalid'
     }
+    Assert-LaptopNativeFixtureSelection $Config.purpose $Config.schemaTarget $Config.fixtureProfile
     $prefix = if ($Config.purpose -ceq 'Integration') { 'MyDmsVn_LaptopIT_' } else { 'MyDmsVn_LaptopDev_' }
     if ($Config.expectedSqlDatabaseName -cne ($prefix + $Config.fixtureId)) { Refuse-LaptopNative 'DatabasePurposeMismatch' }
     if ($Config.httpsOrigin -cnotmatch '\Ahttps://(?:localhost|127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}\z' -or
         -not [Uri]::IsWellFormedUriString($Config.httpsOrigin, [UriKind]::Absolute)) { Refuse-LaptopNative 'LoopbackHttpsRequired' }
     foreach ($field in @('stateRoot','certificatePath','certificatePasswordFile','sqlConnectionStringFile',
-        'migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile','actorPasswordFile')) {
+        'migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile',
+        'backupVerificationConnectionStringFile','actorPasswordFile')) {
         if ($field -cin $names) {
             if ($Config.$field -isnot [string]) { Refuse-LaptopNative 'PrivateConfigInvalid' }
             Assert-LaptopNativeSeparate (Resolve-LaptopNativePath $Config.$field) $Roots
@@ -250,16 +248,42 @@ function Assert-LaptopNativeConfig($Config, [string] $SourceSha, [string] $Tools
     }
     $state = Resolve-LaptopNativePath $Config.stateRoot
     foreach ($field in @('certificatePath','certificatePasswordFile','sqlConnectionStringFile',
-        'migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile','actorPasswordFile')) {
+        'migrationConnectionStringFile','oracleConnectionStringFile','provisioningConnectionStringFile',
+        'backupVerificationConnectionStringFile','actorPasswordFile')) {
         if ($field -cin $names) { Assert-LaptopNativeSeparate (Resolve-LaptopNativePath $Config.$field) @($state) }
     }
 }
 
-function Invoke-LaptopNativePreflight($Context, [string] $Scope, [string] $ConfigPath) {
+function Invoke-LaptopNativePreflight($Context, [string] $Scope, [string] $ConfigPath, [string] $PublicationPath) {
     if (Test-Path -LiteralPath $Context.Output) { Refuse-LaptopNative 'OutputAlreadyExists' }
+    $sql = $null
     if ($Scope -ceq 'Integration') {
-        $config = Read-LaptopNativeConfig $ConfigPath $Context.SourceSha $Context.ToolsSha @($Context.Source, $Context.Tools, $Context.Output)
-        Refuse-LaptopNative 'NativeSqlProviderUnavailable'
+        if (-not $PublicationPath) { Refuse-LaptopNative 'PublicationPathRequired' }
+        $publicationRoot = Resolve-LaptopNativePath $PublicationPath
+        Assert-LaptopNativeSeparate $publicationRoot @($Context.Source, $Context.Tools, $Context.Output)
+        $config = Read-LaptopNativeConfig $ConfigPath $Context.SourceSha $Context.ToolsSha @($Context.Source, $Context.Tools, $Context.Output, $publicationRoot)
+        $null = Read-LaptopNativeTls $config
+        $database = New-LaptopNativeLock Database (Get-LaptopNativeDatabaseKey $config)
+        $publicationLock = $null
+        try {
+            $publicationLock = New-LaptopNativeLock Output $publicationRoot
+            $publication = Read-LaptopNativePublication $publicationRoot $Context.SourceSha $Context.ToolsSha
+            $fixture = Read-LaptopNativeFixture $publication
+            $verified = Invoke-LaptopNativeSql $Context $publication $ConfigPath $config AdmitRuntime
+            Assert-LaptopNativePreparation $config $publication $fixture $verified
+            $state = Read-LaptopNativeState (Resolve-LaptopNativePath $config.stateRoot)
+            if ($null -ne $state) {
+                Assert-LaptopNativeStateBinding $state (Get-LaptopNativeBinding $config $verified.sql)
+                if ($state.auditInitialized) {
+                    Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit')
+                    Assert-LaptopTrialPrivatePath (Join-Path $state.stateRoot 'audit/security.jsonl')
+                }
+            }
+            $sql = $verified.sql
+        } finally {
+            if ($null -ne $publicationLock) { $publicationLock.ReleaseMutex(); $publicationLock.Dispose() }
+            $database.ReleaseMutex(); $database.Dispose()
+        }
     }
     $mutex = New-LaptopNativeLock Output $Context.Output
     try {
@@ -269,6 +293,7 @@ function Invoke-LaptopNativePreflight($Context, [string] $Scope, [string] $Confi
             backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha
             windows = [Environment]::OSVersion.VersionString; sdk = $Context.Sdk
             profileSha256 = Get-LaptopNativeHash $Context.Profile; lockSha256 = Get-LaptopNativeHash $Context.Lock
+            sql = $sql
         }
         Write-LaptopNativeReceipt (Join-Path $Context.Output 'environment.json') $receipt
         return $receipt
@@ -404,10 +429,11 @@ function Invoke-LaptopNativePublish($Context) {
         }
         $manifestPath = Join-Path $Context.Output 'publication.json'
         Write-LaptopNativeReceipt $manifestPath $manifest
+        $publicationHash = Get-LaptopNativeHash $manifestPath
         $verification = [ordered] @{
             schemaVersion = 1; executionMode = 'LaptopNative'; backendSourceSha = $Context.SourceSha; toolsSha = $Context.ToolsSha
             windows = [Environment]::OSVersion.VersionString; sdk = $Context.Sdk; effectiveProfile = $manifest.profile
-            profileSha256 = $profileHash; lockSha256 = $lockHash; publicationSha256 = Get-LaptopNativeHash $manifestPath
+            profileSha256 = $profileHash; lockSha256 = $lockHash; publicationSha256 = $publicationHash
             configuration = $manifest.configuration; rid = $manifest.rid; selfContained = $false; artifacts = $files
             checks = @(
                 @{ scenario = 'HostLockedRestore'; status = 'PASS'; exitCode = $restore.ExitCode }
@@ -417,6 +443,9 @@ function Invoke-LaptopNativePublish($Context) {
             )
         }
         Write-LaptopNativeReceipt (Join-Path $Context.Output 'laptop-verification.json') $verification
+        Write-LaptopTrialProtectedJson (Join-Path $Context.Output 'publication.bin') @{
+            sha256 = $publicationHash; outputPath = $Context.Output
+        } -CreateOnly
         return $manifest
     } finally {
         if ($null -ne $outputLock) { $outputLock.ReleaseMutex(); $outputLock.Dispose() }
@@ -424,4 +453,6 @@ function Invoke-LaptopNativePublish($Context) {
     }
 }
 
-Export-ModuleMember -Function Assert-LaptopNativeMode, Get-LaptopNativeContext, Invoke-LaptopNativePreflight, Invoke-LaptopNativePublish, Refuse-LaptopNative
+Export-ModuleMember -Function Assert-LaptopNativeMode, Get-LaptopNativeContext, Invoke-LaptopNativePreflight,
+    Invoke-LaptopNativePublish, Assert-LaptopNativeFixtureSelection, Invoke-LaptopNativeDatabaseAction,
+    Start-LaptopNativeHost, Stop-LaptopNativeHost, Refuse-LaptopNative

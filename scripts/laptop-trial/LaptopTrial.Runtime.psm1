@@ -1,4 +1,4 @@
-# Runtime-only Windows launcher. Database preparation is a separate, explicit operator action.
+﻿# Runtime-only Windows launcher. Database preparation is a separate, explicit operator action.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell does not eagerly load the framework assembly containing DPAPI.
@@ -789,4 +789,5 @@ function Test-LaptopTrial([string] $PackageRoot, [string] $StateRoot, [switch] $
     Invoke-LaptopTrialStateAction $StateRoot { param($canonicalRoot) Test-LaptopTrialCore $PackageRoot $canonicalRoot -DesktopSmoke:$DesktopSmoke }
 }
 
-Export-ModuleMember -Function Test-LaptopTrialPackage,Assert-LaptopTrialConfiguration,Assert-LaptopTrialRuntimeInventory,New-LaptopTrialProcessStartInfo,Test-LaptopTrialProcessIdentity,Assert-LaptopTrialBindingMatch,Assert-LaptopTrialListenerOwner,New-LaptopTrialPrivateDirectory,Assert-LaptopTrialPrivatePath,Write-LaptopTrialProtectedJson,Read-LaptopTrialProtectedJson,Stop-LaptopTrialOwnedProcesses,Initialize-LaptopTrial,Start-LaptopTrial,Stop-LaptopTrial,Test-LaptopTrial
+Export-ModuleMember -Function Test-LaptopTrialPackage,Assert-LaptopTrialConfiguration,Assert-LaptopTrialRuntimeInventory,New-LaptopTrialProcessStartInfo,Test-LaptopTrialProcessIdentity,Assert-LaptopTrialBindingMatch,Assert-LaptopTrialListenerOwner,New-LaptopTrialPrivateDirectory,Assert-LaptopTrialPrivatePath,Write-LaptopTrialProtectedJson,Read-LaptopTrialProtectedJson,Stop-LaptopTrialOwnedProcesses,Initialize-LaptopTrial,Start-LaptopTrial,Stop-LaptopTrial,Test-LaptopTrial,
+    Read-LaptopTrialServerCertificate,Write-LaptopTrialPrivateBytes,Get-LaptopTrialObservedProcess,Get-LaptopTrialOwnedProcess,Stop-LaptopTrialCreatedProcess

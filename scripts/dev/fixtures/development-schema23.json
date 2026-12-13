@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "profile": "development-schema23",
+  "purpose": "Development",
+  "schemaTarget": 23,
+  "owner": "laptop_dev_owner",
+  "actors": [
+    {
+      "name": "laptop_dev_owner",
+      "active": true,
+      "permissions": []
+    }
+  ],
+  "oracleTables": [],
+  "supportedProbes": [
+    "DevelopmentLoginAndRead"
+  ],
+  "deferredProbes": []
+}

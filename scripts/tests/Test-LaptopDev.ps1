@@ -71,5 +71,65 @@ if ($Group -in @('Publication', 'All')) {
     } $project ${function:Check} ${function:Refuses} $output
 }
 
+if ($Group -in @('Fixtures', 'All')) {
+    $initialize = Join-Path $repo 'scripts/dev/Initialize-LaptopDatabase.ps1'
+    Check (Test-Path -LiteralPath $initialize -PathType Leaf) 'native initialization entry exists'
+    Refuses { & $initialize @inputArgs -ExecutionMode LaptopNative -Purpose Integration -SchemaTarget 17 -FixtureProfile schema17 -Action Create } 'FixtureSelectionInvalid'
+    Refuses { & $initialize @inputArgs -ExecutionMode LaptopNative -Purpose Integration -SchemaTarget 23 -FixtureProfile development-schema23 -Action Seed } 'FixtureSelectionInvalid'
+    Refuses { & $initialize @inputArgs -ExecutionMode LaptopNative -Purpose Integration -SchemaTarget 23 -FixtureProfile schema23-security -Action Create } 'PrivateConfigRequired'
+    & $runtime {
+        param($root, $check, $refuses)
+        $config = Get-Content -Raw -LiteralPath (Join-Path $root 'scripts/dev/laptop-native.example.json') | ConvertFrom-Json
+        $sha = 'c' * 40
+        $config.backendSourceSha = $sha
+        $config.toolsSha = $sha
+        $config.expectedSqlServerName = 'test.example'
+        $config.fixtureId = 'a' * 32
+        $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopIT_' + $config.fixtureId
+        $config.stateRoot = Join-Path $env:TEMP ('test-state-' + $config.fixtureId)
+        Assert-LaptopNativeConfig $config $sha $sha @($root)
+        & $check $true 'explicit owned SQL2017 scenario passes offline configuration admission'
+        $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopTrial'
+        & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'DatabasePurposeMismatch'
+        $config.expectedSqlDatabaseName = 'MyDmsVn_LaptopIT_' + $config.fixtureId
+        $config.expectedSqlProductMajorVersion = 16
+        & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'Sql2017DeveloperRequired'
+        $config.expectedSqlProductMajorVersion = 14
+        $config.httpsOrigin = 'http://localhost:50443'
+        & $refuses { Assert-LaptopNativeConfig $config $sha $sha @($root) } 'LoopbackHttpsRequired'
+    } $repo ${function:Check} ${function:Refuses}
+    Check (-not (Test-Path -LiteralPath $output)) 'fixture refusals left no output'
+}
+
+if ($Group -in @('Lifecycle', 'All')) {
+    $start = Join-Path $repo 'scripts/dev/Start-LaptopBackend.ps1'
+    $stop = Join-Path $repo 'scripts/dev/Stop-LaptopBackend.ps1'
+    Check ((Test-Path -LiteralPath $start) -and (Test-Path -LiteralPath $stop)) 'native lifecycle entry points exist'
+    Refuses { & $start @inputArgs -ExecutionMode LaptopNative } 'PrivateConfigRequired'
+    Refuses { & $stop -ExecutionMode LaptopNative -SourceSha $source -ToolsSha $source -OutputPath $output } 'PrivateConfigRequired'
+    $marker = [Guid]::NewGuid().ToString('N')
+    & $runtime {
+        param($check, $refuses, $id, $scratch)
+        $self = Get-LaptopTrialObservedProcess $PID ('a' * 64)
+        try {
+            & $refuses { Assert-LaptopNativeLaunchMatch @{ path = $self.executablePath; token = $id; notBeforeTicks = '0' } $self } 'ForeignHostProcess'
+            & $check (-not $self.process.HasExited) 'foreign process remains alive'
+        } finally { $self.process.Dispose() }
+        New-LaptopNativeOutput $scratch
+        $manifest = Join-Path $scratch 'publication.json'
+        $seal = Join-Path $scratch 'publication.bin'
+        try {
+            Write-LaptopNativeReceipt $manifest @{ source = $id }
+            Write-LaptopTrialProtectedJson $seal @{ sha256 = Get-LaptopNativeHash $manifest; outputPath = $scratch } -CreateOnly
+            [IO.File]::AppendAllText($manifest, ' ')
+            & $refuses { Read-LaptopNativePublication $scratch ('a' * 40) ('b' * 40) } 'PublicationSealMismatch'
+        } finally {
+            [IO.File]::Delete($manifest)
+            [IO.File]::Delete($seal)
+            [IO.Directory]::Delete($scratch)
+        }
+    } ${function:Check} ${function:Refuses} $marker $output
+}
+
 if ($script:passed -eq 0) { throw "No tests executed for $Group." }
 Write-Output "LaptopNative $Group passed=$script:passed failed=0 skipped=0"

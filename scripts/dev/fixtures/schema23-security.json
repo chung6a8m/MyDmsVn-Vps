@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "profile": "schema23-security",
+  "purpose": "Integration",
+  "schemaTarget": 23,
+  "owner": "vps04a_ci_writer",
+  "actors": [
+    {
+      "name": "vps04a_ci_writer",
+      "active": true,
+      "permissions": []
+    },
+    {
+      "name": "vps04a_ci_denied",
+      "active": true,
+      "permissions": []
+    },
+    {
+      "name": "vps106a_ci_read",
+      "active": true,
+      "permissions": [
+        "Catalog.Products.Read",
+        "Catalog.Warehouses.Read",
+        "Catalog.Employees.Read",
+        "Catalog.Customers.Read"
+      ]
+    },
+    {
+      "name": "vps106a_ci_write",
+      "active": true,
+      "permissions": [
+        "Catalog.Products.Write",
+        "Catalog.Warehouses.Write",
+        "Catalog.Employees.Write",
+        "Catalog.Customers.Write"
+      ]
+    },
+    {
+      "name": "vps106a_ci_inactive",
+      "active": false,
+      "permissions": []
+    },
+    {
+      "name": "vps106b_ci_read",
+      "active": true,
+      "permissions": [
+        "Security.Permissions.Read"
+      ]
+    },
+    {
+      "name": "vps106b_ci_role",
+      "active": true,
+      "permissions": [
+        "Security.Roles.Manage"
+      ]
+    },
+    {
+      "name": "vps106b_ci_user",
+      "active": true,
+      "permissions": [
+        "Security.Users.Manage"
+      ]
+    },
+    {
+      "name": "vps106b_ci_subject",
+      "active": true,
+      "permissions": []
+    }
+  ],
+  "oracleTables": [
+    "Products",
+    "Warehouses",
+    "Employees",
+    "Customers",
+    "SalesReceipts",
+    "SalesReceiptLines",
+    "MasterWriteJournal",
+    "MasterWriteTerminalAudit",
+    "Users",
+    "Roles",
+    "UserRoles",
+    "UserPermissions",
+    "RolePermissions",
+    "SecurityAuditEvents",
+    "MasterWriteSecurityResult"
+  ],
+  "supportedProbes": [
+    "AD-08 normal Security read and dispatch/recover"
+  ],
+  "deferredProbes": [
+    "AD-08 fixture revoke/race administration",
+    "AD-11 full candidate replay",
+    "CI fault injection"
+  ]
+}

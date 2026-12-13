@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "profile": "schema13-live",
+  "purpose": "Integration",
+  "schemaTarget": 13,
+  "owner": "vps04a_ci_writer",
+  "actors": [
+    {
+      "name": "vps04a_ci_writer",
+      "active": true,
+      "permissions": []
+    },
+    {
+      "name": "vps04a_ci_denied",
+      "active": true,
+      "permissions": []
+    }
+  ],
+  "oracleTables": [
+    "Products",
+    "Warehouses",
+    "Employees",
+    "Customers",
+    "SalesReceipts",
+    "SalesReceiptLines",
+    "GoodsReceipts",
+    "GoodsReceiptLines",
+    "StockLedger",
+    "StockValuationEntries",
+    "StockBalances",
+    "WebAuthSessions",
+    "WebOperationJournal"
+  ],
+  "supportedProbes": [
+    "AD-02A normal login/sales",
+    "AD-02B schema13 normal sales",
+    "AD-05B inventory after stock is posted through the API"
+  ],
+  "deferredProbes": [
+    "AD-02B cross-schema or WEB6 upgrade cases",
+    "CI fault injection"
+  ]
+}
