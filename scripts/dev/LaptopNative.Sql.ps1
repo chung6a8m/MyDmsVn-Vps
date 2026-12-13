@@ -21,11 +21,19 @@ function Read-LaptopNativeSecret([string] $Path) {
 }
 
 function Assert-LaptopNativeInventory([string] $Root, [object[]] $Expected) {
-    $actual = @(Get-LaptopNativeInventory $Root | Sort-Object path)
+    $actual = @(Get-LaptopNativeInventory $Root)
     if ($actual.Count -eq 0 -or $actual.Count -ne $Expected.Count) { Refuse-LaptopNative 'ArtifactInventoryMismatch' }
-    for ($i = 0; $i -lt $actual.Count; $i++) {
-        if ($actual[$i].path -cne $Expected[$i].path -or $actual[$i].bytes -ne $Expected[$i].bytes -or
-            $actual[$i].sha256 -cne $Expected[$i].sha256) { Refuse-LaptopNative 'ArtifactInventoryMismatch' }
+    $indexed = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    foreach ($file in $Expected) {
+        if ($indexed.ContainsKey($file.path)) { Refuse-LaptopNative 'ArtifactInventoryMismatch' }
+        $indexed.Add($file.path, $file)
+    }
+    foreach ($file in $actual) {
+        if (-not $indexed.ContainsKey($file.path)) { Refuse-LaptopNative 'ArtifactInventoryMismatch' }
+        $recorded = $indexed[$file.path]
+        if ($file.bytes -ne $recorded.bytes -or $file.sha256 -cne $recorded.sha256) {
+            Refuse-LaptopNative 'ArtifactInventoryMismatch'
+        }
     }
 }
 

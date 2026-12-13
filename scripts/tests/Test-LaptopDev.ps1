@@ -131,6 +131,10 @@ if ($Group -in @('Lifecycle', 'All')) {
         try {
             Write-LaptopNativeReceipt $manifest @{ source = $id }
             Write-LaptopTrialProtectedJson $seal @{ sha256 = Get-LaptopNativeHash $manifest; outputPath = $scratch } -CreateOnly
+            $inventory = @(Get-LaptopNativeInventory $scratch | Sort-Object path)
+            [Array]::Reverse($inventory)
+            Assert-LaptopNativeInventory $scratch $inventory
+            & $check $true 'artifact admission accepts the recorded inventory in either PowerShell sort order'
             [IO.File]::AppendAllText($manifest, ' ')
             & $refuses { Read-LaptopNativePublication $scratch ('a' * 40) ('b' * 40) } 'PublicationSealMismatch'
         } finally {

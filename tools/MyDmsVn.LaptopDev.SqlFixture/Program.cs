@@ -85,7 +85,7 @@ internal static class Program
             SELECT COUNT(*) FROM dbo.SalesReceipts s
             JOIN dbo.SalesReceiptLines l ON l.SaleId=s.SaleId
             WHERE s.SaleId=@id AND s.Status='Draft' AND s.PostedAtUtc IS NULL
-            AND l.LineNo=1 AND l.Qty=1.25 AND l.UnitPrice=2 AND l.IsGift=0;
+            AND l.[LineNo]=1 AND l.Qty=1.25 AND l.UnitPrice=2 AND l.IsGift=0;
             """);
         command.Parameters.Add("@id", SqlDbType.BigInt).Value = id;
         var matches = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);

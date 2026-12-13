@@ -14,8 +14,13 @@ $dev = Join-Path (Split-Path -Parent $PSScriptRoot) 'dev'
 $runtime = Import-Module (Join-Path $dev 'LaptopNative.Runtime.psm1') -PassThru -DisableNameChecking
 
 function Invoke-SmokeRequest([string] $Origin, [string] $Route, [string] $Method, [hashtable] $Headers, $Body) {
+    $requestHeaders = $Headers.Clone()
+    if ($Method -cnotin @('GET', 'HEAD')) {
+        $requestHeaders.Origin = $Origin
+        $requestHeaders['X-Requested-With'] = 'XMLHttpRequest'
+    }
     $options = @{
-        Uri = $Origin + $Route; Method = $Method; Headers = $Headers
+        Uri = $Origin + $Route; Method = $Method; Headers = $requestHeaders
         TimeoutSec = 10; MaximumRedirection = 0; ErrorAction = 'Stop'
     }
     if ($null -ne $Body) {
@@ -23,7 +28,12 @@ function Invoke-SmokeRequest([string] $Origin, [string] $Route, [string] $Method
         $options.Body = $Body | ConvertTo-Json -Depth 8 -Compress
     }
     try { return (Invoke-RestMethod @options).data }
-    catch { throw 'LaptopNative.SmokeHttpRequestFailed' }
+    catch {
+        if ($_.Exception.PSObject.Properties['Response'] -and $null -ne $_.Exception.Response) {
+            throw ('LaptopNative.SmokeHttpStatus' + [int] $_.Exception.Response.StatusCode)
+        }
+        throw 'LaptopNative.SmokeHttpRequestFailed'
+    }
 }
 
 try {
